@@ -4529,16 +4529,18 @@ button {
 
 .grid-hero-layout {
   display: grid;
-  grid-template-columns: 330px minmax(0, 1fr);
+  grid-template-columns: minmax(320px, 1fr) minmax(0, 2.15fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
   margin-bottom: 16px;
 }
 
 .grid-sidebar-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  justify-content: space-between;
+  gap: 12px;
+  height: 100%;
   margin-bottom: 0;
 }
 
@@ -4571,6 +4573,19 @@ button {
 .grid-panel-card,
 .grid-stock-card {
   margin-bottom: 0;
+}
+
+.grid-stock-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.grid-stock-card .card-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .grid-stock-head {
