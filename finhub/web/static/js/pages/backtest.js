@@ -1568,6 +1568,7 @@ export function mount(root, ctx) {
       state.run.data = isObj(data) ? data : {};
       state.run.error = null;
       state.run.notice = null;
+      root.dispatchEvent(new CustomEvent('bt5m:result', { bubbles: true, detail: { kind: 'run', data: state.run.data } }));
     } catch (error) {
       if (isAbortError(error) || seq !== state.run.seq) return;
       state.run.error = error;
@@ -1595,6 +1596,7 @@ export function mount(root, ctx) {
       if (seq !== state.plateau.seq) return;
       state.plateau.data = isObj(data) ? data : {};
       state.plateau.error = null;
+      root.dispatchEvent(new CustomEvent('bt5m:result', { bubbles: true, detail: { kind: 'plateau', data: state.plateau.data } }));
     } catch (error) {
       if (isAbortError(error) || seq !== state.plateau.seq) return;
       state.plateau.error = error;
@@ -1664,6 +1666,7 @@ export function mount(root, ctx) {
       if (seq !== state.optimize.seq) return;
       state.optimize.data = isObj(data) ? data : {};
       state.optimize.error = null;
+      root.dispatchEvent(new CustomEvent('bt5m:result', { bubbles: true, detail: { kind: 'optimize', data: state.optimize.data } }));
     } catch (error) {
       if (isAbortError(error) || seq !== state.optimize.seq) return;
       state.optimize.error = error;

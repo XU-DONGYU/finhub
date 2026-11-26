@@ -124,6 +124,7 @@ export function mount(root, ctx) {
     resultError: null,
     resultLoading: false,
     lastPayload: null,
+    bt5mLatest: null,
     seq: 0,
   };
 
@@ -188,11 +189,13 @@ export function mount(root, ctx) {
     '    </div>' +
     '  </section>' +
     '</form>' +
-    '<div id="grid-5m-workspace"></div>';
+    '<div id="grid-5m-workspace"></div>' +
+    '<section class="card grid-summary-card" id="grid-summary"></section>';
 
   const form = root.querySelector('#grid-form');
   const stockInfoEl = root.querySelector('#grid-stock-info');
   const btWorkspace = root.querySelector('#grid-5m-workspace');
+  const summaryEl = root.querySelector('#grid-summary');
   const submitBtn = root.querySelector('#g-submit');
   const codeInput = root.querySelector('#g-code');
 
@@ -232,6 +235,106 @@ export function mount(root, ctx) {
     if (payload.lower != null && payload.upper != null && payload.upper <= payload.lower) return '网格上限必须大于下限';
     if (!isNum(payload.stop_loss_pct) || payload.stop_loss_pct < 0 || payload.stop_loss_pct > 50) return '止损需在 0–50% 之间';
     return '';
+  }
+
+  function renderSummaryBoard() {
+    if (!summaryEl) return;
+    const current = readForm();
+    const res = obj(state.result);
+    const quote = obj(res.quote);
+    const axis = obj(res.axis);
+    const vol = obj(res.volatility);
+    const main = obj(res.main_grid);
+
+    const bt = obj(state.bt5mLatest);
+    const btKind = bt.kind || '';
+    const btData = obj(bt.data);
+    const btCfg = obj(btData.config);
+    const btLocked = obj(btData.locked);
+    const btBest = obj(btData.best);
+    const btBestGrid = obj(btData.grid_config);
+
+    const curPrice = firstNum(quote, ['price', 'close']) ?? firstNum(state.screenRow, ['close']);
+    const atrPct = firstNum(vol, ['atr_pct']) ?? firstNum(state.screenRow, ['atr_pct']);
+
+    const autoLower = firstNum(btCfg, ['grid_lower', 'lower']) ?? firstNum(btBestGrid, ['grid_lower', 'lower']) ?? firstNum(main, ['lower']);
+    const autoUpper = firstNum(btCfg, ['grid_upper', 'upper']) ?? firstNum(btBestGrid, ['grid_upper', 'upper']) ?? firstNum(main, ['upper']);
+    const lower = isNum(current.lower) ? current.lower : autoLower;
+    const upper = isNum(current.upper) ? current.upper : autoUpper;
+    const boundTag = (isNum(current.lower) || isNum(current.upper)) ? '含手动覆盖' : '历史箱体自动';
+
+    const midAxis = firstNum(axis, ['recommended', 'median60'])
+      ?? ((isNum(lower) && isNum(upper)) ? (lower + upper) / 2 : null);
+    const median60 = firstNum(axis, ['median60']);
+
+    let kVal = null;
+    let kSource = '日线默认估算';
+    if (btKind === 'plateau' && isNum(btLocked.k)) {
+      kVal = btLocked.k;
+      kSource = '来自参数高原锁定';
+    } else if (btKind === 'optimize' && isNum(obj(btBest.params).k)) {
+      kVal = obj(btBest.params).k;
+      kSource = '来自 TPE 参数搜索';
+    } else if (btKind === 'run' && isNum(btCfg.k)) {
+      kVal = btCfg.k;
+      kSource = '来自 5 分钟单次回测';
+    } else if (isNum(main.gap_pct) && isNum(atrPct) && atrPct > 0) {
+      kVal = Math.round((main.gap_pct / atrPct) * 100) / 100;
+    }
+
+    const gapPct = firstNum(btCfg, ['gap_pct'])
+      ?? firstNum(btBestGrid, ['gap_pct'])
+      ?? (isNum(kVal) && isNum(atrPct) ? kVal * atrPct : firstNum(main, ['gap_pct']));
+
+    let gridCount = firstNum(btCfg, ['buy_levels']) ?? firstNum(btBestGrid, ['buy_levels']);
+    if (!isNum(gridCount) && isNum(lower) && isNum(upper) && upper > lower && isNum(gapPct) && gapPct > 0) {
+      gridCount = Math.max(1, Math.round(Math.log(upper / lower) / Math.log(1 + gapPct / 100)));
+    } else if (!isNum(gridCount)) {
+      const levels = arr(main.levels);
+      gridCount = levels.length > 1 ? levels.length - 1 : firstNum(main, ['grids']);
+    }
+
+    let baseGrids = null;
+    if (isNum(lower) && isNum(upper) && isNum(curPrice) && isNum(gridCount) && gridCount > 0 && upper > lower) {
+      const ratio = Math.min(1, Math.max(0, (upper - curPrice) / (upper - lower)));
+      baseGrids = Math.round(gridCount * ratio);
+    }
+
+    const lotCost = isNum(curPrice) ? curPrice * 100 : null;
+    const estCapital = firstNum(btCfg, ['capital_required'])
+      ?? firstNum(btBestGrid, ['capital_required'])
+      ?? (isNum(gridCount) && isNum(lower) && isNum(upper) ? gridCount * ((lower + upper) / 2) * 100 : null);
+    const stopPrice = isNum(lower) && isNum(current.stop_loss_pct) && current.stop_loss_pct > 0
+      ? lower * (1 - current.stop_loss_pct / 100)
+      : null;
+
+    if (!state.result && !state.bt5mLatest) {
+      summaryEl.innerHTML =
+        '<header class="card-head"><div class="card-head-main">' +
+        '  <h2 class="card-title">④ 网格方案总结看板</h2>' +
+        '  <p class="card-sub">汇总上下限、价格中轴、网格密度（K / 格距 / 格数）、底仓格数与资金需求</p>' +
+        '</div></header>' +
+        '<div class="card-body"><p class="muted">请先在上方点击「获取标的 &amp; 更新信息」或运行下方 5 分钟回测/寻优，总结看板将自动生成。</p></div>';
+      return;
+    }
+
+    const kpis = [
+      { label: '网格下限', value: isNum(lower) ? price(lower, 3) : MISSING, sub: boundTag },
+      { label: '网格上限', value: isNum(upper) ? price(upper, 3) : MISSING, sub: stopPrice != null ? '止损线 ' + price(stopPrice, 3) : '未设止损' },
+      { label: '价格中轴', value: isNum(midAxis) ? price(midAxis, 3) : MISSING, sub: isNum(median60) ? '60日中位 ' + price(median60, 3) : '' },
+      { label: '参数 K（密度）', value: isNum(kVal) ? num(kVal, 2) : MISSING, sub: kSource },
+      { label: '网格间距', value: isNum(gapPct) ? pct(gapPct, 2) : MISSING, sub: 'k × ATR%' },
+      { label: '网格总格数', value: isNum(gridCount) ? int(gridCount) + ' 格' : MISSING, sub: '每次固定 100 股' },
+      { label: '默认底仓格数', value: isNum(baseGrids) ? int(baseGrids) + ' 格' : MISSING, sub: isNum(baseGrids) ? '约 ' + int(baseGrids * 100) + ' 股' : '' },
+      { label: '预计所需总资金', value: isNum(estCapital) ? money(estCapital) : MISSING, sub: isNum(lotCost) ? '单格 1 手 ≈ ' + money(lotCost) : '' },
+    ];
+
+    summaryEl.innerHTML =
+      '<header class="card-head"><div class="card-head-main">' +
+      '  <h2 class="card-title">④ 网格方案总结看板</h2>' +
+      '  <p class="card-sub">' + esc((quote.name || current.code) + ' · ' + kSource + ' · 单网格每次 1 手') + '</p>' +
+      '</div></header>' +
+      '<div class="card-body">' + kpiGrid(kpis) + '</div>';
   }
 
   function renderStockInfo() {
@@ -285,6 +388,7 @@ export function mount(root, ctx) {
         submitBtn.disabled = false;
         submitBtn.textContent = '获取标的 & 更新信息';
         renderStockInfo();
+        renderSummaryBoard();
       }
     }
   }
@@ -320,7 +424,15 @@ export function mount(root, ctx) {
       getSharedParams,
       params: { ...(ctx && ctx.params ? ctx.params : {}), ...(safeCode ? { code: safeCode } : {}) },
     });
+    btWorkspace.addEventListener('bt5m:result', (event) => {
+      state.bt5mLatest = event && event.detail ? event.detail : null;
+      renderSummaryBoard();
+    });
   }
+
+  form.addEventListener('input', renderSummaryBoard);
+  form.addEventListener('change', renderSummaryBoard);
+  renderSummaryBoard();
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
