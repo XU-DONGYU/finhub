@@ -4527,6 +4527,47 @@ button {
   gap: 14px;
 }
 
+.grid-hero-layout {
+  display: grid;
+  grid-template-columns: 330px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 16px;
+}
+
+.grid-sidebar-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 0;
+}
+
+.grid-side-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.grid-side-section + .grid-side-section {
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+.grid-side-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.grid-span-2 {
+  grid-column: span 2;
+}
+
+.grid-stock-info-main {
+  font-size: 13px;
+}
+
 .grid-panel-card,
 .grid-stock-card {
   margin-bottom: 0;
@@ -4562,7 +4603,8 @@ button {
 }
 
 @media (max-width: 960px) {
-  .grid-top-row {
+  .grid-top-row,
+  .grid-hero-layout {
     grid-template-columns: 1fr;
   }
 }

@@ -127,7 +127,8 @@ def test_router_parses_query_params():
 def test_grid_page_integrates_backtest_and_grouped_inputs():
     grid_js = _read(PAGES / "grid.js")
     assert "from './backtest.js'" in grid_js
-    assert "grid-top-row" in grid_js
+    assert "grid-hero-layout" in grid_js
+    assert "grid-sidebar-form" in grid_js
     assert "grid-stock-card" in grid_js
     assert "grid-5m-workspace" in grid_js
     assert "screenerItems" in grid_js

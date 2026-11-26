@@ -131,70 +131,63 @@ export function mount(root, ctx) {
   root.innerHTML =
     '<div class="page-head">' +
     '  <div><h1 class="page-title">网格分析与 5 分钟回测</h1>' +
-    '  <p class="page-sub">① 个人账户费用与区间上下限 → ② 标的代码与筛选全维指标 → ③ 5 分钟回测、参数高原与 TPE 参数搜索（单网格 · 每次固定 1 手 · 底仓按现价对应格数）。</p></div>' +
+    '  <p class="page-sub">左侧填写标的代码、账户费用与区间控制；右侧实时展示标的筛选全维指标；下方运行 5 分钟回测、参数高原与 TPE 寻优。</p></div>' +
     '</div>' +
     '<div id="grid-autorun-note"></div>' +
-    '<form id="grid-form" class="grid-form-layout" autocomplete="off" novalidate>' +
-    '  <div class="grid-top-row">' +
-    '    <section class="card form-card grid-panel-card">' +
-    '      <header class="card-head"><div class="card-head-main">' +
-    '        <h2 class="card-title">① 个人账户费用（不含在佣金内）</h2>' +
-    '        <p class="card-sub">单网格模式 · 每次交易固定 1 手（100 股）· 自动按格数估算所需资金</p>' +
-    '      </div></header>' +
-    '      <div class="card-body">' +
-    '        <div class="grid-group-fields grid-group-fields-2">' +
-    '          <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
-    '            <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
-    '          <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
-    '            <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
-    '          <div class="field"><label class="field-label" for="g-stamp-tax">卖出印花税（%）</label>' +
-    '            <input id="g-stamp-tax" name="stamp_tax_pct" class="input" type="number" min="0" max="1" step="0.01" value="0.05"></div>' +
-    '          <div class="field"><label class="field-label" for="g-transfer-fee">过户费（%）</label>' +
-    '            <input id="g-transfer-fee" name="transfer_fee_pct" class="input" type="number" min="0" max="1" step="0.001" value="0.001"></div>' +
-    '        </div>' +
-    '      </div>' +
-    '    </section>' +
-    '    <section class="card form-card grid-panel-card">' +
-    '      <header class="card-head"><div class="card-head-main">' +
-    '        <h2 class="card-title">② 区间上下限与止损控制</h2>' +
-    '        <p class="card-sub">置于参数 K 之前：留空自动按历史箱体计算，底仓按现价对应上方格数自动配置</p>' +
-    '      </div></header>' +
-    '      <div class="card-body">' +
-    '        <div class="grid-group-fields grid-group-fields-2">' +
-    '          <div class="field"><label class="field-label" for="g-band-mode">自动区间算法（留空上下限时生效）</label>' +
-    '            <select id="g-band-mode" name="band_mode" class="select">' +
-    '              <option value="pct_250" selected>近 250 日分位箱体（P15~P85 ± 0.5ATR，推荐）</option>' +
-    '              <option value="median_atr">60 日中位数 ± 3×ATR（波动率自适应）</option>' +
-    '              <option value="60d_hl">近 60 日高低极值（原有算法）</option>' +
-    '            </select></div>' +
-    '          <div class="field"><label class="field-label" for="g-stop">破网止损（%）</label>' +
-    '            <input id="g-stop" name="stop_loss_pct" class="input" type="number" min="0" max="50" step="1" value="5"></div>' +
-    '          <div class="field"><label class="field-label" for="g-lower">网格下限（元，留空自动）</label>' +
-    '            <input id="g-lower" name="lower" class="input" type="number" min="0" step="0.01" placeholder="自动"></div>' +
-    '          <div class="field"><label class="field-label" for="g-upper">网格上限（元，留空自动）</label>' +
-    '            <input id="g-upper" name="upper" class="input" type="number" min="0" step="0.01" placeholder="自动"></div>' +
-    '        </div>' +
-    '        <p class="form-hint">提示：ETF 可将印花税与过户费设为 0；留空上下限时按所选自动区间算法计算。</p>' +
-    '      </div>' +
-    '    </section>' +
-    '  </div>' +
-    '  <section class="card form-card grid-stock-card" id="grid-stock-card">' +
-    '    <header class="card-head"><div class="card-head-main">' +
-    '      <h2 class="card-title">③ 标的代码与基础信息（接口自动获取）</h2>' +
-    '      <p class="card-sub">只需输入标的代码，其余全部由后端行情与筛选表接口实时获取展示</p>' +
-    '    </div></header>' +
-    '    <div class="card-body">' +
+    '<div class="grid-hero-layout">' +
+    '  <form id="grid-form" class="card form-card grid-sidebar-form" autocomplete="off" novalidate>' +
+    '    <div class="grid-side-section">' +
+    '      <h2 class="grid-side-title">① 标的代码</h2>' +
     '      <div class="grid-code-row">' +
     '        <div class="field field-code"><label class="field-label" for="g-code">标的代码</label>' +
     '          <input id="g-code" name="code" class="input" type="text" placeholder="如 600000 / 510300" maxlength="12" value="600000" required></div>' +
-    '        <div class="field field-actions"><button type="submit" class="btn btn-primary" id="g-submit">获取标的 &amp; 更新信息</button></div>' +
+    '        <div class="field field-actions"><button type="submit" class="btn btn-primary" id="g-submit">获取标的</button></div>' +
     '      </div>' +
-    '      <div id="grid-stock-info" class="grid-stock-info">' +
-    '        <span class="muted">输入代码并点击「获取标的 &amp; 更新信息」，展示网格筛选表头全部核心指标（波动率、ATR%、半衰期、ADF、Hurst、ADX、成交额等）。</span>' +
+    '    </div>' +
+    '    <div class="grid-side-section">' +
+    '      <h2 class="grid-side-title">② 个人账户费用（不含在佣金内）</h2>' +
+    '      <div class="grid-group-fields grid-group-fields-2">' +
+    '        <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
+    '          <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
+    '        <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
+    '          <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
+    '        <div class="field"><label class="field-label" for="g-stamp-tax">卖出印花税（%）</label>' +
+    '          <input id="g-stamp-tax" name="stamp_tax_pct" class="input" type="number" min="0" max="1" step="0.01" value="0.05"></div>' +
+    '        <div class="field"><label class="field-label" for="g-transfer-fee">过户费（%）</label>' +
+    '          <input id="g-transfer-fee" name="transfer_fee_pct" class="input" type="number" min="0" max="1" step="0.001" value="0.001"></div>' +
+    '      </div>' +
+    '    </div>' +
+    '    <div class="grid-side-section">' +
+    '      <h2 class="grid-side-title">③ 区间上下限与止损控制</h2>' +
+    '      <div class="grid-group-fields grid-group-fields-2">' +
+    '        <div class="field grid-span-2"><label class="field-label" for="g-band-mode">自动区间算法（留空上下限时生效）</label>' +
+    '          <select id="g-band-mode" name="band_mode" class="select">' +
+    '            <option value="pct_250" selected>近 250 日分位箱体（P15~P85 ± 0.5ATR）</option>' +
+    '            <option value="median_atr">60 日中位数 ± 3×ATR（波动率自适应）</option>' +
+    '            <option value="60d_hl">近 60 日高低极值（原有算法）</option>' +
+    '          </select></div>' +
+    '        <div class="field"><label class="field-label" for="g-lower">网格下限（元）</label>' +
+    '          <input id="g-lower" name="lower" class="input" type="number" min="0" step="0.01" placeholder="自动"></div>' +
+    '        <div class="field"><label class="field-label" for="g-upper">网格上限（元）</label>' +
+    '          <input id="g-upper" name="upper" class="input" type="number" min="0" step="0.01" placeholder="自动"></div>' +
+    '        <div class="field grid-span-2"><label class="field-label" for="g-stop">破网止损（%，0=关闭）</label>' +
+    '          <input id="g-stop" name="stop_loss_pct" class="input" type="number" min="0" max="50" step="1" value="5"></div>' +
+    '      </div>' +
+    '      <p class="form-hint">单网格 · 每次固定 1 手（100 股）· 底仓按现价对应格数自动配置。</p>' +
+    '    </div>' +
+    '  </form>' +
+    '  <section class="card grid-stock-card" id="grid-stock-card">' +
+    '    <header class="card-head"><div class="card-head-main">' +
+    '      <h2 class="card-title">标的基础信息与筛选指标</h2>' +
+    '      <p class="card-sub">由后端行情与网格筛选表接口实时获取，涵盖波动率、均值回归、趋势与流动性全维指标</p>' +
+    '    </div></header>' +
+    '    <div class="card-body">' +
+    '      <div id="grid-stock-info" class="grid-stock-info-main">' +
+    '        <span class="muted">在左侧输入标的代码并点击「获取标的」，右侧将展示该标的的全部基础指标。</span>' +
     '      </div>' +
     '    </div>' +
     '  </section>' +
-    '</form>' +
+    '</div>' +
     '<div id="grid-5m-workspace"></div>' +
     '<section class="card grid-summary-card" id="grid-summary"></section>';
 
@@ -428,7 +421,7 @@ export function mount(root, ctx) {
       if (seq === state.seq) {
         state.resultLoading = false;
         submitBtn.disabled = false;
-        submitBtn.textContent = '获取标的 & 更新信息';
+        submitBtn.textContent = '获取标的';
         renderStockInfo();
         renderSummaryBoard();
       }
