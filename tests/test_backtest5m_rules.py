@@ -281,3 +281,28 @@ def test_single_lot_auto_capital_and_auto_base_from_price():
     assert all(t["shares"] == 100 for t in init_buys)
     sells = [t for t in res["trades"] if t["side"] == "sell"]
     assert len(sells) == expected_base_cnt
+
+
+def test_band_mode_pct250_filters_outlier_and_median_atr():
+    """250日分位箱体抗单日极值毛刺；中位数±3ATR 按波动自适应。"""
+    from finhub.backtest5m import grid as grid_mod
+
+    daily = [
+        {"trading_day": f"2024-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}",
+         "open": 10.0, "high": 10.5, "low": 9.5, "close": 10.0 + (i % 5 - 2) * 0.25}
+        for i in range(80)
+    ]
+    # 注入单日极端插针毛刺
+    daily[-10]["high"] = 18.0
+    daily[-10]["low"] = 6.0
+
+    g_hl = grid_mod.build_grid(daily, capital=100_000, k=0.7, band_mode="60d_hl")
+    g_pct = grid_mod.build_grid(daily, capital=100_000, k=0.7, band_mode="pct_250")
+    g_atr = grid_mod.build_grid(daily, capital=100_000, k=0.7, band_mode="median_atr")
+
+    assert g_pct["band_mode"] == "pct_250"
+    assert g_pct["range_source"] == "250d_p15_p85"
+    assert g_pct["upper"] < g_hl["upper"], "分位箱体应不受单日极值插针影响"
+    assert g_atr["band_mode"] == "median_atr"
+    assert g_atr["range_source"] == "median_3atr"
+    assert g_atr["lower"] < g_atr["upper"]

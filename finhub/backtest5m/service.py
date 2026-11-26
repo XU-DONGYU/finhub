@@ -232,6 +232,7 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
         "transfer_fee_pct": _optional_number(params, "transfer_fee_pct", minimum=0.0, maximum=1.0),
         "lower": lower,
         "upper": upper,
+        "band_mode": str(params.get("band_mode") or "60d_hl").strip().lower(),
         "single_lot": single_lot,
         "auto_base_position": _bool_param(params, "auto_base_position", False),
     }
@@ -502,6 +503,7 @@ def _build_grid_for(
     upper_override: float | None = None,
     single_lot: bool = False,
     auto_capital: bool = False,
+    band_mode: str = "60d_hl",
 ) -> dict:
     if len(daily_context) < DAILY_CONTEXT_MIN:
         raise InsufficientDataError(
@@ -522,6 +524,7 @@ def _build_grid_for(
         upper_override=upper_override,
         single_lot=single_lot,
         auto_capital=auto_capital,
+        band_mode=band_mode,
     )
 
 
@@ -550,6 +553,7 @@ def _grid_config(grid_dict: dict, *, include_levels: bool = True) -> dict:
         "tick_size": grid_dict.get("tick_size"),
         "stamp_tax_rate": grid_dict.get("stamp_tax_rate"),
         "transfer_fee_pct": grid_dict.get("transfer_fee_pct"),
+        "band_mode": grid_dict.get("band_mode"),
     }
     if include_levels:
         config["levels"] = list(grid_dict["levels"])
@@ -676,6 +680,7 @@ def run_single(
         upper_override=config.get("upper"),
         single_lot=config.get("single_lot", False),
         auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
+        band_mode=config.get("band_mode", "60d_hl"),
     )
     if grid_dict["shares_per_grid"] <= 0:
         raise BacktestError(
@@ -890,6 +895,7 @@ def _blind_test(
             upper_override=config.get("upper"),
             single_lot=config.get("single_lot", False),
             auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
+            band_mode=config.get("band_mode", "60d_hl"),
         )
     except (BacktestError, ValueError):
         return None
@@ -1004,6 +1010,7 @@ def run_plateau(
                     upper_override=config.get("upper"),
                     single_lot=config.get("single_lot", False),
                     auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
+                    band_mode=config.get("band_mode", "60d_hl"),
                 )
             except (BacktestError, ValueError):
                 return None
@@ -1137,6 +1144,7 @@ def run_plateau(
                 upper_override=config.get("upper"),
                 single_lot=config.get("single_lot", False),
                 auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
+                band_mode=config.get("band_mode", "60d_hl"),
             )
         except (BacktestError, ValueError) as exc:
             skipped_folds.append(
@@ -1459,6 +1467,7 @@ def run_optimize(
                 upper_override=config.get("upper"),
                 single_lot=config.get("single_lot", False),
                 auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
+                band_mode=config.get("band_mode", "60d_hl"),
             )
             grid_cache[float(k)] = grid_dict
         if grid_dict["shares_per_grid"] <= 0:
@@ -1524,6 +1533,7 @@ def run_optimize(
         upper_override=config.get("upper"),
         single_lot=config.get("single_lot", False),
         auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
+        band_mode=config.get("band_mode", "60d_hl"),
     )
     if oos_grid["shares_per_grid"] <= 0:
         raise BacktestError("样本外网格每格资金不足一手，请增大总资金或换低价标的")

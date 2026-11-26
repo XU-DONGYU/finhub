@@ -160,15 +160,21 @@ export function mount(root, ctx) {
     '        <p class="card-sub">置于参数 K 之前：留空自动按历史箱体计算，底仓按现价对应上方格数自动配置</p>' +
     '      </div></header>' +
     '      <div class="card-body">' +
-    '        <div class="grid-group-fields grid-group-fields-3">' +
+    '        <div class="grid-group-fields grid-group-fields-2">' +
+    '          <div class="field"><label class="field-label" for="g-band-mode">自动区间算法（留空上下限时生效）</label>' +
+    '            <select id="g-band-mode" name="band_mode" class="select">' +
+    '              <option value="pct_250" selected>近 250 日分位箱体（P15~P85 ± 0.5ATR，推荐）</option>' +
+    '              <option value="median_atr">60 日中位数 ± 3×ATR（波动率自适应）</option>' +
+    '              <option value="60d_hl">近 60 日高低极值（原有算法）</option>' +
+    '            </select></div>' +
+    '          <div class="field"><label class="field-label" for="g-stop">破网止损（%）</label>' +
+    '            <input id="g-stop" name="stop_loss_pct" class="input" type="number" min="0" max="50" step="1" value="5"></div>' +
     '          <div class="field"><label class="field-label" for="g-lower">网格下限（元，留空自动）</label>' +
     '            <input id="g-lower" name="lower" class="input" type="number" min="0" step="0.01" placeholder="自动"></div>' +
     '          <div class="field"><label class="field-label" for="g-upper">网格上限（元，留空自动）</label>' +
     '            <input id="g-upper" name="upper" class="input" type="number" min="0" step="0.01" placeholder="自动"></div>' +
-    '          <div class="field"><label class="field-label" for="g-stop">破网止损（%）</label>' +
-    '            <input id="g-stop" name="stop_loss_pct" class="input" type="number" min="0" max="50" step="1" value="5"></div>' +
     '        </div>' +
-    '        <p class="form-hint">提示：ETF 可将印花税与过户费设为 0；不填写上下限时，回测引擎按测试窗前 60 日区间自动锚定。</p>' +
+    '        <p class="form-hint">提示：ETF 可将印花税与过户费设为 0；留空上下限时按所选自动区间算法计算。</p>' +
     '      </div>' +
     '    </section>' +
     '  </div>' +
@@ -218,6 +224,7 @@ export function mount(root, ctx) {
       transfer_fee_pct: Number(data.get('transfer_fee_pct')),
       lower: rawLower === '' ? null : Number(rawLower),
       upper: rawUpper === '' ? null : Number(rawUpper),
+      band_mode: String(data.get('band_mode') || 'pct_250'),
       main_ratio: 1.0,
       init_position: 0.0,
       stop_loss_pct: Number(data.get('stop_loss_pct')),
@@ -261,7 +268,9 @@ export function mount(root, ctx) {
     const autoUpper = firstNum(btCfg, ['grid_upper', 'upper']) ?? firstNum(btBestGrid, ['grid_upper', 'upper']) ?? firstNum(main, ['upper']);
     const lower = isNum(current.lower) ? current.lower : autoLower;
     const upper = isNum(current.upper) ? current.upper : autoUpper;
-    const boundTag = (isNum(current.lower) || isNum(current.upper)) ? '含手动覆盖' : '历史箱体自动';
+    const boundTag = (isNum(current.lower) || isNum(current.upper))
+      ? '含手动覆盖'
+      : (current.band_mode === 'pct_250' ? '250日分位箱体' : current.band_mode === 'median_atr' ? '中位数±3ATR' : '60日高低极值');
 
     const midAxis = firstNum(axis, ['recommended', 'median60'])
       ?? ((isNum(lower) && isNum(upper)) ? (lower + upper) / 2 : null);
@@ -403,6 +412,7 @@ export function mount(root, ctx) {
       transfer_fee_pct: current.transfer_fee_pct,
       lower: current.lower,
       upper: current.upper,
+      band_mode: current.band_mode,
       stop_loss_pct: current.stop_loss_pct,
     };
   }

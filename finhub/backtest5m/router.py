@@ -38,6 +38,7 @@ class RunRequest(BaseModel):
     transfer_fee_pct: float | None = None
     lower: float | None = None
     upper: float | None = None
+    band_mode: str = "60d_hl"
     single_lot: bool = False
     auto_base_position: bool = False
     start: str | None = None
@@ -65,6 +66,7 @@ class PlateauRequest(BaseModel):
     transfer_fee_pct: float | None = None
     lower: float | None = None
     upper: float | None = None
+    band_mode: str = "60d_hl"
     single_lot: bool = False
     auto_base_position: bool = False
     sampler: str = "tpe"
@@ -96,6 +98,7 @@ class OptimizeRequest(BaseModel):
     transfer_fee_pct: float | None = None
     lower: float | None = None
     upper: float | None = None
+    band_mode: str = "60d_hl"
     single_lot: bool = False
     auto_base_position: bool = False
     n_trials: int = Field(40, ge=1, le=500)

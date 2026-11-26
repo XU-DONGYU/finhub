@@ -1135,6 +1135,7 @@ export function mount(root, ctx) {
       transfer_fee_pct: isNum(shared.transfer_fee_pct) ? shared.transfer_fee_pct : null,
       lower: isNum(shared.lower) ? shared.lower : null,
       upper: isNum(shared.upper) ? shared.upper : null,
+      band_mode: shared.band_mode || 'pct_250',
       stop_loss_pct: isNum(shared.stop_loss_pct) ? shared.stop_loss_pct : base.stop_loss_pct,
       capital: 0,
       single_lot: true,

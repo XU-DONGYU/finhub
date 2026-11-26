@@ -103,6 +103,18 @@ def _make_levels(
     return levels
 
 
+def _quantile(sorted_vals: list[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = (len(sorted_vals) - 1) * q
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
 def build_grid(
     daily_bars: list[dict],
     *,
@@ -122,6 +134,7 @@ def build_grid(
     upper_override: float | None = None,
     single_lot: bool = False,
     auto_capital: bool = False,
+    band_mode: str = "60d_hl",
 ) -> dict:
     """根据“测试窗之前”的日线构建一套固定主网格。
 
@@ -160,9 +173,24 @@ def build_grid(
     range_low = min(_bar_low(bar) for bar in window)
     range_high = max(_bar_high(bar) for bar in window)
     axis = compute_axis(closes)
-    lower = range_low * 1.02
-    upper = range_high * 0.98
-    range_source = "60d_high_low"
+    mode = str(band_mode or "60d_hl").strip().lower()
+    if mode == "pct_250":
+        pct_closes = sorted(closes[-min(250, len(closes)):])
+        p15 = _quantile(pct_closes, 0.15)
+        p85 = _quantile(pct_closes, 0.85)
+        lower = max(p15 - 0.5 * atr, p15 * 0.90)
+        upper = p85 + 0.5 * atr
+        range_source = "250d_p15_p85"
+    elif mode == "median_atr":
+        med = axis["median60"]
+        lower = max(med - 3.0 * atr, med * 0.70)
+        upper = med + 3.0 * atr
+        range_source = "median_3atr"
+    else:
+        mode = "60d_hl"
+        lower = range_low * 1.02
+        upper = range_high * 0.98
+        range_source = "60d_high_low"
     if upper / lower - 1 < 0.15:
         lower = axis["median60"] * 0.92
         upper = axis["median60"] * 1.08
@@ -290,4 +318,5 @@ def build_grid(
         "stamp_tax_rate": float(stamp_tax_rate),
         "transfer_fee_pct": float(transfer_fee_pct),
         "tick_size": float(tick_size),
+        "band_mode": mode,
     }
