@@ -1593,7 +1593,20 @@ export function mount(root, ctx) {
     plateauSubmit.textContent = '扫描中…';
     renderPlateauResult();
     try {
-      const { data } = await api.backtest5mPlateau(payload, { signal: ctx.signal });
+      let data;
+      try {
+        data = (await api.backtest5mPlateau(payload, { signal: ctx.signal })).data;
+      } catch (error) {
+        if (!isCacheMiss(error)) throw error;
+        plateauResultEl.innerHTML = stateLoading(
+          '本地缓存没有 ' + esc(payload.code) + ' 的长历史，正在通过 BaoStock 自动补数…',
+          'cards',
+        );
+        await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
+        if (seq !== state.plateau.seq) return;
+        plateauResultEl.innerHTML = stateLoading('历史补数完成，正在扫描参数高原…', 'cards');
+        data = (await api.backtest5mPlateau(payload, { signal: ctx.signal })).data;
+      }
       if (seq !== state.plateau.seq) return;
       state.plateau.data = isObj(data) ? data : {};
       state.plateau.error = null;
@@ -1663,7 +1676,20 @@ export function mount(root, ctx) {
     optimizeSubmit.textContent = '搜索中…';
     renderOptimizeResult();
     try {
-      const { data } = await api.backtest5mOptimize(payload, { signal: ctx.signal });
+      let data;
+      try {
+        data = (await api.backtest5mOptimize(payload, { signal: ctx.signal })).data;
+      } catch (error) {
+        if (!isCacheMiss(error)) throw error;
+        optimizeResultEl.innerHTML = stateLoading(
+          '本地缓存没有 ' + esc(payload.code) + ' 的长历史，正在通过 BaoStock 自动补数…',
+          'cards',
+        );
+        await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
+        if (seq !== state.optimize.seq) return;
+        optimizeResultEl.innerHTML = stateLoading('历史补数完成，正在运行 TPE 参数搜索…', 'cards');
+        data = (await api.backtest5mOptimize(payload, { signal: ctx.signal })).data;
+      }
       if (seq !== state.optimize.seq) return;
       state.optimize.data = isObj(data) ? data : {};
       state.optimize.error = null;

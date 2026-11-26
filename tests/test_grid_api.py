@@ -140,6 +140,9 @@ def test_grid_analyze_supports_etf_codes(client, monkeypatch):
     assert infer_asset("600000") == "stock"
     assert intraday.normalize_baostock_code("510300") == "sh.510300"
     assert intraday.normalize_baostock_code("159915") == "sz.159915"
+    assert intraday._eastmoney_secid("510300") == "1.510300"
+    assert intraday._eastmoney_secid("159915") == "0.159915"
+    assert intraday._eastmoney_secid("sh.510300") == "1.510300"
 
     repos = get_repos()
     iid = repos.instrument.upsert("etf", "510300", "沪深300ETF", exchange="SH")

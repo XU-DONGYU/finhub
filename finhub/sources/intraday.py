@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 import socket
 import threading
@@ -196,7 +197,8 @@ class TencentIntradayProvider:
         if frequency != "5":
             return []
         raw = code.replace(".", "") if "." in code else code
-        digits, exchange = normalize_code(raw, "stock")
+        asset = infer_asset(raw)
+        digits, exchange = normalize_code(raw, "stock" if asset == "us_etf" else asset)
         symbol = f"{exchange.lower()}{digits}"
         resp = requests.get(
             TENCENT_MKLINE,
@@ -235,11 +237,9 @@ class TencentIntradayProvider:
 def _eastmoney_secid(code: str) -> str:
     """把 ``600519`` / ``sh600519`` / ``600519.SH`` / ``sh.600519`` 归一为东财 secid。"""
     raw = (code or "").strip()
-    try:
-        digits, exchange = normalize_code(raw, "stock")
-    except ValidationError:
-        # IntradayRepository 传入的是 ``sh.600519`` 这种带点的归一化代码。
-        digits, exchange = normalize_code(raw.replace(".", ""), "stock")
+    cleaned = raw.replace(".", "") if re.match(r"^(?:sh|sz|bj)\.\d{6}$", raw, re.I) else raw
+    asset = infer_asset(cleaned)
+    digits, exchange = normalize_code(cleaned, "stock" if asset == "us_etf" else asset)
     # 东财 secid 规则：沪市 1.，深市（含北交所）0.。
     return f"{'1' if exchange == 'SH' else '0'}.{digits}"
 
