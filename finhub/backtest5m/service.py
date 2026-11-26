@@ -886,6 +886,10 @@ def _blind_test(
             stamp_tax_rate=trade_rules["stamp_tax_rate"],
             transfer_fee_pct=trade_rules["transfer_fee_pct"],
             tick_size=trade_rules["tick_size"],
+            lower_override=config.get("lower"),
+            upper_override=config.get("upper"),
+            single_lot=config.get("single_lot", False),
+            auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
         )
     except (BacktestError, ValueError):
         return None
@@ -903,6 +907,7 @@ def _blind_test(
         price_limit_pct=config["price_limit_pct"],
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
+        auto_base_from_price=config.get("auto_base_position", False),
     )
     return {
         "start": blind_days[0],
@@ -913,7 +918,7 @@ def _blind_test(
         "gap_pct": grid_dict["gap_pct"],
         "capital_constrained": grid_dict["capital_constrained"],
         "daily_context_end": str(daily_context[-1]["trading_day"]),
-        "metrics": metrics.compute_metrics(backtest, config["capital"]),
+        "metrics": metrics.compute_metrics(backtest, float(grid_dict["capital"])),
     }
 
 
@@ -1092,7 +1097,7 @@ def run_plateau(
                         record_trades=False,
                         daily_equity_only=True,
                     )
-                    fold_metric = metrics.compute_metrics(backtest, config["capital"])
+                    fold_metric = metrics.compute_metrics(backtest, float(grid_dict["capital"]))
                     fold_metrics[(k, stop)] = fold_metric
         if not fold_metrics:
             skipped_folds.append(
@@ -1128,6 +1133,10 @@ def run_plateau(
                 stamp_tax_rate=trade_rules["stamp_tax_rate"],
                 transfer_fee_pct=trade_rules["transfer_fee_pct"],
                 tick_size=trade_rules["tick_size"],
+                lower_override=config.get("lower"),
+                upper_override=config.get("upper"),
+                single_lot=config.get("single_lot", False),
+                auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
             )
         except (BacktestError, ValueError) as exc:
             skipped_folds.append(
@@ -1151,8 +1160,9 @@ def run_plateau(
             price_limit_pct=config["price_limit_pct"],
             stamp_tax_rate=trade_rules["stamp_tax_rate"],
             transfer_fee_pct=trade_rules["transfer_fee_pct"],
+            auto_base_from_price=config.get("auto_base_position", False),
         )
-        oos_metric = metrics.compute_metrics(oos_backtest, config["capital"])
+        oos_metric = metrics.compute_metrics(oos_backtest, float(oos_grid["capital"]))
         folds.append(
             {
                 "in_sample_start": in_days[0],
@@ -1510,6 +1520,10 @@ def run_optimize(
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
         tick_size=trade_rules["tick_size"],
+        lower_override=config.get("lower"),
+        upper_override=config.get("upper"),
+        single_lot=config.get("single_lot", False),
+        auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
     )
     if oos_grid["shares_per_grid"] <= 0:
         raise BacktestError("样本外网格每格资金不足一手，请增大总资金或换低价标的")
@@ -1524,8 +1538,9 @@ def run_optimize(
         price_limit_pct=config["price_limit_pct"],
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
+        auto_base_from_price=config.get("auto_base_position", False),
     )
-    oos_metrics = metrics.compute_metrics(oos_backtest, config["capital"])
+    oos_metrics = metrics.compute_metrics(oos_backtest, float(oos_grid["capital"]))
 
     baseline: dict | None = None
     grid_points = int(search["grid_points"])
