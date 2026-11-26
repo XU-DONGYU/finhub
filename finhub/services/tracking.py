@@ -1,0 +1,339 @@
+"""主力追踪用例：ETF 申赎物化 + 指数重叠物化 + 龙虎榜。"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+from typing import Any
+
+from ..api.deps import get_registry
+from ..core import etf_flow, overlap
+from ..db.repositories import Repos, dumps, loads, now_iso
+from ..errors import DataUnavailableError, NotFoundError
+from ..parsing.symbols import infer_exchange
+
+log = logging.getLogger(__name__)
+
+GROUP_NAMES = {
+    "000016": "上证50", "000300": "沪深300", "000510": "中证A500",
+    "000688": "科创50", "000852": "中证1000", "000905": "中证500",
+    "399006": "创业板",
+}
+INDEX_NAMES = {
+    "000001": "上证综指", "000016": "上证50", "000300": "沪深300",
+    "000510": "中证A500", "000688": "科创50", "000852": "中证1000",
+    "000905": "中证500", "399006": "创业板指",
+}
+MATRIX_CODES = ("000016", "000300", "000510", "000688", "000852", "000905", "399006")
+
+
+def _etf_inputs(repos: Repos) -> tuple[list[etf_flow.EtfInput], dict[str, str]]:
+    universe = repos.track.etf_universe()
+    shares = repos.track.shares_by_instrument()
+    navs = repos.track.navs("nav")
+    closes = repos.track.navs("close")
+    prelim = repos.track.prelim_days()
+    names: dict[str, str] = {}
+    etfs: list[etf_flow.EtfInput] = []
+    for row in universe:
+        iid = int(row["id"])
+        if iid not in shares:
+            continue
+        group = row.get("group_id") or "000300"
+        code = row["code"]
+        names[code] = row["name"]
+        etfs.append(etf_flow.EtfInput(
+            code=code, name=row["name"], group_id=group,
+            shares=shares.get(iid, {}), nav=navs.get(iid, {}),
+            close=closes.get(iid, {}), prelim=prelim.get(iid, set()),
+            listed_on=row.get("listing_date"),
+        ))
+    return etfs, names
+
+
+def rebuild_flow(repos: Repos, *, max_days: int = 250) -> dict:
+    etfs, _names = _etf_inputs(repos)
+    if not etfs:
+        raise DataUnavailableError("没有 ETF 份额数据，无法计算资金流")
+    days = repos.track.calendar()
+    if not days:
+        raise DataUnavailableError("交易日历为空")
+    engine = etf_flow.SignalEngine(
+        days, etfs, group_names=GROUP_NAMES, index_close=repos.track.index_closes())
+    engine.run()
+    final_days = [d for d in engine.days
+                  if any(r.status == "final" for r in engine.rows[d].values())][-max_days:]
+    code_to_id = {row["code"]: int(row["id"]) for row in repos.track.etf_universe()}
+    code_to_group = {e.code: e.group_id for e in etfs}
+    flow_rows: list[tuple] = []
+    for d in final_days:
+        for code, r in engine.rows[d].items():
+            iid = code_to_id.get(code)
+            if not iid:
+                continue
+            group = engine.groups[d].get(code_to_group.get(code, ""))
+            flow_rows.append((
+                d, iid, r.status, r.s_t, r.s_prev, r.delta_s, r.r, r.nav, r.nav_source,
+                r.amount, r.z, r.r_p99, r.p99_basis, r.qualified_days,
+                int(r.l1), int(bool(group and group.l2)),
+            ))
+    signals = engine.signal_items(final_days[-60:])
+    repos.track.save_flow(final_days, flow_rows, signals)
+    repos.ops.set_meta("last_track_sync", now_iso())
+    if final_days:
+        repos.ops.set_source("finhub:flow", "ETF 申赎物化", kind="derived",
+                             data_date=final_days[-1], ok=True)
+    return {"days": len(final_days), "rows": len(flow_rows), "signals": len(signals)}
+
+
+def rebuild_overlap(repos: Repos) -> dict:
+    months = repos.track.weight_months()
+    if not months:
+        raise DataUnavailableError("没有指数权重数据")
+    weight_date = months[-1]
+    raw = repos.track.load_weights(weight_date)
+    snaps: dict[str, overlap.Snap] = {}
+    for code, node in raw.items():
+        if not node["weights"]:
+            continue
+        snaps[code] = overlap.Snap(
+            code=code, date=weight_date, weights=node["weights"],
+            mv=node.get("mv") or None, ind=node.get("ind") or None,
+            names=node.get("names") or {},
+        )
+    codes = [c for c in MATRIX_CODES if c in snaps]
+    if len(codes) < 2:
+        raise DataUnavailableError("指数权重不足，无法计算重叠")
+    pairs = overlap.compute_pairs(snaps, codes, weight_date=weight_date)
+    matrices = {
+        "smin": overlap.compute_matrix(snaps, pairs, codes),
+        "count": overlap.compute_matrix(snaps, pairs, codes),
+    }
+    # count/jac 矩阵在 compute_matrix 内同时返回，拆成独立 mode 便于前端切换
+    matrix = overlap.compute_matrix(snaps, pairs, codes)
+    matrices = {
+        "smin": {"codes": matrix["codes"], "values": matrix["smin"]},
+        "count": {"codes": matrix["codes"], "values": matrix["count"]},
+        "jac": {"codes": matrix["codes"], "values": matrix["jac"]},
+    }
+    repos.track.save_overlap(weight_date, pairs, matrices)
+    repos.ops.set_meta("last_overlap", {"weight_date": weight_date, "pairs": len(pairs)})
+    repos.ops.set_source("finhub:overlap", "指数重叠物化", kind="derived",
+                         data_date=weight_date, ok=True)
+    return {"weight_date": weight_date, "pairs": len(pairs), "codes": codes}
+
+
+def rebuild_all(repos: Repos) -> dict:
+    flow = rebuild_flow(repos)
+    ov = rebuild_overlap(repos)
+    return {"flow": flow, "overlap": ov}
+
+
+def flow_payload(repos: Repos, day: str | None = None, group: str | None = None) -> dict:
+    dates = repos.track.flow_dates(260)
+    if not dates:
+        raise DataUnavailableError("暂无 ETF 申赎数据")
+    target = day or dates[-1]
+    rows = repos.track.flow_day(target)
+    items = []
+    groups: dict[str, dict] = {}
+    for r in rows:
+        gid = r.get("group_id") or "000300"
+        item = {
+            "code": r["code"], "name": r["name"], "manager": r.get("manager"),
+            "group_id": gid, "exchange": r.get("exchange"),
+            "cross_market": bool(r.get("cross_market")) if r.get("cross_market") is not None else None,
+            "status": r.get("status"), "s_t": r.get("s_t"), "s_prev": r.get("s_prev"),
+            "delta_s": r.get("delta_s"), "r": r.get("r"), "nav": r.get("nav"),
+            "nav_source": r.get("nav_source"), "amount_est": r.get("amount_est"),
+            "z": r.get("z"), "r_p99": r.get("r_p99"), "p99_basis": r.get("p99_basis"),
+            "qualified_days": r.get("qualified_days"),
+            "signal": "L1" if r.get("l1") else None,
+            "group_l2": bool(r.get("group_l2")),
+        }
+        if group and gid != group:
+            continue
+        items.append(item)
+        g = groups.setdefault(gid, {"group_id": gid, "name": GROUP_NAMES.get(gid, gid),
+                                    "n": 0, "n_total": 0, "delta_s": 0,
+                                    "amount_est": 0.0, "signal": None})
+        g["n"] += 1
+        g["n_total"] += 1
+        g["delta_s"] += int(r.get("delta_s") or 0)
+        g["amount_est"] += float(r.get("amount_est") or 0)
+        if r.get("group_l2"):
+            g["signal"] = "L2"
+    total_amount = sum(float(i.get("amount_est") or 0) for i in items)
+    total_delta = sum(int(i.get("delta_s") or 0) for i in items)
+    return {
+        "date": target, "dates": dates, "items": items,
+        "groups": sorted(groups.values(), key=lambda x: x["group_id"]),
+        "total": {"n": len(items), "delta_s": total_delta, "amount_est": total_amount},
+        "signals": repos.track.signals(40),
+    }
+
+
+def flow_series(repos: Repos, days: int = 60) -> dict:
+    dates = repos.track.flow_dates(max(2, days))
+    if not dates:
+        return {"dates": [], "groups": []}
+    by_group: dict[str, dict[str, float]] = {}
+    for d in dates:
+        for r in repos.track.flow_day(d):
+            gid = r.get("group_id") or "000300"
+            node = by_group.setdefault(gid, {})
+            node[d] = node.get(d, 0.0) + float(r.get("amount_est") or 0.0)
+    closes = repos.track.index_closes()
+    groups = []
+    for gid in sorted(by_group):
+        groups.append({
+            "group_id": gid,
+            "name": GROUP_NAMES.get(gid, gid),
+            "net_flow": [round(by_group[gid].get(d, 0.0), 2) for d in dates],
+            "index_close": [closes.get(gid, {}).get(d) for d in dates],
+        })
+    return {"dates": dates, "groups": groups}
+
+
+def signal_payload(repos: Repos, limit: int = 60) -> list[dict]:
+    out: list[dict] = []
+    for s in repos.track.signals(limit):
+        if not isinstance(s, dict):
+            continue
+        s = dict(s)
+        s["text"] = s.get("text") or _signal_text(s)
+        out.append(s)
+    return out
+
+
+def _signal_text(s: dict) -> str:
+    if s.get("level") == "L2":
+        return (f"{s.get('date')} {s.get('group_name') or s.get('group_id')} 组"
+                f"估算净{'申购' if s.get('direction') == 'in' else '赎回'} "
+                f"{abs(float(s.get('amount_est') or 0)) / 1e8:.2f} 亿元")
+    return (f"{s.get('date')} {s.get('name') or s.get('code')} 估算净"
+            f"{'申购' if s.get('direction') == 'in' else '赎回'} "
+            f"{abs(float(s.get('amount_est') or 0)) / 1e8:.2f} 亿元")
+
+
+def overlap_indices(repos: Repos) -> dict:
+    dates = repos.track.overlap_dates()
+    weight_date = dates[0] if dates else None
+    rows: list[dict] = []
+    for code in ("000001", *MATRIX_CODES):
+        rows.append({"code": code, "name": INDEX_NAMES.get(code, code),
+                     "in_matrix": code in MATRIX_CODES})
+    return {"weight_date": weight_date, "indices": rows}
+
+
+def overlap_pair(repos: Repos, a: str, b: str, weight_date: str | None = None) -> dict:
+    dates = repos.track.overlap_dates()
+    target = weight_date or (dates[0] if dates else None)
+    if not target:
+        raise DataUnavailableError("暂无指数重叠数据")
+    pair = repos.track.overlap_pair(target, a, b)
+    if not pair:
+        raise NotFoundError(f"未找到 {a} / {b} 的重叠数据")
+    pair["weight_date"] = target
+    pair["metrics"] = {k: pair.get(k) for k in (
+        "inter", "only_a", "only_b", "cov_a_b", "cov_b_a", "jaccard",
+        "sigma_min", "cw_a_b", "cw_b_a", "mv_a_b", "mv_b_a")}
+    pair["narrative"] = overlap.narrative(pair, INDEX_NAMES)
+    return pair
+
+
+def overlap_matrix(repos: Repos, mode: str = "smin", weight_date: str | None = None) -> dict:
+    dates = repos.track.overlap_dates()
+    target = weight_date or (dates[0] if dates else None)
+    if not target:
+        raise DataUnavailableError("暂无指数重叠数据")
+    payload = repos.track.overlap_matrix(target, mode)
+    if not payload:
+        raise NotFoundError("未找到该口径的矩阵")
+    codes = payload.get("codes") or list(MATRIX_CODES)
+    return {"weight_date": target, "mode": mode,
+            "codes": [{"code": c, "name": INDEX_NAMES.get(c, c)} for c in codes],
+            "values": payload.get("values", payload.get("smin", []))}
+
+
+def overlap_members(repos: Repos, a: str, b: str, belong: str = "both",
+                    page: int = 1, page_size: int = 50,
+                    weight_date: str | None = None) -> dict:
+    dates = repos.track.overlap_dates()
+    target = weight_date or (dates[0] if dates else None)
+    if not target:
+        raise DataUnavailableError("暂无指数重叠数据")
+    raw = repos.track.load_weights(target)
+    sa, sb = raw.get(a), raw.get(b)
+    if not sa or not sb:
+        raise NotFoundError("指数权重不存在")
+    A, B = set(sa["weights"]), set(sb["weights"])
+    if belong == "a":
+        codes = sorted(A - B)
+    elif belong == "b":
+        codes = sorted(B - A)
+    elif belong == "all":
+        codes = sorted(A | B)
+    else:
+        codes = sorted(A & B)
+    total = len(codes)
+    start = max(0, (page - 1) * page_size)
+    page_codes = codes[start:start + page_size]
+    items = []
+    for c in page_codes:
+        items.append({
+            "code": c,
+            "name": sa["names"].get(c) or sb["names"].get(c) or "",
+            "in_a": c in A, "in_b": c in B,
+        })
+    return {"weight_date": target, "a": a, "b": b, "belong": belong,
+            "total": total, "page": page, "page_size": page_size,
+            "total_pages": (total + page_size - 1) // page_size, "items": items}
+
+
+def dragon_tiger_sync(repos: Repos, trade_date: str | None = None,
+                      board_type: str = "all") -> dict:
+    registry = get_registry()
+    types = ("all", "org", "hot_money") if board_type == "all" else (board_type,)
+    out: list[dict] = []
+    for bt in types:
+        data = registry.dragon_tiger(trade_date, bt)
+        d = data.get("trade_date") if isinstance(data, dict) else None
+        if not d:
+            continue
+        repos.track.save_dragon_tiger(d, bt, data)
+        out.append({"trade_date": d, "board_type": bt,
+                    "stock_count": data.get("stock_count"), "count": data.get("count")})
+    if not out:
+        raise DataUnavailableError("龙虎榜返回为空")
+    return {"items": out, **out[0]}
+
+
+def dragon_tiger_payload(repos: Repos, trade_date: str | None = None,
+                         board_type: str = "all") -> dict:
+    data = repos.track.dragon_tiger(trade_date, board_type) or {}
+    dates = repos.track.dragon_tiger_dates()
+    return {
+        "trade_date": data.get("trade_date") or (dates[0] if dates else None),
+        "board_type": board_type,
+        "count": data.get("count") or 0,
+        "stock_count": data.get("stock_count") or 0,
+        "items": data.get("stock_items") or data.get("items") or [],
+        "hot_money_items": data.get("hot_money_items") or data.get("hot_money") or [],
+        "dates": dates,
+    }
+
+
+def track_overview(repos: Repos) -> dict:
+    dates = repos.track.flow_dates(10)
+    out: dict[str, Any] = {"flow_date": dates[-1] if dates else None,
+                           "flow_dates": dates, "signals": 0, "groups": []}
+    if dates:
+        payload = flow_payload(repos, dates[-1])
+        out["groups"] = sorted(payload["groups"],
+                               key=lambda g: abs(float(g.get("amount_est") or 0)),
+                               reverse=True)[:5]
+        out["signals"] = len(payload.get("signals") or [])
+        out["signal_items"] = payload.get("signals", [])[:3]
+    ov = repos.track.overlap_dates()
+    out["overlap_date"] = ov[0] if ov else None
+    return out

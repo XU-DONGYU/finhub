@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "finhub"
+version = "1.0.0"
+description = "A股网格筛选 / 单票分析 / 主力追踪 / 指数重叠 一体化研究平台"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.27",
+  "pydantic>=2.6",
+  "numpy>=1.26",
+  "requests>=2.31",
+  "pandas>=2.2",
+  "baostock>=0.8.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+# 参数搜索：optuna TPE（缺失时自动退化为网格穷举，见 backtest5m/optimizer.py）
+optimize = ["optuna>=3.0"]
+# 绩效报告：quantstats HTML（缺失时使用内置自包含渲染器，见 backtest5m/report.py）
+report = ["quantstats>=0.0.60"]
+# A 股规则对齐：RQAlpha（见 scripts/crosscheck_rules.py，官方免费数据包仅日线）
+crosscheck = ["rqalpha>=6.4"]
+
+[tool.setuptools.packages.find]
+include = ["finhub*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

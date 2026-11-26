@@ -1,0 +1,343 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_backtest5m_helpers import (  # noqa: E402
+    daily_series,
+    day_text,
+    default_bundle,
+    intraday_series,
+    write_cache,
+)
+
+from finhub.backtest5m import data, service  # noqa: E402
+
+SMALL_PLATEAU = {
+    "capital": 100_000.0,
+    "k_start": 0.6,
+    "k_end": 1.0,
+    "k_step": 0.2,
+    "stop_losses": [0.0, 3.0],
+    "window_days": 20,
+    "in_sample_ratio": 0.7,
+    "final_blind_days": 5,
+    "min_oos_days": 6,
+}
+
+
+def _use(monkeypatch, path):
+    monkeypatch.setenv(data.ENV_CACHE, str(path))
+
+
+def test_run_single_output_shape(tmp_path, monkeypatch):
+    db, daily, bars_5m = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    result = service.run_single("600000", {"capital": 100_000, "k": 0.7})
+
+    assert set(result) == {"context", "config", "summary", "equity", "trades"}
+    context = result["context"]
+    assert context["code"] == "sh.600000"
+    assert context["start"] == "2024-04-01"
+    assert context["end"] == "2024-05-30"
+    assert context["bars_5m"] == len(bars_5m) == 60 * 48
+    assert context["trading_days"] == 60
+    assert context["daily_context_bars"] == 90
+    assert context["daily_context_end"] < context["start"]
+    assert context["lookahead_free"] is True
+    assert context["atr_pct"] > 0
+
+    config = result["config"]
+    assert config["shares_per_grid"] > 0
+    assert config["grid_lower"] < config["grid_upper"]
+    assert config["levels_count"] >= 2
+    assert config["lookahead_free"] is True
+
+    summary = result["summary"]
+    for key in (
+        "total_return_pct", "total_annual_pct", "max_drawdown_pct", "sharpe",
+        "calmar", "win_rate_pct", "trade_count", "total_fees", "stop_count",
+        "net_profit", "buy_count", "sell_count", "end_holding_qty", "exposure_pct",
+    ):
+        assert key in summary
+    assert summary["trade_count"] >= 1
+    assert summary["buy_count"] >= 1
+    assert summary["annual_pct"] == pytest.approx(summary["total_annual_pct"])
+    assert summary["annual_return_pct"] == pytest.approx(summary["total_annual_pct"])
+    assert summary["stop_loss_count"] == summary["stop_count"]
+
+    assert len(result["equity"]) == context["bars_5m"]
+    assert result["equity"][0]["trading_day"] == context["start"]
+    assert result["equity"][-1]["trading_day"] == context["end"]
+    assert "close" in result["equity"][0]
+    assert result["trades"]
+    first_trade = result["trades"][0]
+    for key in ("timestamp", "datetime", "date", "time", "side", "price", "shares", "amount", "fee"):
+        assert key in first_trade
+    sells = [trade for trade in result["trades"] if trade["side"] == "sell"]
+    if sells:
+        assert "pnl_pct" in sells[0]
+    assert {trade["side"] for trade in result["trades"]} <= {"buy", "sell"}
+
+
+def test_run_single_rejects_short_history(tmp_path, monkeypatch):
+    short_daily = daily_series(100)
+    short_bars = intraday_series(short_daily[:6])
+    db = write_cache(tmp_path / "short.sqlite3", daily_bars=short_daily, bars_5m=short_bars)
+    _use(monkeypatch, db)
+    with pytest.raises(service.InsufficientDataError) as excinfo:
+        service.run_single("600000", {})
+    message = str(excinfo.value)
+    assert "288 根" in message
+    assert "2000 根" in message
+
+
+def test_run_single_requires_prior_daily(tmp_path, monkeypatch):
+    window_daily = daily_series(60)
+    bars = intraday_series(window_daily, code="sh.600000")
+    db = write_cache(tmp_path / "nodaily.sqlite3", daily_bars=window_daily, bars_5m=bars)
+    _use(monkeypatch, db)
+    with pytest.raises(service.InsufficientDataError, match="之前的日线仅 0 根"):
+        service.run_single(
+            "600000",
+            {"start": window_daily[0]["trading_day"], "end": window_daily[-1]["trading_day"]},
+        )
+
+
+def test_run_single_ignores_future_daily_bars(tmp_path, monkeypatch):
+    """把测试窗及之后的日线改成极端值，回测结果必须完全不变。"""
+    daily = daily_series(160)
+    window_start = 90
+    bars_5m = intraday_series(daily[window_start: window_start + 60])
+    normal_db = write_cache(
+        tmp_path / "normal.sqlite3", daily_bars=daily, bars_5m=bars_5m
+    )
+    poisoned_daily = [dict(item) for item in daily]
+    for index in range(window_start, 160):
+        item = poisoned_daily[index]
+        item["open"] = item["close"] * 0.5
+        item["high"] = item["close"] * 50.0
+        item["low"] = item["close"] * 0.02
+    poisoned_db = write_cache(
+        tmp_path / "poisoned.sqlite3",
+        daily_bars=poisoned_daily,
+        bars_5m=bars_5m,
+    )
+
+    params = {
+        "capital": 100_000,
+        "k": 0.7,
+        "start": day_text(window_start),
+        "end": day_text(window_start + 59),
+    }
+    _use(monkeypatch, normal_db)
+    normal = service.run_single("600000", params)
+    _use(monkeypatch, poisoned_db)
+    poisoned = service.run_single("600000", params)
+
+    assert normal["context"]["daily_context_end"] == daily[window_start - 1]["trading_day"]
+    assert normal["config"] == poisoned["config"]
+    assert normal["summary"] == poisoned["summary"]
+    assert normal["equity"] == poisoned["equity"]
+    assert normal["trades"] == poisoned["trades"]
+
+
+@pytest.mark.parametrize(
+    ("params", "match"),
+    [
+        ({"capital": 0}, "capital"),
+        ({"k": 0}, "k"),
+        ({"start": "2024/01/01"}, "YYYY-MM-DD"),
+        ({"start": "2024-06-01", "end": "2024-05-01"}, "不能晚于"),
+        ({"fee": -1}, "fee"),
+    ],
+)
+def test_run_single_rejects_bad_params(tmp_path, monkeypatch, params, match):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    with pytest.raises(service.BacktestError, match=match):
+        service.run_single("600000", params)
+
+
+# ---------------------------------------------------------------------------
+# 参数高原
+# ---------------------------------------------------------------------------
+
+def test_plateau_structure_and_no_lookahead_windows(tmp_path, monkeypatch):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    result = service.run_plateau("600000", SMALL_PLATEAU)
+
+    assert result["k_values"] == [0.6, 0.8, 1.0]
+    assert result["stop_losses"] == [0.0, 3.0]
+    assert result["in_sample_days"] == 14
+    assert result["oos_days"] == 6
+
+    folds = result["folds"]
+    assert len(folds) == 6
+    for fold in folds:
+        assert fold["in_sample_end"] < fold["oos_start"]
+        assert fold["oos_days"] == 6
+        assert fold["daily_context_end"] < fold["in_sample_start"]
+        assert fold["oos_daily_context_end"] < fold["oos_start"]
+        assert fold["lookahead_free"] is True
+        assert fold["selected_k"] in result["k_values"]
+        assert fold["selected_stop_loss"] in result["stop_losses"]
+        for key in ("realized_annual_pct", "max_drawdown_pct", "sharpe", "trade_count"):
+            assert key in fold["in_sample_metrics"]
+            assert key in fold["oos_metrics"]
+
+    for previous, current in zip(folds, folds[1:]):
+        assert previous["oos_end"] < current["oos_start"]
+
+    cells = result["cells"]
+    assert len(cells) == len(result["k_values"]) * len(result["stop_losses"])
+    for cell in cells:
+        assert cell["k"] in result["k_values"]
+        assert cell["stop_loss"] in result["stop_losses"]
+        assert cell["fold_count"] == len(folds)
+        assert isinstance(cell["plateau_score"], float)
+        for metric in ("realized_annual_pct", "max_drawdown_pct", "trade_count"):
+            stat = cell["metrics"][metric]
+            assert {"mean", "stdev", "worst", "count"} <= set(stat)
+            assert stat["count"] >= 1
+
+    stability = result["parameter_stability"]
+    assert len(stability["k_values"]) == len(folds)
+    assert len(stability["stop_losses"]) == len(folds)
+    assert stability["change_count"] >= 0
+
+    locked = result["locked"]
+    assert locked["k"] in result["k_values"]
+    assert locked["stop_loss"] in result["stop_losses"]
+    assert isinstance(locked["plateau_score"], float)
+    assert "realized_annual_pct" in locked["metrics"]
+    assert locked["blind"] is not None
+    blind = locked["blind"]
+    assert blind["days"] == 5
+    assert blind["start"] > folds[-1]["oos_end"]
+    assert blind["daily_context_end"] < blind["start"]
+    assert "metrics" in blind
+
+    summary = result["summary"]
+    assert summary["fold_count"] == len(folds)
+    assert summary["oos_coverage_days"] == 6 * len(folds)
+    assert summary["primary_metric"] == "total_return_pct"
+    assert summary["window_days"] == 20
+    assert summary["in_sample_days"] == 14
+    assert summary["oos_days"] == 6
+    assert summary["final_blind_days"] == 5
+    assert summary["lookahead_free"] is True
+
+    snapshot = result["data_snapshot"]
+    for key in (
+        "source", "code", "start", "end", "bars_5m", "trading_days",
+        "bars_daily", "adjustflag_5m", "adjustflag_daily", "daily_context_rule",
+        "atr_lookahead_free", "blind_reserved_days", "generated_at",
+    ):
+        assert key in snapshot
+    assert snapshot["bars_5m"] == 60 * 48
+    assert snapshot["trading_days"] == 60
+    assert snapshot["atr_lookahead_free"] is True
+
+
+def test_plateau_rejects_short_history(tmp_path, monkeypatch):
+    short_daily = daily_series(100)
+    short_bars = intraday_series(short_daily[:6])
+    db = write_cache(tmp_path / "short.sqlite3", daily_bars=short_daily, bars_5m=short_bars)
+    _use(monkeypatch, db)
+    with pytest.raises(service.InsufficientDataError, match="2000 根"):
+        service.run_plateau("600000", SMALL_PLATEAU)
+
+
+def test_plateau_rejects_insufficient_oos_coverage(tmp_path, monkeypatch):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    params = {**SMALL_PLATEAU, "min_oos_days": 1000}
+    with pytest.raises(service.InsufficientDataError, match="样本外覆盖不足"):
+        service.run_plateau("600000", params)
+
+
+def test_plateau_rejects_invalid_primary_metric(tmp_path, monkeypatch):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    with pytest.raises(service.BacktestError, match="primary_metric"):
+        service.run_plateau("600000", {**SMALL_PLATEAU, "primary_metric": "nope"})
+
+
+@pytest.mark.parametrize(
+    ("raw_metric", "expected"),
+    [
+        ("annual_pct", "total_annual_pct"),
+        ("total_return_pct", "total_return_pct"),
+        ("sharpe", "sharpe"),
+    ],
+)
+def test_plateau_accepts_ui_primary_metrics(tmp_path, monkeypatch, raw_metric, expected):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    result = service.run_plateau(
+        "600000", {**SMALL_PLATEAU, "primary_metric": raw_metric}
+    )
+    assert result["summary"]["primary_metric"] == expected
+    assert expected in result["cells"][0]["metrics"]
+    assert expected in result["locked"]["metrics"]
+    assert result["locked"]["plateau_score"] is not None
+
+def test_plateau_tpe_mode_is_sparse_and_speeds_up(tmp_path, monkeypatch):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    params = {
+        **SMALL_PLATEAU,
+        "sampler": "tpe",
+        "n_trials": 4,
+        "seed": 7,
+        "startup_trials": 2,
+    }
+    result = service.run_plateau("600000", params)
+    summary = result["summary"]
+    assert summary["sampler"] == "tpe"
+    assert summary["cells_total"] == 6
+    assert summary["cells_evaluated"] == len(result["cells"])
+    assert len(result["cells"]) <= 6
+    assert summary["trials_evaluated"] > 0
+    assert summary["speedup_vs_grid"] is not None
+    assert all(
+        fold["search"]["strategy"] in {"tpe", "grid"} for fold in result["folds"]
+    )
+    assert result["locked"]["selection"] == "tpe_fold_selection"
+    assert result["locked"]["blind"] is not None
+    assert all(
+        cell["fold_count"] > 0 and cell["sampled"] is True
+        for cell in result["cells"]
+    )
+
+def test_default_params_price_limit_and_plateau_sampler():
+    run_cfg = service.resolve_run_params({})
+    assert run_cfg["price_limit_pct"] == 9.9
+    plateau_cfg = service.resolve_plateau_params({})
+    assert plateau_cfg["price_limit_pct"] == 9.9
+    assert plateau_cfg["sampler"] == "tpe"
+
+
+def test_run_single_uses_quantstats_metrics_when_available(tmp_path, monkeypatch):
+    pytest.importorskip("quantstats")
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    result = service.run_single("600000")
+    summary = result["summary"]
+    assert summary["metrics_engine"] == "quantstats"
+    assert "volatility_pct" in summary
+    assert summary["annual_pct"] == summary["total_annual_pct"]
+
+
+def test_run_single_falls_back_to_builtin_metrics(tmp_path, monkeypatch):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    monkeypatch.setattr(service, "_quantstats_summary", lambda equity: None)
+    result = service.run_single("600000")
+    assert result["summary"]["metrics_engine"] == "builtin"

@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# 部署后冒烟：在云服务器本机跑，不经过 nginx/登录门禁。
+set -uo pipefail
+BASE="http://127.0.0.1:8200"
+PY="/srv/finhub/.venv/bin/python"
+TMP="$(mktemp -d)"
+FAIL=0
+
+step() { echo; echo "== $*"; }
+check() { # check <name> <python-expr-file>
+  if "$PY" - "$1" "$2"; then echo "[PASS] $1"; else echo "[FAIL] $1"; FAIL=$((FAIL+1)); fi
+}
+
+step "options"
+curl -s --max-time 30 "$BASE/api/v1/backtest5m/options" -o "$TMP/options.json"
+"$PY" - "$TMP/options.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+codes = [c["code"] for c in d["data"]["codes"]]
+assert codes, "缓存没有可用标的"
+print("codes", len(codes), "first", codes[:3])
+assert d["data"]["defaults"]["price_limit_pct"] == 9.9, d["data"]["defaults"]
+assert d["data"]["defaults"]["plateau"]["sampler"] == "tpe", d["data"]["defaults"]["plateau"]
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
+step "run 600000"
+curl -s --max-time 120 -X POST "$BASE/api/v1/backtest5m/run" \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000"}' -o "$TMP/run.json"
+"$PY" - "$TMP/run.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+r = d["data"]
+assert {"context", "config", "summary", "equity", "trades"} <= set(r)
+assert r["config"]["price_limit_pct"] == 9.9, r["config"].get("price_limit_pct")
+assert r["summary"].get("metrics_engine") in {"quantstats", "builtin"}, r["summary"].get("metrics_engine")
+assert "limit_locked_bars" in r["context"], "context 缺少涨跌停诊断"
+print("bars", r["context"]["bars_5m"], "days", r["context"]["trading_days"],
+      "trades", len(r["trades"]), "locked", r["context"]["limit_locked_bars"])
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
+step "report (auto → quantstats if installed)"
+curl -s --max-time 180 -X POST "$BASE/api/v1/backtest5m/report" \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","engine":"auto","title":"部署冒烟"}' -o "$TMP/report.json"
+"$PY" - "$TMP/report.json" "$TMP" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+r = d["data"]
+assert r["engine"] in {"builtin", "quantstats"}, r
+assert r["bytes"] > 10000, r
+print("file", r["file_name"], "engine", r["engine"], "bytes", r["bytes"])
+open(sys.argv[2] + "/file_name.txt", "w").write(r["file_name"])
+open(sys.argv[2] + "/engine.txt", "w").write(r["engine"])
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+FNAME="$(cat "$TMP/file_name.txt" 2>/dev/null || true)"
+ENGINE="$(cat "$TMP/engine.txt" 2>/dev/null || true)"
+if [ -n "$FNAME" ]; then
+  CODE=$(curl -s -o "$TMP/report.html" -w '%{http_code}' --max-time 60 "$BASE/api/v1/backtest5m/report/$FNAME")
+  if [ "$CODE" = "200" ] && grep -q '部署冒烟' "$TMP/report.html"; then
+    echo "[PASS] 报告下载 200（$(wc -c < "$TMP/report.html") bytes, engine=$ENGINE）"
+  else
+    echo "[FAIL] 报告下载 code=$CODE"; FAIL=$((FAIL+1))
+  fi
+  if [ "$ENGINE" = "quantstats" ]; then
+    for token in "Monthly Returns" "Drawdown" "Sharpe" "Sortino" "Calmar"; do
+      if grep -q "$token" "$TMP/report.html"; then
+        echo "[PASS] quantstats 报告含 $token"
+      else
+        echo "[FAIL] quantstats 报告缺少 $token"; FAIL=$((FAIL+1))
+      fi
+    done
+  fi
+else
+  echo "[FAIL] 无报告文件名"; FAIL=$((FAIL+1))
+fi
+
+step "optimize (optuna)"
+curl -s --max-time 600 -X POST "$BASE/api/v1/backtest5m/optimize" \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","k_start":0.6,"k_end":1.0,"k_step":0.2,"stop_losses":[0,3],
+       "in_sample_ratio":0.7,"min_oos_days":126,"n_trials":6,"seed":1,
+       "primary_metric":"total_return_pct"}' -o "$TMP/opt.json"
+"$PY" - "$TMP/opt.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+r = d["data"]
+s = r["search"]
+assert s["strategy"] in {"tpe", "grid"}, s
+assert s["evaluated"] >= 1, s
+assert r["best"]["params"]["k"] in {0.6, 0.8, 1.0}, r["best"]
+print("strategy", s["strategy"], "evaluated", s["evaluated"], "/", s["grid_points"],
+      "best", r["best"]["params"], "oos_positive", r["summary"]["best_is_oos_positive"])
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
+step "plateau grid（显式穷举）"
+curl -s --max-time 600 -X POST "$BASE/api/v1/backtest5m/plateau" \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","k_start":0.6,"k_end":1.0,"k_step":0.2,"stop_losses":[0,3],
+       "window_days":126,"in_sample_ratio":0.7,"final_blind_days":63,
+       "min_oos_days":126,"primary_metric":"total_return_pct",
+       "sampler":"grid"}' -o "$TMP/plateau.json"
+"$PY" - "$TMP/plateau.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+r = d["data"]
+assert r["folds"], "没有有效窗口"
+assert r["summary"]["sampler"] == "grid", r["summary"]
+print("folds", len(r["folds"]), "locked", r["locked"]["k"], r["locked"]["stop_loss"],
+      "cells", r["summary"]["cells_evaluated"], "/", r["summary"]["cells_total"],
+      "blind", bool(r["locked"]["blind"]))
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
+step "plateau tpe（稀疏采样）"
+curl -s --max-time 600 -X POST "$BASE/api/v1/backtest5m/plateau" \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","k_start":0.6,"k_end":1.0,"k_step":0.2,"stop_losses":[0,3],
+       "window_days":126,"in_sample_ratio":0.7,"final_blind_days":63,
+       "min_oos_days":126,"primary_metric":"total_return_pct",
+       "sampler":"tpe","n_trials":4,"seed":7,"startup_trials":2}' -o "$TMP/plateau_tpe.json"
+"$PY" - "$TMP/plateau_tpe.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+r = d["data"]
+s = r["summary"]
+assert s["sampler"] == "tpe", s
+assert s["cells_evaluated"] == len(r["cells"]) <= s["cells_total"], s
+assert s["trials_evaluated"] > 0, s
+assert s["speedup_vs_grid"] is not None, s
+assert r["locked"]["selection"] == "tpe_fold_selection", r["locked"]
+print("folds", len(r["folds"]), "cells", s["cells_evaluated"], "/", s["cells_total"],
+      "trials", s["trials_evaluated"], "speedup", s["speedup_vs_grid"],
+      "blind", bool(r["locked"]["blind"]))
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
+step "frontend assets"
+JS="$(curl -s --max-time 30 "$BASE/static/js/pages/backtest.js")"
+for token in backtest5mOptimize backtest5mReport price_limit_pct; do
+  if grep -q "$token" <<<"$JS"; then
+    echo "[PASS] 前端包含 $token"
+  else
+    echo "[FAIL] 前端缺少 $token"; FAIL=$((FAIL+1))
+  fi
+done
+APIJS="$(curl -s --max-time 30 "$BASE/static/js/api.js")"
+for token in backtest5mOptimize backtest5mReport backtest5mReportUrl; do
+  if grep -q "$token" <<<"$APIJS"; then
+    echo "[PASS] api.js 包含 $token"
+  else
+    echo "[FAIL] api.js 缺少 $token"; FAIL=$((FAIL+1))
+  fi
+done
+
+step "systemd"
+systemctl is-active finhub || FAIL=$((FAIL+1))
+
+echo
+if [ "$FAIL" -eq 0 ]; then
+  echo "SMOKE OK"
+  exit 0
+else
+  echo "SMOKE FAILED: $FAIL 项"
+  exit 1
+fi

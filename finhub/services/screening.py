@@ -1,0 +1,256 @@
+"""全市场筛选用例：读取 DB 日 K → 指标 → 硬过滤/打分 → 激活新 run。"""
+from __future__ import annotations
+
+import logging
+import math
+import time
+from typing import Iterable
+
+from ..core import indicators_stats, metrics_canonical, screen_config, screen_rules
+from ..db.repositories import Repos, loads, now_iso
+from ..errors import DataUnavailableError, NotFoundError
+
+log = logging.getLogger(__name__)
+
+ASSETS = screen_config.ASSETS
+
+# 筛选从 bar_daily 读取的日 K 根数上限（与 BarRepository.stream_by_asset 一致）
+SCREEN_BARS = 750
+
+
+def _canonical_metric_values(rows) -> dict[str, float]:
+    """用 canonical 定义重算跨页面指标（DB 存小数比例，API 层再转百分数）。
+
+    筛选原本就在用对数收益 250 日 / 年化 242 的口径；这里改为直接调用
+    :mod:`finhub.core.metrics_canonical`，与网格分析共用同一份公式实现。
+    """
+    closes: list[float] = []
+    highs: list[float] = []
+    lows: list[float] = []
+    for row in rows:
+        try:
+            close = float(row["close"])
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(close) or close <= 0:
+            continue
+        try:
+            high = float(row["high"])
+        except (TypeError, ValueError):
+            high = close
+        try:
+            low = float(row["low"])
+        except (TypeError, ValueError):
+            low = close
+        closes.append(close)
+        highs.append(high if math.isfinite(high) else close)
+        lows.append(low if math.isfinite(low) else close)
+    if len(closes) < 2:
+        return {}
+    values = {
+        "vol_ann": metrics_canonical.annualized_vol(closes),
+        "atr": metrics_canonical.wilder_atr(highs, lows, closes),
+        "atr_pct": metrics_canonical.atr_fraction(highs, lows, closes),
+        "change_pct": metrics_canonical.change_fraction(closes),
+    }
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def _merge_item(info: dict, metrics: dict) -> dict:
+    item = {
+        "instrument_id": int(info["id"]),
+        "symbol_id": int(info["id"]),
+        "asset": info["asset"],
+        "code": info["code"],
+        "name": info["name"],
+        "exchange": info.get("exchange"),
+        "listing_date": info.get("listing_date"),
+        "sector": info.get("sector"),
+    }
+    for k, v in metrics.items():
+        if k not in ("asset",):
+            item[k] = v
+    return item
+
+
+def _stock_context(repos: Repos) -> dict[str, dict]:
+    by_code: dict[str, dict] = {}
+    metrics = repos.metric.all_by_asset("stock")
+    infos = {int(x["id"]): x for x in repos.instrument.list_by_asset("stock")}
+    for iid, m in metrics.items():
+        info = infos.get(iid)
+        if info:
+            by_code[info["code"]] = {"name": info["name"], **m}
+    return by_code
+
+
+def run_screen(repos: Repos, *, assets: Iterable[str] | None = None,
+               trigger: str = "manual") -> dict:
+    chosen = [a for a in (assets or ASSETS) if a in ASSETS]
+    if not chosen:
+        raise DataUnavailableError("没有可筛选的资产类别")
+    calendar = repos.track.calendar()
+    run_id = repos.screen.start_run(trigger)
+    stats: dict[str, dict] = {}
+    data_as_of: str | None = None
+    started = time.perf_counter()
+    try:
+        stock_by_code = _stock_context(repos)
+        for asset in chosen:
+            t0 = time.perf_counter()
+            infos = repos.instrument.list_by_asset(asset)
+            info_by_id = {int(x["id"]): x for x in infos}
+            items: list[dict] = []
+            metric_rows: list[dict] = []
+            limit_pct = screen_config.LIMIT_PCT.get(asset, 0.10)
+            min_days = 60 if asset == "cb" else 250
+            adjust = "none" if asset == "cb" else "qfq"
+            for iid, rows in repos.bar.stream_by_asset(asset, min_days=min_days,
+                                                       limit_days=750, adjust=adjust):
+                info = info_by_id.get(iid)
+                if not info:
+                    continue
+                extra = info.get("extra") or {}
+                turnover = extra.get("turnover") if isinstance(extra, dict) else None
+                try:
+                    metrics = indicators_stats.compute_metrics(
+                        rows, asset=asset, limit_pct=limit_pct,
+                        calendar_dates=(calendar or None) if asset != "us_etf" else None,
+                        turnover=turnover)
+                except Exception:  # noqa: BLE001 - 单只失败不中断
+                    log.exception("metrics failed %s %s", asset, info["code"])
+                    continue
+                if not metrics:
+                    continue
+                # 跨页面指标统一走 canonical（对数收益 250 日 × sqrt(242)；Wilder ATR(14)%；
+                # change = close/prev_close-1），DB 仍存小数比例，由 ScreenRepository._item 转百分数。
+                metrics.update(_canonical_metric_values(rows))
+                item = _merge_item(info, metrics)
+                items.append(item)
+                metric_rows.append({"instrument_id": iid, "asset": asset, **metrics})
+            if asset == "cb":
+                profiles = repos.screen.cb_profiles()
+                for item in items:
+                    prof = profiles.get(item["instrument_id"])
+                    if not prof:
+                        continue
+                    item["_cb"] = prof
+                    for k, v in prof.items():
+                        if k not in ("instrument_id",):
+                            item[k] = v
+                    stock = stock_by_code.get(str(item.get("stock_code") or ""))
+                    if stock:
+                        item["_stock_metrics"] = stock
+            screen_rules.evaluate_pool(asset, items)
+            if metric_rows:
+                repos.metric.upsert_many(metric_rows)
+            if items:
+                repos.screen.save_results(run_id, asset, items)
+            as_of = max((it.get("as_of") for it in items if it.get("as_of")), default=None)
+            passed = sum(1 for it in items if it.get("passed"))
+            stats[asset] = {
+                "label": screen_config.ASSET_LABELS[asset],
+                "total": len(items),
+                "passed": passed,
+                "scored": sum(1 for it in items if it.get("score") is not None),
+                "as_of": as_of,
+                "elapsed_sec": round(time.perf_counter() - t0, 1),
+            }
+            if as_of and (not data_as_of or as_of > data_as_of):
+                data_as_of = as_of
+        repos.screen.finish_run(run_id, "success", stats=stats, data_as_of=data_as_of)
+        repos.screen.activate(run_id, chosen,
+                              {a: (stats.get(a) or {}).get("as_of") for a in chosen})
+        try:
+            repos.screen.prune_runs(keep=20)
+        except Exception:  # noqa: BLE001 - 清理失败不影响本次结果
+            log.exception("prune screen runs failed")
+        repos.ops.set_meta("last_screen_run", now_iso())
+        repos.ops.set_meta("last_screen_stats", stats)
+        return {"run_id": run_id, "status": "success", "stats": stats, "data_as_of": data_as_of,
+                "elapsed_sec": round(time.perf_counter() - started, 1)}
+    except Exception as exc:
+        repos.screen.finish_run(run_id, "failed", stats=stats, message=str(exc)[:500],
+                                data_as_of=data_as_of)
+        raise
+
+
+def asset_stats(repos: Repos) -> list[dict]:
+    out = []
+    for asset in ASSETS:
+        stat = repos.screen.asset_stats(asset)
+        stat["label"] = screen_config.ASSET_LABELS[asset]
+        out.append(stat)
+    return out
+
+
+def _atr_band(bars: list[dict]) -> tuple[list[float | None], list[float | None]]:
+    import math
+    import numpy as np
+    if not bars:
+        return [], []
+    high = np.array([b["high"] for b in bars], dtype=float)
+    low = np.array([b["low"] for b in bars], dtype=float)
+    close = np.array([b["close"] for b in bars], dtype=float)
+    atr = indicators_stats.atr_series(high, low, close)
+    upper = [round(float(c + a), 4) if math.isfinite(a) else None for c, a in zip(close, atr)]
+    lower = [round(float(c - a), 4) if math.isfinite(a) else None for c, a in zip(close, atr)]
+    return upper, lower
+
+
+def detail(repos: Repos, asset: str, code: str) -> dict:
+    item = repos.screen.detail(asset, code)
+    if not item:
+        raise NotFoundError("未找到该标的，可能未进入本轮筛选")
+    iid = repos.instrument.get_id(asset, code)
+    adjust = "none" if asset == "cb" else "qfq"
+    bars = repos.bar.load(iid, 330, adjust=adjust) if iid else []
+    dates = [b["date"] for b in bars]
+    close = [round(float(b["close"]), 4) if b["close"] is not None else None for b in bars]
+    amount = [b.get("amount") for b in bars]
+    ma60: list[float | None] = []
+    for i in range(len(close)):
+        if i < 59:
+            ma60.append(None)
+        else:
+            window = [c for c in close[i - 59:i + 1] if c is not None]
+            ma60.append(round(sum(window) / len(window), 4) if len(window) == 60 else None)
+    upper, lower = _atr_band(bars)
+    keep = 250
+    checks = item.get("checks") or []
+    metric_source = f"bar_daily:{adjust}:{SCREEN_BARS}"
+    return {
+        "item": item,
+        "checks": checks,
+        "score_detail": item.get("score_detail") or {},
+        "plan": item.get("plan") or {},
+        "series": {
+            "dates": dates[-keep:], "close": close[-keep:], "ma60": ma60[-keep:],
+            "amount": amount[-keep:], "atr_upper": upper[-keep:], "atr_lower": lower[-keep:],
+        },
+        "metric_sources": {
+            # 筛选所有指标（含价格/涨跌幅）都来自落库后的 qfq 日 K 收盘序列，不是实时快照
+            "price": metric_source,
+            "change_pct": metric_source,
+            "vol_ann": metric_source,
+            "atr_pct": metric_source,
+            "amp20": metric_source,
+            "ch_width": metric_source,
+            "slope_ann": metric_source,
+            "as_of": item.get("as_of"),
+        },
+        "metric_units": {
+            "change_pct": "percent",
+            "vol_ann": "percent",
+            "atr_pct": "percent",
+            "amp20": "percent",
+            "ch_width": "percent",
+            "slope_ann": "percent",
+        },
+        "notes": [
+            "股票/ETF 用前复权日 K；可转债用不复权价；指标窗口为最近 250 个交易日。",
+            "年化波动率 = 近 250 日对数收益标准差 × sqrt(242)；ATR(14)% = Wilder ATR / 收盘价 × 100。",
+            "ADF p 值为近似值（按 MacKinnon 常用临界值分段插值）；Hurst 用 R/S 简化法并做随机游走校正。",
+            "网格参数为区间/格距建议，不构成投资建议；实盘前请自测。",
+        ],
+    }

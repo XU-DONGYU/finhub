@@ -1,0 +1,154 @@
+"""FastAPI 应用：中间件、异常映射、静态资源、路由装配。"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import secrets
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from .. import __version__
+from ..config import get_settings
+from ..errors import ConflictError, FinHubError, SecurityError
+from ..logging import configure_logging
+from .deps import get_db, get_repos
+from ..backtest5m import router as backtest5m_router
+from .routers import backtest as backtest_ensure
+from .routers import grid, ops, overlap, overview, screener, track
+
+log = logging.getLogger(__name__)
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; "
+        "base-uri 'self'; form-action 'self'"
+    ),
+}
+
+
+def _index_html(token: str) -> str:
+    settings = get_settings()
+    path = settings.web_root / "index.html"
+    if not path.exists():
+        return (
+            "<!doctype html><meta charset='utf-8'><title>finhub</title>"
+            "<h1>finhub 后端已启动</h1><p>前端资源尚未安装："
+            f"<code>{path}</code></p>"
+        )
+    html = path.read_text(encoding="utf-8")
+    html = html.replace("{{CSRF_TOKEN}}", token).replace("__CSRF_TOKEN__", token)
+    html = html.replace('<meta name="csrf-token" content="">',
+                        f'<meta name="csrf-token" content="{token}">')
+    if 'name="csrf-token"' not in html and "name='csrf-token'" not in html:
+        html = html.replace("</head>", f"<meta name='csrf-token' content='{token}'></head>")
+    return html
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        get_db().init()
+        log.info("finhub %s started, db=%s", __version__, settings.db_path)
+        yield
+
+    app = FastAPI(title="finhub", version=__version__, docs_url="/api/docs",
+                  openapi_url="/api/openapi.json", lifespan=lifespan)
+    app.add_middleware(GZipMiddleware, minimum_size=800)
+
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        # CSRF：写接口必须带页面下发的 token
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/v1/ops"):
+            token = request.headers.get("X-CSRF-Token", "")
+            try:
+                ok = get_repos().ops.check_csrf(token)
+            except Exception:  # noqa: BLE001
+                ok = False
+            if not ok:
+                return JSONResponse(status_code=403, content={
+                    "ok": False, "error": {"code": "FORBIDDEN", "message": "CSRF token 无效或已过期"}})
+            origin = request.headers.get("Origin")
+            if origin and settings.allowed_origins:
+                if origin not in settings.allowed_origins:
+                    return JSONResponse(status_code=403, content={
+                        "ok": False, "error": {"code": "FORBIDDEN", "message": "Origin 不被允许"}})
+        response = await call_next(request)
+        for k, v in SECURITY_HEADERS.items():
+            response.headers.setdefault(k, v)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        elif request.url.path.startswith("/static/"):
+            # 无构建步骤，文件名不带 hash：必须每次 revalidate，否则升级后浏览器会用旧 JS/CSS
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    static_dir = settings.web_root / "static"
+    app.mount("/static", StaticFiles(directory=str(static_dir), check_dir=False), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        repos = get_repos()
+        token = secrets.token_urlsafe(24)
+        repos.ops.create_csrf(token, settings.csrf_ttl_seconds)
+        return HTMLResponse(_index_html(token), headers={"Cache-Control": "no-store"})
+
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return Response(status_code=204)
+
+    @app.get("/api/v1/csrf")
+    def csrf() -> dict:
+        token = secrets.token_urlsafe(24)
+        get_repos().ops.create_csrf(token, settings.csrf_ttl_seconds)
+        return {"ok": True, "data": {"token": token}}
+
+    app.include_router(overview.router, prefix="/api/v1")
+    app.include_router(screener.router, prefix="/api/v1")
+    app.include_router(grid.router, prefix="/api/v1")
+    app.include_router(track.router, prefix="/api/v1")
+    app.include_router(overlap.router, prefix="/api/v1")
+    app.include_router(ops.router, prefix="/api/v1")
+    app.include_router(backtest_ensure.router, prefix="/api/v1")
+    app.include_router(backtest5m_router.router, prefix="/api/v1")
+
+    @app.exception_handler(FinHubError)
+    async def domain_error(request: Request, exc: FinHubError):
+        log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.code, exc.message)
+        return JSONResponse(status_code=exc.status_code, content={
+            "ok": False,
+            "error": {"code": exc.code, "message": exc.message, "detail": exc.detail},
+        })
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        return JSONResponse(status_code=400, content={
+            "ok": False,
+            "error": {"code": "INVALID_ARGUMENT", "message": "参数校验失败",
+                      "detail": str(exc.errors())[:800]},
+        })
+
+    @app.exception_handler(Exception)
+    async def unhandled(request: Request, exc: Exception):
+        log.exception("unhandled %s %s", request.method, request.url.path)
+        return JSONResponse(status_code=500, content={
+            "ok": False,
+            "error": {"code": "INTERNAL", "message": "服务内部错误"},
+        })
+
+    return app
+
+
+app = create_app()

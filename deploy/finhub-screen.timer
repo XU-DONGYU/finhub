@@ -1,0 +1,10 @@
+[Unit]
+Description=Run finhub screen sync after close
+
+[Timer]
+OnCalendar=Mon..Fri 16:52
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

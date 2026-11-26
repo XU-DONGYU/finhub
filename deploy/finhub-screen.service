@@ -1,0 +1,17 @@
+[Unit]
+Description=finhub screen sync (bars -> screening)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/srv/finhub
+EnvironmentFile=/etc/finhub/finhub.env
+Environment=PYTHONPATH=/srv/finhub
+ExecStart=/srv/finhub/.venv/bin/python -m finhub.cli sync screen
+TimeoutStartSec=20min
+MemoryMax=800M
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

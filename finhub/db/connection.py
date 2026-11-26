@@ -1,0 +1,88 @@
+"""SQLite 连接、schema 初始化、事务与备份。"""
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+SCHEMA_VERSION = 1
+
+
+class Database:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def connect(self, *, readonly: bool = False) -> sqlite3.Connection:
+        if readonly:
+            uri = f"file:{self.path.as_posix()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=15, check_same_thread=False)
+        else:
+            conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def init(self) -> None:
+        sql = SCHEMA_PATH.read_text(encoding="utf-8")
+        with self.connect() as conn:
+            conn.executescript(sql)
+            row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+            if not row or row[0] is None:
+                conn.execute(
+                    "INSERT INTO schema_version(version, applied_at) VALUES (?, datetime('now'))",
+                    (SCHEMA_VERSION,),
+                )
+            conn.commit()
+
+    @contextmanager
+    def write(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @contextmanager
+    def read(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect(readonly=True)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def backup(self, dest: str | Path) -> Path:
+        target = Path(dest)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        src = self.connect(readonly=True)
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        return target
+
+    def size_mb(self) -> float:
+        return round(self.path.stat().st_size / 1024 / 1024, 2) if self.path.exists() else 0.0
+
+    def counts(self) -> dict[str, int]:
+        tables = ["instrument", "bar_daily", "metric", "screen_result", "etf_share",
+                  "index_weight", "overlap_pair", "etf_flow_signal"]
+        out: dict[str, int] = {}
+        with self.read() as conn:
+            for t in tables:
+                try:
+                    out[t] = int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+                except sqlite3.Error:
+                    out[t] = 0
+        return out

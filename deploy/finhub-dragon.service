@@ -1,0 +1,13 @@
+[Unit]
+Description=finhub dragon-tiger sync (fuyao)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/srv/finhub
+EnvironmentFile=/etc/finhub/finhub.env
+Environment=PYTHONPATH=/srv/finhub
+ExecStart=/srv/finhub/.venv/bin/python -m finhub.cli sync dragon
+Nice=10

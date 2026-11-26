@@ -1,0 +1,228 @@
+# finhub 架构说明（v1）
+
+> 把「网格标的筛选」「单票网格参数/回测」「主力追踪（ETF 申赎 + 龙虎榜）」「ETF 指数重叠」整合为一个模块化单体应用。
+> 目标：模块边界清晰、计算可离线测试、数据可追溯、失败可降级、前端只消费 API。
+>
+> 架构图：[ARCHITECTURE.svg](ARCHITECTURE.svg) / [ARCHITECTURE.png](ARCHITECTURE.png)
+> （可用 `python scripts/gen_architecture.py` 重新生成 SVG 与 Mermaid 源码；
+> PNG 为同一 SVG 的渲染快照）。Mermaid 源码见 [ARCHITECTURE.mmd](ARCHITECTURE.mmd)。
+> 面向新人的完整导读（分层、数据流、开源项目、术语表）见
+> [TECH-ARCHITECTURE.md](TECH-ARCHITECTURE.md)。
+
+## 1. 总体分层
+
+```
+web/ (显示层)           原生 HTML + ES Modules，无构建、无 CDN
+   │  HTTP /hub/api/v1
+api/ (接口层)           FastAPI 路由、Pydantic 契约、鉴权/限流/CSRF、错误映射
+   │
+services/ (应用层)      用例编排：行情、分析、筛选、追踪、同步、任务、运维
+   │
+core/ (核心层)          纯计算：指标、网格设计、回测、筛选规则、可转债、ETF 申赎信号、重叠
+   │
+sources/ (适配层)       腾讯行情 / fuyao / iFinD quantapi / 交易所与指数公司文件
+   │
+parsing/ (解析层)       HTTP 响应、Excel/JSON 文件 → 规范化领域对象
+   │
+db/ (数据库模块)        SQLite(WAL) + Repository + UnitOfWork + 迁移 + 备份
+```
+
+依赖方向只允许向下：`web → api → services → core → parsing/sources → db`。
+
+> 架构图左列自上而下与上面这段分层一一对应（显示 → 接口 → 应用 → 核心 → 适配 → 解析 → 数据）；
+> `backtest5m/` 是独立包，不在主依赖链上，在图中右列中部单独绘制。
+`core` 不导入 FastAPI、requests、sqlite3；`api` 不写 SQL；`web` 不复制业务公式。
+
+## 2. 设计模式
+
+| 模式 | 落点 | 目的 |
+|---|---|---|
+| Ports & Adapters（六边形） | `sources/base.py` 协议 + 三个实现 | 数据源可替换、可离线测试 |
+| Strategy + Chain of Responsibility | `sources/registry.py` 能力链 | 腾讯 → fuyao → iFinD 自动降级 |
+| Circuit Breaker + Retry/Backoff | `sources/http.py`、registry | 上游故障不拖垮页面 |
+| Repository + Unit of Work | `db/repositories.py` | SQL 集中、事务边界明确 |
+| DTO / Schema | `api/schemas.py` | 契约稳定、前端可校验 |
+| Service Layer | `services/*` | 编排与纯计算分离 |
+| Materialized View（物化结果） | `screen_result`、`overlap_pair`、`etf_flow_signal` | 读路径只查结果表，避免实时重算 |
+| Snapshot / Run Ledger | `screen_run`、`job_run`、`source_status` | 每次刷新可追溯、可回滚 |
+| Cache-Aside TTL | `services/cache.py` | 行情快照短缓存、K 线中缓存 |
+| State Machine | `job_run.status` | queued/running/success/failed/skipped |
+| Feature Flag / Config Object | `config.py` | 阈值、数据源开关、路径集中管理 |
+
+## 3. 目录
+
+```
+finhub/
+├─ pyproject.toml
+├─ finhub/
+│  ├─ config.py            # 环境变量、路径、阈值、数据源开关
+│  ├─ errors.py            # DomainError / SourceError / NotFound ...
+│  ├─ logging.py
+│  ├─ db/
+│  │  ├─ schema.sql        # 全部 DDL（唯一事实来源）
+│  │  ├─ connection.py     # 连接、PRAGMA、事务、备份
+│  │  ├─ migrations.py     # schema_version 迁移
+│  │  └─ repositories.py   # Instrument/Bar/Metric/Screen/Track/Ops 仓库
+│  ├─ parsing/
+│  │  ├─ symbols.py        # 代码规范化、交易所推断、thscode
+│  │  ├─ tencent.py        # 腾讯行情/K线解析
+│  │  ├─ fuyao.py          # fuyao 信封/行情/龙虎榜解析
+│  │  ├─ ifind.py          # iFinD quantapi 解析
+│  │  └─ files.py          # 中证/国证 Excel、两所份额、净值解析
+│  ├─ sources/
+│  │  ├─ base.py           # Quote/Bar/Instrument、MarketDataSource、TrackSource
+│  │  ├─ http.py           # 有界重试、超时、限速、脱敏日志
+│  │  ├─ tencent.py
+│  │  ├─ fuyao.py
+│  │  ├─ ifind.py
+│  │  ├─ intraday.py       # 5 分钟缓存：BaoStock → 东方财富 → 腾讯 provider 链
+│  │  └─ registry.py       # 能力链、熔断、源状态上报
+│  ├─ core/
+│  │  ├─ indicators.py     # ATR/HV/布林/ADF/Hurst/半衰期/ADX/通道
+│  │  ├─ grid.py           # 中轴、间距、主辅网格、资金约束
+│  │  ├─ backtest.py       # 事件驱动、T+1、现金约束、止损、权益曲线
+│  │  ├─ plateau.py        # ATR 归一化参数高原（旧 grid 实验模块移植）
+│  │  ├─ metrics_canonical.py # 跨页面唯一指标口径（波动/ATR/涨跌幅）
+│  │  ├─ risk.py           # 风险提示
+│  │  ├─ screen.py         # 硬过滤、打分、网格建议、理由
+│  │  ├─ cb.py             # 可转债条款/债底/YTM/强赎进度/双低
+│  │  ├─ etf_flow.py       # 份额变化、z 值、P99、L1/L2 信号
+│  │  └─ overlap.py        # Σmin、覆盖率、Jaccard、矩阵、行业
+│  ├─ backtest5m/          # 独立 5 分钟历史回测（不 import core/services/sources/web）
+│  │  ├─ data.py           # 只读 SQLite 5m/daily 缓存
+│  │  ├─ grid.py           # 独立区间/ATR/等比网格
+│  │  ├─ engine.py         # T+1、费用、印花税、涨跌停、滑点、止损、权益
+│  │  ├─ metrics.py        # 收益/回撤/Sharpe/Calmar/胜率
+│  │  ├─ optimizer.py      # optuna TPE 参数搜索（缺包退化网格）
+│  │  ├─ report.py         # 自包含 HTML 绩效报告（可选 quantstats）
+│  │  ├─ service.py        # run_single / run_plateau / run_optimize
+│  │  └─ router.py         # /api/v1/backtest5m/*
+│  ├─ services/
+│  │  ├─ cache.py
+│  │  ├─ market.py         # 行情读取（DB 优先 + 实时补）
+│  │  ├─ analysis.py       # 单票分析用例
+│  │  ├─ screening.py      # 全市场筛选用例
+│  │  ├─ tracking.py       # ETF 申赎 + 龙虎榜 + 重叠发布
+│  │  ├─ sync.py           # 行情/筛选/追踪同步管线
+│  │  ├─ jobs.py           # 后台任务、锁、状态机
+│  │  └─ ops.py            # 健康检查、源状态、备份
+│  ├─ api/
+│  │  ├─ app.py            # create_app、中间件、异常处理
+│  │  ├─ deps.py           # 依赖注入
+│  │  ├─ schemas.py        # Pydantic 契约
+│  │  └─ routers/          # overview/screener/grid/track/overlap/ops
+│  └─ web/                 # index.html + static/{css,js}
+├─ scripts/
+│  ├─ migrate_legacy.py    # 迁移旧 screener/ashare 数据
+│  ├─ sync.py              # CLI 同步入口
+│  └─ smoke_test.py        # 本地/线上冒烟
+├─ tests/                  # 纯离线单测（fixtures）
+└─ deploy/                 # systemd、nginx、install/backup
+```
+
+## 4. 数据库
+
+- SQLite 单文件 `/srv/finhub/data/finhub.db`，WAL、`synchronous=NORMAL`、`busy_timeout=5000`、`foreign_keys=ON`。
+- 写进程只有一个（同步 CLI / 后台任务）；Web 进程只读连接。
+- 所有刷新写入「新 run」，完成后切换 `screen_state.active_run_id`，读路径永远读已激活 run，避免半成品。
+- 表清单见 `finhub/db/schema.sql`；金额单位统一为元，比例统一为小数（0.0123 = 1.23%）。
+  为兼容旧 screener 契约，API 中 `change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
+  仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
+- 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。
+
+## 5. 数据源与降级
+
+| 能力 | 首选 | 备选 | 说明 |
+|---|---|---|---|
+| 实时快照 | 腾讯 `qt.gtimg.cn` | fuyao `prices/snapshot` | 腾讯批量、低延迟；fuyao 约 0.3–5s |
+| 日 K（单票分析） | 腾讯前复权 | fuyao `prices/historical` | 本地 DB 有则先用，缺失才拉 |
+| 全市场日 K（筛选） | 本地 DB（迁移自旧 screener） | fuyao `historical-batch` / iFinD `cmd_history_quotation` | 批量限速、失败隔离 |
+| ETF 快照/净值 | 腾讯/天天基金 | fuyao `fund/market/snapshot` | 份额以交易所为准 |
+| ETF 份额 | 上交所/深交所公开文件 | — | 一级市场权威口径 |
+| 指数成分/权重 | 中证/国证官网月末文件 | — | 重叠计算权威口径 |
+| 龙虎榜 | fuyao `special-data/dragon-tiger-list` | — | 主力追踪（游资/机构） |
+| 基本面/估值 | iFinD quantapi（可选） | fuyao 估值快照 | 默认不用于批量，节省额度 |
+| 5 分钟 K（长历史） | BaoStock `frequency=5` | 东方财富 `klt=5`（近 31 个交易日）→ 腾讯 `mkline`（近 320 根） | 东财/腾讯只补尾部；成交量单位分别为股/手 |
+
+规则：
+- 每个源有 `source_status`（data_date、last_ok_at、stale、latency、error）。
+- 能力链按配置顺序尝试；网络错误/5xx/限流才切换；参数错误不重试。
+- 上游返回 `null` 保留为 null，不补零。
+- 所有外部请求必须设超时、User-Agent、有限重试（≤3 次、指数退避）、并发上限。
+- 预签名 URL、API Key、token 不写日志、不进前端、不进 Git。
+
+## 6. API 契约（/hub/api/v1）
+
+统一成功信封：
+
+```json
+{"ok": true, "data": {...}, "meta": {"schema_version": 1, "generated_at": "...", "as_of": "...", "source": "tencent"}}
+```
+
+统一错误：
+
+```json
+{"ok": false, "error": {"code": "NOT_FOUND", "message": "..."}}
+```
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | 存活 + DB + 最近任务 |
+| GET | `/overview` | 首页聚合 |
+| GET | `/screener/assets` | 四类资产统计与数据日期 |
+| GET | `/screener/items` | `asset/only_pass/q/sort/order/page/page_size/min_score` |
+| GET | `/screener/items/{asset}/{code}` | 详情 + 250 日序列 |
+| GET | `/screener/export` | CSV |
+| POST | `/grid/analyze` | 单票网格分析 + 回测 |
+| POST | `/grid/sweep` | 参数扫描（gap_scale × stop_loss），返回热力图 |
+| POST | `/grid/plateau` | ATR 归一化参数高原（实验）：k 扫描 + 5 分钟触线撮合 |
+| GET | `/backtest5m/options` | 独立 5 分钟回测可用代码/默认参数 |
+| POST | `/backtest5m/run` | 独立 5 分钟单次回测（T+1/费用/涨跌停/止损/权益） |
+| POST | `/backtest5m/plateau` | 独立 5 分钟滚动参数高原（k × 止损；默认 TPE 采样 / grid 穷举） |
+| POST | `/backtest5m/optimize` | 参数搜索（optuna TPE，缺包退化网格）+ 样本外验证 |
+| POST | `/backtest5m/report` | 生成绩效 HTML 报告（内置渲染 / quantstats） |
+| GET | `/backtest5m/report/{file}` | 下载/预览报告（文件名白名单） |
+| GET | `/market/quote` | 实时快照 |
+| GET | `/track/etf/flow` | 某交易日 ETF 申赎明细 |
+| GET | `/track/etf/series` | 分组净申赎序列 |
+| GET | `/track/etf/signals` | L1/L2 推断线索 |
+| GET | `/track/dragon-tiger` | 龙虎榜/机构榜/游资榜 |
+| GET | `/overlap/pairs` | 两指数重叠 |
+| GET | `/overlap/matrix` | 多指数矩阵 |
+| GET | `/overlap/members` | 交集/差集明细（代码、名称，不含权重） |
+| GET | `/ops/status` | 源状态、任务、数据日期 |
+| POST | `/ops/jobs/{name}` | 触发同步（CSRF + 限流） |
+| POST | `/ops/backup` | 触发 SQLite 备份 |
+
+写操作安全：
+- nginx 层 `/_kb_check` 登录门禁；应用层再校验 `X-CSRF-Token`（页面渲染时下发）与 `Origin`。
+- 只允许 POST 的运维路由；其余只读。
+- 参数用 Pydantic 限制范围；代码用白名单正则；SQL 全部参数化。
+
+## 7. 前端
+
+- `/hub/` 单页应用，Hash 路由：`#/overview`、`#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`。
+- 原生 ES Modules，无构建、无 CDN、无内联事件；SVG 自绘图表。
+- 所有页面共享：顶部导航、数据日期条、加载骨架、错误提示、空状态。
+- 列表统一分页（默认 50/页）、排序、搜索防抖；详情用右侧抽屉。
+- 免责声明固定可见：研究工具，不构成投资建议。
+
+## 8. 部署
+
+- 代码 `/srv/finhub`；数据 `/srv/finhub/data`；备份 `/srv/finhub/backup`；密钥 `/etc/finhub/finhub.env`（600）。
+- `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`。
+- nginx `location /hub/` 反代并剥前缀；复用 `/_kb_check` 登录。
+- 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。
+- 旧服务（grid / screener / ashare）保留不动，作为回滚路径。
+
+## 9. 验收
+
+- `pytest -q` 全绿（离线，不访问真实网络）。
+- A 股规则自检：`python scripts/crosscheck_rules.py` 5/5 通过（T+1、佣金、印花税、涨跌停、滑点）；
+  RQAlpha 费用/T+1 数值对齐：`python scripts/crosscheck_rqalpha_daily.py` 5/5 通过
+  （需 `pip install rqalpha` + `rqalpha download-bundle --confirm`）；
+  对齐清单见 [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)。
+- 旧 screener 5,324 只股票可迁移并复现四类资产通过数；单票分析在固定夹具上复现旧指标。
+- 页面可打开六个页签；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据。
+- 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
+- 安全：无密钥入库/入前端；写接口需登录 + CSRF；SQL 注入与路径穿越测试通过。

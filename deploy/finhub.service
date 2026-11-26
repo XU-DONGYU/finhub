@@ -1,0 +1,24 @@
+[Unit]
+Description=finhub - A股网格筛选 / 单票分析 / 主力追踪 / 指数重叠
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/srv/finhub
+EnvironmentFile=/etc/finhub/finhub.env
+Environment=PYTHONPATH=/srv/finhub
+ExecStart=/srv/finhub/.venv/bin/python -m uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200 --log-level info
+Restart=always
+RestartSec=3
+MemoryMax=700M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/srv/finhub/data /srv/finhub/backup
+
+[Install]
+WantedBy=multi-user.target

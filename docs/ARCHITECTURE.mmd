@@ -1,0 +1,54 @@
+flowchart TB
+  subgraph WEB[显示层 finhub/web]
+    W1[index.html · Hash 路由 · ES Modules]
+  end
+  subgraph API[接口层 finhub/api]
+    A1[app.py 中间件]
+    A2[routers/*]
+  end
+  subgraph SVC[应用层 finhub/services]
+    S1[sync/screening/analysis/market]
+    S2[plateau/tracking/jobs/ops/cache]
+  end
+  subgraph CORE[核心层 finhub/core]
+    C1[indicators · metrics_canonical]
+    C2[grid/backtest/plateau/screen]
+    C3[cb/etf_flow/overlap/risk]
+  end
+  subgraph ADAPT[适配层 finhub/sources]
+    D1[base/http/registry]
+    D2[tencent/fuyao/ifind/intraday]
+  end
+  subgraph PARSE[解析层 finhub/parsing]
+    P1[symbols]
+    P2[tencent/fuyao/ifind/files]
+  end
+  subgraph DB[数据层 finhub/db]
+    DB1[connection/migrations/repositories]
+    DB2[(finhub.db / intraday.sqlite3 / reports)]
+  end
+  subgraph EXT[外部数据源]
+    X1[BaoStock]
+    X2[东方财富 klt=5]
+    X3[腾讯/新浪]
+    X4[同花顺 fuyao REST]
+    X5[iFinD MCP]
+    X6[交易所/指数文件]
+  end
+  subgraph BT[独立子系统 backtest5m]
+    B1[data/grid/engine/metrics]
+    B2[service/optimizer/report/router]
+  end
+  subgraph OPS[部署与运行]
+    O1[nginx /hub/ + 登录门禁]
+    O2[uvicorn + systemd/timers]
+  end
+  WEB --> API --> SVC --> CORE
+  CORE -.-> ADAPT
+  ADAPT --> PARSE
+  SVC --> DB
+  BT --> DB
+  BT -.-> API
+  EXT --> ADAPT
+  O1 --> API
+  O2 --> O1

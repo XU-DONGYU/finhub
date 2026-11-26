@@ -1,0 +1,1502 @@
+"""5 分钟回测编排：单次回测与参数高原。
+
+不 import ``finhub.core`` / ``finhub.services`` / ``finhub.sources``。
+行情只从 :mod:`finhub.backtest5m.data` 读取本地 SQLite。
+
+无未来函数约定：
+
+- 单次回测：网格区间 / ATR 只用**测试窗开始日之前**的日线；
+- 参数高原：每个滚动窗口的样本内网格只用样本内开始日之前的日线，
+  样本外网格只用样本外开始日之前的日线，最终盲测网格只用盲测开始日
+  之前的日线；样本内与样本外区间不重叠。
+"""
+from __future__ import annotations
+
+import math
+import re
+import statistics
+from collections.abc import Iterable, Mapping
+from datetime import datetime
+from typing import Any
+
+from . import data, engine, grid, metrics
+
+MIN_BARS_5M = 2000
+TRADING_DAYS = engine.TRADING_DAYS
+DAILY_CONTEXT_MIN = 20
+RANGE_CONTEXT_MIN = 60
+K_MAX_POINTS = 101
+OPTIMIZE_MIN_IN_SAMPLE_DAYS = 40
+OPTIMIZE_MAX_GRID_COMPARE = 200
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+DEFAULT_RUN_PARAMS: dict[str, Any] = {
+    "capital": 100_000.0,
+    "fee": 0.025,
+    "min_fee": 5.0,
+    "k": 0.7,
+    "stop_loss_pct": 5.0,
+    "max_positions": 8,
+    "slippage_pct": 0.05,
+    "price_limit_pct": 9.9,
+}
+
+DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
+    "capital": 100_000.0,
+    "fee": 0.025,
+    "min_fee": 5.0,
+    "k_start": 0.5,
+    "k_end": 1.5,
+    "k_step": 0.05,
+    "stop_losses": (0.0, 3.0, 5.0, 8.0),
+    "window_days": 126,
+    "in_sample_ratio": 0.70,
+    "final_blind_days": 63,
+    "min_oos_days": 252,
+    "primary_metric": "total_return_pct",
+    "slippage_pct": 0.05,
+    "max_positions": 8,
+    "price_limit_pct": 9.9,
+    "sampler": "tpe",
+    "n_trials": 24,
+    "seed": 42,
+    "startup_trials": 8,
+}
+
+DEFAULT_OPTIMIZE_PARAMS: dict[str, Any] = {
+    **DEFAULT_PLATEAU_PARAMS,
+    "in_sample_ratio": 0.70,
+    "min_oos_days": 126,
+    "n_trials": 40,
+    "seed": 42,
+    "sampler": "tpe",
+    "startup_trials": 8,
+}
+
+PRIMARY_METRIC_ALIASES = {
+    "annual_pct": "total_annual_pct",
+    "annual_return_pct": "total_annual_pct",
+    "annualized_pct": "total_annual_pct",
+    "cagr_pct": "total_annual_pct",
+}
+ALLOWED_PRIMARY_METRICS = tuple(metrics.METRIC_KEYS) + tuple(metrics.EXTRA_KEYS)
+
+
+class BacktestError(ValueError):
+    """参数或行情不满足回测条件。"""
+
+
+class InsufficientDataError(BacktestError):
+    """5 分钟或日线历史不足。"""
+
+
+# ---------------------------------------------------------------------------
+# 参数校验
+# ---------------------------------------------------------------------------
+
+def _mapping(params: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    if params is None:
+        return {}
+    if not isinstance(params, Mapping):
+        raise BacktestError(f"参数必须是 dict/Mapping，收到：{type(params).__name__}")
+    return params
+
+
+def _number(
+    params: Mapping[str, Any],
+    key: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float:
+    raw = params.get(key, default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise BacktestError(f"参数 {key} 必须是数字，收到：{raw!r}") from exc
+    if not math.isfinite(value):
+        raise BacktestError(f"参数 {key} 必须是有限数字")
+    if minimum is not None and value < minimum:
+        raise BacktestError(f"参数 {key} 不能小于 {minimum}，收到：{value}")
+    if maximum is not None and value > maximum:
+        raise BacktestError(f"参数 {key} 不能大于 {maximum}，收到：{value}")
+    return value
+
+
+def _integer(
+    params: Mapping[str, Any],
+    key: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    raw = params.get(key, default)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise BacktestError(f"参数 {key} 必须是整数，收到：{raw!r}") from exc
+    if minimum is not None and value < minimum:
+        raise BacktestError(f"参数 {key} 不能小于 {minimum}，收到：{value}")
+    if maximum is not None and value > maximum:
+        raise BacktestError(f"参数 {key} 不能大于 {maximum}，收到：{value}")
+    return value
+
+
+def _optional_date(params: Mapping[str, Any], key: str) -> str | None:
+    raw = params.get(key)
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if not _DATE_RE.match(text):
+        raise BacktestError(f"参数 {key} 必须是 YYYY-MM-DD，收到：{raw!r}")
+    return text
+
+
+def _float_list(raw: Any, key: str) -> list[float]:
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Iterable):
+        raise BacktestError(f"参数 {key} 必须是数字数组")
+    values: list[float] = []
+    for item in raw:
+        try:
+            value = float(item)
+        except (TypeError, ValueError) as exc:
+            raise BacktestError(f"参数 {key} 含非数字项：{item!r}") from exc
+        if not math.isfinite(value):
+            raise BacktestError(f"参数 {key} 含非有限数字")
+        values.append(value)
+    if not values:
+        raise BacktestError(f"参数 {key} 不能为空")
+    return sorted(set(values))
+
+
+def _fee_from(params: Mapping[str, Any], default: float) -> float:
+    if "fee" in params:
+        raw = params["fee"]
+    elif "fee_pct" in params:
+        raw = params["fee_pct"]
+    else:
+        raw = default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise BacktestError(f"参数 fee 必须是数字，收到：{raw!r}") from exc
+    if not math.isfinite(value) or value < 0:
+        raise BacktestError("参数 fee 必须是非负有限数字")
+    return value
+
+
+def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "capital": _number(params, "capital", DEFAULT_RUN_PARAMS["capital"], minimum=1.0),
+        "fee": _fee_from(params, DEFAULT_RUN_PARAMS["fee"]),
+        "min_fee": _number(params, "min_fee", DEFAULT_RUN_PARAMS["min_fee"], minimum=0.0),
+        "slippage_pct": _number(
+            params, "slippage_pct", DEFAULT_RUN_PARAMS["slippage_pct"],
+            minimum=0.0, maximum=10.0,
+        ),
+        "max_positions": _integer(
+            params, "max_positions", DEFAULT_RUN_PARAMS["max_positions"], minimum=0
+        ),
+        "price_limit_pct": _number(
+            params, "price_limit_pct", DEFAULT_RUN_PARAMS["price_limit_pct"],
+            minimum=0.0, maximum=50.0,
+        ),
+    }
+
+
+def resolve_run_params(params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """校验并补全单次回测参数。"""
+    raw = _mapping(params)
+    out = _common_params(raw)
+    out.update(
+        {
+            "k": _number(raw, "k", DEFAULT_RUN_PARAMS["k"], minimum=0.05, maximum=5.0),
+            "stop_loss_pct": _number(
+                raw, "stop_loss_pct", DEFAULT_RUN_PARAMS["stop_loss_pct"],
+                minimum=0.0, maximum=50.0,
+            ),
+            "start": _optional_date(raw, "start"),
+            "end": _optional_date(raw, "end"),
+        }
+    )
+    if out["start"] and out["end"] and out["start"] > out["end"]:
+        raise BacktestError(f"start（{out['start']}）不能晚于 end（{out['end']}）")
+    return out
+
+
+def k_values(start: float = 0.5, end: float = 1.5, step: float = 0.05) -> list[float]:
+    """生成 K 扫描序列（含端点，至少 2 个值）。"""
+    if step <= 0:
+        raise BacktestError("K 步长必须大于 0")
+    if end < start:
+        raise BacktestError("K 结束值不能小于开始值")
+    values: list[float] = []
+    current = float(start)
+    guard = 0
+    while current <= end + 1e-9:
+        value = round(current, 6)
+        if value not in values:
+            values.append(value)
+        guard += 1
+        if guard > K_MAX_POINTS:
+            raise BacktestError(f"K 扫描点过多（超过 {K_MAX_POINTS} 个），请增大步长")
+        current += step
+    if len(values) < 2:
+        raise BacktestError("K 扫描至少需要两个值")
+    return values
+
+
+def resolve_plateau_params(params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """校验并补全参数高原配置。"""
+    raw = _mapping(params)
+    out = _common_params(raw)
+    out.update(
+        {
+            "k_start": _number(raw, "k_start", DEFAULT_PLATEAU_PARAMS["k_start"], minimum=0.05),
+            "k_end": _number(raw, "k_end", DEFAULT_PLATEAU_PARAMS["k_end"], minimum=0.05),
+            "k_step": _number(raw, "k_step", DEFAULT_PLATEAU_PARAMS["k_step"], minimum=0.001),
+            "window_days": _integer(
+                raw, "window_days", DEFAULT_PLATEAU_PARAMS["window_days"],
+                minimum=20, maximum=1000,
+            ),
+            "in_sample_ratio": _number(
+                raw, "in_sample_ratio", DEFAULT_PLATEAU_PARAMS["in_sample_ratio"],
+                minimum=0.1, maximum=0.95,
+            ),
+            "final_blind_days": _integer(
+                raw, "final_blind_days", DEFAULT_PLATEAU_PARAMS["final_blind_days"],
+                minimum=0, maximum=1000,
+            ),
+            "min_oos_days": _integer(
+                raw, "min_oos_days", DEFAULT_PLATEAU_PARAMS["min_oos_days"],
+                minimum=0, maximum=100_000,
+            ),
+            "primary_metric": str(
+                raw.get("primary_metric", DEFAULT_PLATEAU_PARAMS["primary_metric"])
+            ).strip(),
+            "stop_losses": _float_list(
+                raw.get("stop_losses", DEFAULT_PLATEAU_PARAMS["stop_losses"]),
+                "stop_losses",
+            ),
+            "start": _optional_date(raw, "start"),
+            "end": _optional_date(raw, "end"),
+        }
+    )
+    out["primary_metric"] = PRIMARY_METRIC_ALIASES.get(
+        out["primary_metric"], out["primary_metric"]
+    )
+    if out["primary_metric"] not in ALLOWED_PRIMARY_METRICS:
+        raise BacktestError(
+            f"不支持的 primary_metric：{out['primary_metric']}；"
+            f"可选：{', '.join(ALLOWED_PRIMARY_METRICS)}；"
+            "annual_pct / annualized_pct / cagr_pct 会映射为 total_annual_pct"
+        )
+    for stop in out["stop_losses"]:
+        if stop < 0 or stop > 50:
+            raise BacktestError(f"破网止损必须在 0~50% 之间，收到：{stop}")
+    in_sample_days = round(out["window_days"] * out["in_sample_ratio"])
+    oos_days = out["window_days"] - in_sample_days
+    if in_sample_days <= 0 or oos_days <= 0:
+        raise BacktestError("窗口切分结果不合法：样本内/样本外天数必须大于 0")
+    out["in_sample_days"] = in_sample_days
+    out["oos_days"] = oos_days
+    out["k_values"] = k_values(out["k_start"], out["k_end"], out["k_step"])
+    plateau_sampler = str(
+        raw.get("sampler", DEFAULT_PLATEAU_PARAMS["sampler"])
+    ).strip().lower()
+    if plateau_sampler not in {"grid", "tpe"}:
+        raise BacktestError(
+            f"参数高原不支持的 sampler：{plateau_sampler}；可选：grid（穷举热力图）、tpe（贝叶斯采样）"
+        )
+    out["sampler"] = plateau_sampler
+    out["n_trials"] = _integer(
+        raw, "n_trials", DEFAULT_PLATEAU_PARAMS["n_trials"], minimum=1, maximum=500
+    )
+    out["seed"] = _integer(
+        raw, "seed", DEFAULT_PLATEAU_PARAMS["seed"], minimum=0, maximum=2_147_483_647
+    )
+    out["startup_trials"] = _integer(
+        raw, "startup_trials", DEFAULT_PLATEAU_PARAMS["startup_trials"],
+        minimum=1, maximum=200,
+    )
+    if out["start"] and out["end"] and out["start"] > out["end"]:
+        raise BacktestError(f"start（{out['start']}）不能晚于 end（{out['end']}）")
+    return out
+
+
+def _bool_param(raw: Mapping[str, Any], key: str, default: bool) -> bool:
+    value = raw.get(key, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def resolve_optimize_params(params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """校验并补全参数搜索配置（复用参数高原的 K / 止损空间）。"""
+    raw = _mapping(params)
+    out = resolve_plateau_params(raw)
+    sampler = str(raw.get("sampler", DEFAULT_OPTIMIZE_PARAMS["sampler"])).strip().lower()
+    if sampler not in {"tpe", "grid"}:
+        raise BacktestError(f"不支持的 sampler：{sampler}；可选：tpe（贝叶斯）、grid（穷举）")
+    out.update(
+        {
+            "n_trials": _integer(
+                raw, "n_trials", DEFAULT_OPTIMIZE_PARAMS["n_trials"],
+                minimum=1, maximum=500,
+            ),
+            "seed": _integer(
+                raw, "seed", DEFAULT_OPTIMIZE_PARAMS["seed"],
+                minimum=0, maximum=2_147_483_647,
+            ),
+            "sampler": sampler,
+            "startup_trials": _integer(
+                raw, "startup_trials", DEFAULT_OPTIMIZE_PARAMS["startup_trials"],
+                minimum=1, maximum=200,
+            ),
+            "compare_grid": _bool_param(raw, "compare_grid", True),
+        }
+    )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 行情载入与无未来函数上下文
+# ---------------------------------------------------------------------------
+
+def _load_series(
+    code: str,
+    *,
+    start: str | None,
+    end: str | None,
+    path: str | None,
+) -> tuple[str, list[dict], list[dict]]:
+    normalized = data.normalize_code(code)
+    bars_5m = data.load_bars(normalized, "5", start, end, path=path)
+    if not bars_5m:
+        span = f"{start or '最早'} ~ {end or '最新'}"
+        raise InsufficientDataError(
+            f"{normalized} 在 {span} 没有 5 分钟数据；"
+            f"已缓存标的：{', '.join(data.list_available_codes(min_bars=0, path=path)[:20]) or '无'}"
+        )
+    if len(bars_5m) < MIN_BARS_5M:
+        raise InsufficientDataError(
+            f"{normalized} 的 5 分钟历史仅 {len(bars_5m)} 根，至少需要 {MIN_BARS_5M} 根"
+            f"（约 42 个交易日）。可用 FINHUB_INTRADAY_CACHE 指定缓存；"
+            f"当前缓存中达到 {MIN_BARS_5M} 根的标的："
+            f"{', '.join(data.list_available_codes(path=path)[:20]) or '无'}"
+        )
+    daily = data.load_bars(normalized, "d", None, None, path=path)
+    if not daily:
+        raise InsufficientDataError(
+            f"{normalized} 没有日线数据，无法在不用未来数据的情况下计算区间 / ATR"
+        )
+    return normalized, bars_5m, daily
+
+
+def _daily_before(daily: list[dict], day: str) -> list[dict]:
+    return [bar for bar in daily if str(bar["trading_day"]) < day]
+
+
+def _trading_days(bars: list[dict]) -> list[str]:
+    return sorted({str(bar["trading_day"]) for bar in bars})
+
+
+def _group_bars(bars: list[dict]) -> dict[str, list[dict]]:
+    grouped: dict[str, list[dict]] = {}
+    for bar in bars:
+        grouped.setdefault(str(bar["trading_day"]), []).append(bar)
+    return grouped
+
+
+def _flatten(grouped: dict[str, list[dict]], days: list[str]) -> list[dict]:
+    return [bar for day in days for bar in grouped.get(day, [])]
+
+
+def _build_grid_for(
+    daily_context: list[dict],
+    *,
+    capital: float,
+    k: float,
+    fee: float,
+    min_fee: float,
+    slippage: float,
+) -> dict:
+    if len(daily_context) < DAILY_CONTEXT_MIN:
+        raise InsufficientDataError(
+            f"窗口开始前的日线只有 {len(daily_context)} 根，"
+            f"至少需要 {DAILY_CONTEXT_MIN} 根才能无未来函数地计算区间 / ATR"
+        )
+    return grid.build_grid(
+        daily_context,
+        capital=capital,
+        k=k,
+        fee_pct=fee,
+        min_fee=min_fee,
+        slippage_pct=slippage,
+    )
+
+
+def _grid_config(grid_dict: dict, *, include_levels: bool = True) -> dict:
+    config = {
+        "grid_lower": grid_dict["lower"],
+        "grid_upper": grid_dict["upper"],
+        "anchor_price": grid_dict["anchor_price"],
+        "anchor_date": grid_dict["anchor_date"],
+        "atr14": grid_dict["atr14"],
+        "atr_pct": grid_dict["atr_pct"],
+        "range_low": grid_dict["range_low"],
+        "range_high": grid_dict["range_high"],
+        "range_source": grid_dict["range_source"],
+        "gap_pct": grid_dict["gap_pct"],
+        "gap_target_pct": grid_dict["gap_target_pct"],
+        "min_gap_pct": grid_dict["min_gap_pct"],
+        "levels_count": grid_dict["level_count"],
+        "buy_levels": grid_dict["buy_levels"],
+        "shares_per_grid": grid_dict["shares_per_grid"],
+        "grid_cost": grid_dict["grid_cost"],
+        "capital_required": grid_dict["capital_required"],
+        "capital_utilization_pct": grid_dict["capital_utilization_pct"],
+        "capital_constrained": grid_dict["capital_constrained"],
+        "round_trip_cost_pct": grid_dict["round_trip_cost_pct"],
+    }
+    if include_levels:
+        config["levels"] = list(grid_dict["levels"])
+    return config
+
+
+# ---------------------------------------------------------------------------
+# JSON 安全
+# ---------------------------------------------------------------------------
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, (str, int, bool)) or value is None:
+        return value
+    return value
+
+
+# ---------------------------------------------------------------------------
+# 单次回测
+# ---------------------------------------------------------------------------
+
+def _quantstats_summary(equity_curve: list[dict]) -> dict[str, float] | None:
+    """用 quantstats 计算统一口径指标（可选依赖；未安装/数据不足返回 None）。
+
+    仅覆盖与 quantstats 同义的字段：sharpe / sortino / calmar /
+    max_drawdown_pct / total_annual_pct / volatility_pct。
+    quantstats 默认按 252 个交易日年化，与 ``metrics.py`` 的 243 天口径不同，
+    因此 ``summary.metrics_engine`` 会标记实际口径（quantstats / builtin）。
+    """
+    try:
+        import pandas as pd  # 延迟导入：可选依赖
+        import quantstats as qs  # 延迟导入：可选依赖
+    except Exception:
+        return None
+    returns = metrics.daily_returns(equity_curve)
+    if len(returns) < 2:
+        return None
+    series = pd.Series(returns, dtype="float64")
+    found: dict[str, float] = {}
+
+    def capture(key: str, compute) -> None:
+        try:
+            value = float(compute())
+        except Exception:
+            return
+        if math.isfinite(value):
+            found[key] = value
+
+    capture("sharpe", lambda: qs.stats.sharpe(series))
+    capture("sortino", lambda: qs.stats.sortino(series))
+    capture("calmar", lambda: qs.stats.calmar(series))
+    capture(
+        "max_drawdown_pct", lambda: abs(qs.stats.max_drawdown(series)) * 100.0
+    )
+    capture("total_annual_pct", lambda: qs.stats.cagr(series) * 100.0)
+    capture("volatility_pct", lambda: qs.stats.volatility(series) * 100.0)
+    return found or None
+
+
+def _trade_payload(trade: dict) -> dict:
+    item = dict(trade)
+    stamp = str(item.get("timestamp") or "")
+    item["date"] = item.get("trading_day") or stamp[:10]
+    item["time"] = stamp[11:19] if len(stamp) > 10 else ""
+    # 前端时间列优先读 datetime，避免只显示日期看不到 5 分钟时间
+    item["datetime"] = stamp
+    return item
+
+
+def run_single(
+    code: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    path: str | None = None,
+) -> dict:
+    """单次 5 分钟回测。
+
+    测试窗由 ``start`` / ``end`` 指定（缺省为缓存里全部 5 分钟数据）；
+    网格区间与 ATR 只用测试窗开始日之前的日线计算。
+    """
+    config = resolve_run_params(params)
+    normalized, bars_5m, daily = _load_series(
+        code, start=config["start"], end=config["end"], path=path
+    )
+
+    effective_start = str(bars_5m[0]["trading_day"])
+    effective_end = str(bars_5m[-1]["trading_day"])
+    # 新股/次新股的 5m 缓存可能从上市首日开始，此时没有“窗口前日线”。
+    # 默认全部缓存时，自动把测试起点后移到有 60 个交易日前置日线的第一天；
+    # 用户显式指定 start 时不改，继续返回明确错误。
+    if config["start"] is None:
+        daily_days = sorted({str(day) for day in _trading_days(daily)})
+        eligible = [day for day in _trading_days(bars_5m)
+                    if sum(1 for item in daily_days if item < day) >= RANGE_CONTEXT_MIN]
+        if eligible and eligible[0] > effective_start:
+            effective_start = eligible[0]
+            bars_5m = [bar for bar in bars_5m
+                       if str(bar["trading_day"]) >= effective_start]
+    daily_context = _daily_before(daily, effective_start)
+    if len(daily_context) < DAILY_CONTEXT_MIN:
+        raise InsufficientDataError(
+            f"测试窗（{effective_start}）之前的日线仅 {len(daily_context)} 根，"
+            f"至少需要 {DAILY_CONTEXT_MIN} 根；无法在不用未来数据的情况下计算区间 / ATR。"
+            f"请让日线缓存向前多覆盖至少 {DAILY_CONTEXT_MIN} 个交易日。"
+        )
+
+    grid_dict = _build_grid_for(
+        daily_context,
+        capital=config["capital"],
+        k=config["k"],
+        fee=config["fee"],
+        min_fee=config["min_fee"],
+        slippage=config["slippage_pct"],
+    )
+    if grid_dict["shares_per_grid"] <= 0:
+        raise BacktestError(
+            f"主网格每格资金不足一手（100 股）约需 "
+            f"{grid_dict['anchor_price'] * 100:.0f} 元/格，请增大总资金或换低价标的"
+        )
+
+    backtest = engine.run_backtest(
+        bars_5m,
+        grid_dict,
+        config["fee"],
+        config["min_fee"],
+        init_position_pct=0.0,
+        stop_loss_pct=config["stop_loss_pct"],
+        slippage_pct=config["slippage_pct"],
+        max_positions=config["max_positions"],
+        price_limit_pct=config["price_limit_pct"],
+    )
+    summary = metrics.compute_metrics(backtest, config["capital"])
+    summary.update(
+        {
+            "buy_count": backtest["buy_count"],
+            "sell_count": backtest["sell_count"],
+            "skipped_buys": backtest["skipped_buys"],
+            "end_holding_qty": backtest["end_holding_qty"],
+            "end_holding_value": backtest["end_holding_value"],
+            "end_cash": backtest["end_cash"],
+            "realized_pnl": backtest["realized_pnl"],
+            "unrealized_pnl": backtest["unrealized_pnl"],
+            "stop_triggered": backtest["stop_triggered"],
+            "stop_date": backtest["stop_date"],
+            "stop_fill_price": backtest["stop_fill_price"],
+            "turnover": backtest["turnover"],
+        }
+    )
+    qs_summary = _quantstats_summary(backtest["equity_curve"])
+    if qs_summary:
+        summary.update(qs_summary)
+        summary["metrics_engine"] = "quantstats"
+    else:
+        summary["metrics_engine"] = "builtin"
+    # 兼容不同前端字段名：年化收益与止损次数
+    for alias in (
+        "annual_pct",
+        "annual_return_pct",
+        "annualized_pct",
+        "cagr_pct",
+    ):
+        summary[alias] = summary["total_annual_pct"]
+    summary["stop_loss_count"] = summary["stop_count"]
+
+    context = {
+        "code": normalized,
+        "name": normalized,
+        "source": "sqlite",
+        "start": effective_start,
+        "end": effective_end,
+        "bars_5m": len(bars_5m),
+        "trading_days": len(_trading_days(bars_5m)),
+        "bars_daily": len(daily),
+        "daily_context_bars": len(daily_context),
+        "daily_context_start": str(daily_context[0]["trading_day"]),
+        "daily_context_end": str(daily_context[-1]["trading_day"]),
+        "anchor_date": grid_dict["anchor_date"],
+        "anchor_price": grid_dict["anchor_price"],
+        "atr14": grid_dict["atr14"],
+        "atr_pct": grid_dict["atr_pct"],
+        "range_low": grid_dict["range_low"],
+        "range_high": grid_dict["range_high"],
+        "range_source": grid_dict["range_source"],
+        "min_bars_5m": MIN_BARS_5M,
+        "price_limit_pct": config["price_limit_pct"],
+        "limit_locked_bars": backtest["limit_locked_bars"],
+        "limit_locked_days": backtest["limit_locked_days"],
+        "lookahead_free": True,
+    }
+    output_config = {
+        **config,
+        "code": normalized,
+        "start": effective_start,
+        "end": effective_end,
+        "daily_context_end": str(daily_context[-1]["trading_day"]),
+        "lookahead_free": True,
+        **_grid_config(grid_dict),
+    }
+    return _jsonable(
+        {
+            "context": context,
+            "config": output_config,
+            "summary": summary,
+            "equity": backtest["equity_curve"],
+            "trades": [_trade_payload(item) for item in backtest["trades"]],
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# 参数高原
+# ---------------------------------------------------------------------------
+
+def _metric_number(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def _select_plateau(
+    fold_metrics: dict[tuple[float, float], dict],
+    k_values_list: list[float],
+    stop_losses: list[float],
+    primary_metric: str,
+) -> tuple[float, float, float]:
+    """旧 intraday_research 的邻域平滑选参：先按 K 相邻 3 点平滑，再取最优。"""
+    lower_is_better = primary_metric in metrics.LOWER_IS_BETTER
+    best: tuple[float, float, float] | None = None
+    for stop in stop_losses:
+        available = [
+            (k, fold_metrics[(k, stop)])
+            for k in k_values_list
+            if (k, stop) in fold_metrics
+        ]
+        if not available:
+            continue
+        raw = [_metric_number(item.get(primary_metric)) for _, item in available]
+        smoothed: list[float] = []
+        for index in range(len(raw)):
+            window = raw[max(0, index - 1): min(len(raw), index + 2)]
+            smoothed.append(statistics.mean(window))
+        for index, score in enumerate(smoothed):
+            candidate = (available[index][0], stop, score)
+            if best is None:
+                best = candidate
+                continue
+            if lower_is_better:
+                better = score < best[2] or (
+                    score == best[2]
+                    and (stop < best[1] or (stop == best[1] and candidate[0] < best[0]))
+                )
+            else:
+                better = score > best[2] or (
+                    score == best[2]
+                    and (stop < best[1] or (stop == best[1] and candidate[0] > best[0]))
+                )
+            if better:
+                best = candidate
+    if best is None:
+        raise InsufficientDataError("滚动窗口内没有可用于选择的参数组合")
+    return best
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def _rolling_windows(
+    total_days: int, in_sample_days: int, oos_days: int
+) -> list[tuple[int, int, int, int]]:
+    """生成 (is_start, is_end, oos_start, oos_end) 索引；步长等于样本外长度。"""
+    windows: list[tuple[int, int, int, int]] = []
+    start = 0
+    while start + in_sample_days + oos_days <= total_days:
+        windows.append(
+            (
+                start,
+                start + in_sample_days,
+                start + in_sample_days,
+                start + in_sample_days + oos_days,
+            )
+        )
+        start += oos_days
+    return windows
+
+
+def _blind_test(
+    daily: list[dict],
+    grouped: dict[str, list[dict]],
+    blind_days: list[str],
+    *,
+    locked_k: float,
+    locked_stop: float,
+    config: dict,
+) -> dict | None:
+    if not blind_days:
+        return None
+    daily_context = _daily_before(daily, blind_days[0])
+    if len(daily_context) < DAILY_CONTEXT_MIN:
+        return None
+    try:
+        grid_dict = _build_grid_for(
+            daily_context,
+            capital=config["capital"],
+            k=locked_k,
+            fee=config["fee"],
+            min_fee=config["min_fee"],
+            slippage=config["slippage_pct"],
+        )
+    except (BacktestError, ValueError):
+        return None
+    if grid_dict["shares_per_grid"] <= 0:
+        return None
+    blind_bars = _flatten(grouped, blind_days)
+    backtest = engine.run_backtest(
+        blind_bars,
+        grid_dict,
+        config["fee"],
+        config["min_fee"],
+        stop_loss_pct=locked_stop,
+        slippage_pct=config["slippage_pct"],
+        max_positions=config["max_positions"],
+        price_limit_pct=config["price_limit_pct"],
+    )
+    return {
+        "start": blind_days[0],
+        "end": blind_days[-1],
+        "days": len(blind_days),
+        "k": locked_k,
+        "stop_loss": locked_stop,
+        "gap_pct": grid_dict["gap_pct"],
+        "capital_constrained": grid_dict["capital_constrained"],
+        "daily_context_end": str(daily_context[-1]["trading_day"]),
+        "metrics": metrics.compute_metrics(backtest, config["capital"]),
+    }
+
+
+def run_plateau(
+    code: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    path: str | None = None,
+) -> dict:
+    """滚动窗口参数高原：K × 破网止损扫描、样本外验证、锁定 + 盲测。"""
+    config = resolve_plateau_params(params)
+    normalized, bars_5m, daily = _load_series(
+        code, start=config["start"], end=config["end"], path=path
+    )
+    grouped = _group_bars(bars_5m)
+    days = sorted(grouped)
+    total_days = len(days)
+    in_sample_days = config["in_sample_days"]
+    oos_days = config["oos_days"]
+
+    rolling_end = total_days - config["final_blind_days"]
+    if rolling_end <= 0:
+        raise InsufficientDataError(
+            f"5 分钟历史只有 {total_days} 个交易日，不足以预留 "
+            f"{config['final_blind_days']} 天最终盲测"
+        )
+    windows = _rolling_windows(rolling_end, in_sample_days, oos_days)
+    if not windows:
+        raise InsufficientDataError(
+            f"5 分钟历史只有 {total_days} 个交易日，预留 {config['final_blind_days']} 天盲测后"
+            f"不足以生成 {in_sample_days}+{oos_days} 天的滚动窗口"
+        )
+    planned_coverage = sum(end - start for _s, _e, start, end in windows)
+    if planned_coverage < config["min_oos_days"]:
+        raise InsufficientDataError(
+            f"样本外覆盖不足：需要 {config['min_oos_days']} 个交易日，"
+            f"当前滚动窗口仅 {planned_coverage} 个；请扩大 5 分钟历史或减小 min_oos_days"
+        )
+
+    k_list = config["k_values"]
+    stop_losses = config["stop_losses"]
+    cell_metrics: dict[tuple[float, float], list[dict]] = {
+        (k, stop): [] for k in k_list for stop in stop_losses
+    }
+    folds: list[dict] = []
+    skipped_folds: list[dict] = []
+    tpe_evaluated_total = 0
+
+    for window in windows:
+        is_start, is_end, oos_start, oos_end = window
+        in_days = days[is_start:is_end]
+        oos_day_list = days[oos_start:oos_end]
+        daily_is_context = _daily_before(daily, in_days[0])
+        if len(daily_is_context) < DAILY_CONTEXT_MIN:
+            skipped_folds.append(
+                {
+                    "in_sample_start": in_days[0],
+                    "reason": f"样本内开始前日线仅 {len(daily_is_context)} 根（<{DAILY_CONTEXT_MIN}）",
+                }
+            )
+            continue
+        grids: dict[float, dict] = {}
+        fold_metrics: dict[tuple[float, float], dict] = {}
+        in_bars = _flatten(grouped, in_days)
+
+        def grid_for(k_value: float) -> dict | None:
+            cached = grids.get(k_value)
+            if cached is not None:
+                return cached
+            try:
+                built = _build_grid_for(
+                    daily_is_context,
+                    capital=config["capital"],
+                    k=k_value,
+                    fee=config["fee"],
+                    min_fee=config["min_fee"],
+                    slippage=config["slippage_pct"],
+                )
+            except (BacktestError, ValueError):
+                return None
+            if built["shares_per_grid"] <= 0:
+                return None
+            grids[k_value] = built
+            return built
+
+        fold_search: dict | None = None
+        if config["sampler"] == "tpe":
+            # TPE 快速模式：每个滚动窗口只回测 n_trials 个候选，而不是全网格。
+            from . import optimizer  # 局部导入：优化器属于可选组件
+
+            def evaluate_candidate(candidate: Mapping[str, Any]) -> float:
+                key = (float(candidate["k"]), float(candidate["stop_loss"]))
+                if key in fold_metrics:
+                    return _metric_number(
+                        fold_metrics[key].get(config["primary_metric"])
+                    )
+                built = grid_for(key[0])
+                if built is None:
+                    raise BacktestError(
+                        f"k={key[0]} 网格不可用（资金不足一手或日线不足）"
+                    )
+                found = engine.run_backtest(
+                    in_bars,
+                    built,
+                    config["fee"],
+                    config["min_fee"],
+                    stop_loss_pct=key[1],
+                    slippage_pct=config["slippage_pct"],
+                    max_positions=config["max_positions"],
+                    price_limit_pct=config["price_limit_pct"],
+                )
+                fold_metrics[key] = metrics.compute_metrics(
+                    found, config["capital"]
+                )
+                return _metric_number(
+                    fold_metrics[key].get(config["primary_metric"])
+                )
+
+            tpe_result = optimizer.search(
+                evaluate_candidate,
+                {"k": k_list, "stop_loss": stop_losses},
+                n_trials=config["n_trials"],
+                seed=config["seed"],
+                sampler="tpe",
+                startup_trials=config["startup_trials"],
+            )
+            best_params = dict(tpe_result["best"]["params"])
+            tpe_evaluated_total += int(tpe_result["evaluated"])
+            if not best_params:
+                skipped_folds.append(
+                    {
+                        "in_sample_start": in_days[0],
+                        "reason": "TPE 未找到可行参数（全部候选失败）",
+                    }
+                )
+                continue
+            selected_k = float(best_params["k"])
+            selected_stop = float(best_params["stop_loss"])
+            fold_search = {
+                "strategy": tpe_result["strategy"],
+                "evaluated": int(tpe_result["evaluated"]),
+                "grid_points": int(tpe_result["grid_points"]),
+                "n_trials": int(tpe_result["n_trials"]),
+                "fallback_reason": tpe_result["fallback_reason"],
+            }
+        else:
+            for k in k_list:
+                grid_dict = grid_for(k)
+                if grid_dict is None:
+                    continue
+                for stop in stop_losses:
+                    backtest = engine.run_backtest(
+                        in_bars,
+                        grid_dict,
+                        config["fee"],
+                        config["min_fee"],
+                        stop_loss_pct=stop,
+                        slippage_pct=config["slippage_pct"],
+                        max_positions=config["max_positions"],
+                        price_limit_pct=config["price_limit_pct"],
+                    )
+                    fold_metric = metrics.compute_metrics(backtest, config["capital"])
+                    fold_metrics[(k, stop)] = fold_metric
+        if not fold_metrics:
+            skipped_folds.append(
+                {
+                    "in_sample_start": in_days[0],
+                    "reason": "样本内没有生成可行网格（资金不足一手或日线不足）",
+                }
+            )
+            continue
+        if config["sampler"] == "tpe":
+            pass  # selected_k / selected_stop 已由 TPE 选出，不做邻域平滑
+        else:
+            selected_k, selected_stop, _score = _select_plateau(
+                fold_metrics, k_list, stop_losses, config["primary_metric"]
+            )
+        daily_oos_context = _daily_before(daily, oos_day_list[0])
+        if len(daily_oos_context) < DAILY_CONTEXT_MIN:
+            skipped_folds.append(
+                {
+                    "in_sample_start": in_days[0],
+                    "reason": f"样本外开始前日线仅 {len(daily_oos_context)} 根（<{DAILY_CONTEXT_MIN}）",
+                }
+            )
+            continue
+        try:
+            oos_grid = _build_grid_for(
+                daily_oos_context,
+                capital=config["capital"],
+                k=selected_k,
+                fee=config["fee"],
+                min_fee=config["min_fee"],
+                slippage=config["slippage_pct"],
+            )
+        except (BacktestError, ValueError) as exc:
+            skipped_folds.append(
+                {"in_sample_start": in_days[0], "reason": f"样本外网格失败：{exc}"}
+            )
+            continue
+        if oos_grid["shares_per_grid"] <= 0:
+            skipped_folds.append(
+                {"in_sample_start": in_days[0], "reason": "样本外网格不足一手"}
+            )
+            continue
+        oos_bars = _flatten(grouped, oos_day_list)
+        oos_backtest = engine.run_backtest(
+            oos_bars,
+            oos_grid,
+            config["fee"],
+            config["min_fee"],
+            stop_loss_pct=selected_stop,
+            slippage_pct=config["slippage_pct"],
+            max_positions=config["max_positions"],
+            price_limit_pct=config["price_limit_pct"],
+        )
+        oos_metric = metrics.compute_metrics(oos_backtest, config["capital"])
+        folds.append(
+            {
+                "in_sample_start": in_days[0],
+                "in_sample_end": in_days[-1],
+                "oos_start": oos_day_list[0],
+                "oos_end": oos_day_list[-1],
+                "oos_days": len(oos_day_list),
+                "selected_k": selected_k,
+                "selected_stop_loss": selected_stop,
+                "atr_pct": grids[selected_k]["atr_pct"],
+                "gap_pct": grids[selected_k]["gap_pct"],
+                "capital_constrained": grids[selected_k]["capital_constrained"],
+                "in_sample_metrics": fold_metrics[(selected_k, selected_stop)],
+                "oos_metrics": oos_metric,
+                "daily_context_end": str(daily_is_context[-1]["trading_day"]),
+                "oos_daily_context_end": str(daily_oos_context[-1]["trading_day"]),
+                "bars_in_sample": len(in_bars),
+                "bars_oos": len(oos_bars),
+                "search": fold_search,
+                "lookahead_free": True,
+            }
+        )
+        # 只有样本外也成功的窗口才计入 cells，保证 fold_count 与 folds 一致
+        for key, fold_metric in fold_metrics.items():
+            cell_metrics[key].append(fold_metric)
+
+    if not folds:
+        detail = skipped_folds[0]["reason"] if skipped_folds else "无有效窗口"
+        raise InsufficientDataError(
+            f"滚动窗口没有产生有效结果：{detail}。"
+            "请确认日线缓存覆盖每个窗口开始日之前至少 "
+            f"{DAILY_CONTEXT_MIN} 个交易日。"
+        )
+    actual_coverage = sum(int(fold["oos_days"]) for fold in folds)
+    if actual_coverage < config["min_oos_days"]:
+        raise InsufficientDataError(
+            f"样本外覆盖不足：需要 {config['min_oos_days']} 个交易日，"
+            f"实际 {actual_coverage} 个"
+        )
+
+    cells: list[dict] = []
+    cells_total = len(k_list) * len(stop_losses)
+    for k in k_list:
+        for stop in stop_losses:
+            found = cell_metrics[(k, stop)]
+            if config["sampler"] == "tpe" and not found:
+                continue  # TPE 只回测被采样到的组合，热力图允许稀疏
+            aggregated = metrics.aggregate_metrics(found)
+            cells.append(
+                {
+                    "k": k,
+                    "stop_loss": stop,
+                    "fold_count": len(found),
+                    "sampled": bool(config["sampler"] == "tpe"),
+                    "metrics": aggregated,
+                    "plateau_score": metrics.plateau_score(
+                        aggregated, config["primary_metric"]
+                    ),
+                }
+            )
+
+    stability_k = [float(fold["selected_k"]) for fold in folds]
+    stability_stop = [float(fold["selected_stop_loss"]) for fold in folds]
+    change_count = sum(
+        1
+        for previous, current in zip(
+            zip(stability_k, stability_stop),
+            zip(stability_k[1:], stability_stop[1:]),
+        )
+        if previous != current
+    )
+
+    counts: dict[tuple[float, float], int] = {}
+    for fold in folds:
+        key = (float(fold["selected_k"]), float(fold["selected_stop_loss"]))
+        counts[key] = counts.get(key, 0) + 1
+    locked_key = max(
+        counts,
+        key=lambda key: (
+            counts[key],
+            _mean(
+                [
+                    _metric_number(fold["oos_metrics"].get(config["primary_metric"]))
+                    for fold in folds
+                    if (float(fold["selected_k"]), float(fold["selected_stop_loss"])) == key
+                ]
+            ),
+        ),
+    )
+    locked_k, locked_stop = locked_key
+    blind_days = days[rolling_end:]
+    blind = _blind_test(
+        daily,
+        grouped,
+        blind_days,
+        locked_k=locked_k,
+        locked_stop=locked_stop,
+        config=config,
+    )
+    locked_cell = next(
+        (
+            cell
+            for cell in cells
+            if cell["k"] == locked_k and cell["stop_loss"] == locked_stop
+        ),
+        None,
+    )
+    locked = {
+        "k": locked_k,
+        "stop_loss": locked_stop,
+        "plateau_score": (
+            locked_cell["plateau_score"] if locked_cell is not None else None
+        ),
+        "metrics": locked_cell["metrics"] if locked_cell is not None else None,
+        "selection": (
+            "tpe_fold_selection"
+            if config["sampler"] == "tpe"
+            else "fold_selection_mode"
+        ),
+        "blind": blind,
+        "blind_note": None if blind else "盲测段无可用的日线前置上下文或资金不足一手",
+    }
+
+    oos_primary = [
+        _metric_number(fold["oos_metrics"].get(config["primary_metric"]))
+        for fold in folds
+    ]
+    summary = {
+        "fold_count": len(folds),
+        "skipped_folds": len(skipped_folds),
+        "oos_coverage_days": actual_coverage,
+        "oos_coverage_months": actual_coverage / 21.0,
+        "positive_oos_ratio": (
+            sum(1 for value in oos_primary if value > 0) / len(oos_primary)
+            if oos_primary
+            else 0.0
+        ),
+        "oos_primary_mean": _mean(oos_primary),
+        "oos_primary_worst": min(oos_primary) if oos_primary else 0.0,
+        "oos_primary_stdev": (
+            statistics.stdev(oos_primary) if len(oos_primary) > 1 else 0.0
+        ),
+        "primary_metric": config["primary_metric"],
+        "window_days": config["window_days"],
+        "in_sample_days": in_sample_days,
+        "oos_days": oos_days,
+        "final_blind_days": config["final_blind_days"],
+        "blind_days": len(blind_days),
+        "blind_positive": (
+            (_metric_number(blind["metrics"].get(config["primary_metric"])) > 0)
+            if blind
+            else None
+        ),
+        "parameter_change_count": change_count,
+        "sampler": config["sampler"],
+        "n_trials": config["n_trials"],
+        "cells_total": cells_total,
+        "cells_evaluated": len(cells),
+        "trials_evaluated": tpe_evaluated_total,
+        "speedup_vs_grid": (
+            round(cells_total * len(folds) / tpe_evaluated_total, 2)
+            if config["sampler"] == "tpe" and tpe_evaluated_total > 0
+            else None
+        ),
+        "lookahead_free": True,
+    }
+    data_snapshot = {
+        "source": "sqlite",
+        "code": normalized,
+        "name": normalized,
+        "path": str(data.cache_path() if path is None else path),
+        "start": days[0],
+        "end": days[-1],
+        "bars_5m": len(bars_5m),
+        "trading_days": total_days,
+        "bars_daily": len(daily),
+        "daily_start": str(daily[0]["trading_day"]),
+        "daily_end": str(daily[-1]["trading_day"]),
+        "adjustflag_5m": data.adjustflag_for(normalized, "5", path=path),
+        "adjustflag_daily": data.adjustflag_for(normalized, "d", path=path),
+        "min_bars_5m": MIN_BARS_5M,
+        "daily_context_min": DAILY_CONTEXT_MIN,
+        "daily_context_rule": "每个窗口开始日之前的日线（严格小于窗口开始日）",
+        "atr_lookahead_free": True,
+        "blind_reserved_days": len(blind_days),
+        "rolling_end_index": rolling_end,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    context = {
+        "code": normalized,
+        "name": normalized,
+        "start": days[0],
+        "end": days[-1],
+        "trading_days": total_days,
+        "bars_5m": len(bars_5m),
+        "bars_daily": len(daily),
+        "min_bars_5m": MIN_BARS_5M,
+    }
+    return _jsonable(
+        {
+            "context": context,
+            "config": config,
+            "k_values": k_list,
+            "stop_losses": stop_losses,
+            "in_sample_days": in_sample_days,
+            "oos_days": oos_days,
+            "folds": folds,
+            "cells": cells,
+            "parameter_stability": {
+                "k_values": stability_k,
+                "stop_losses": stability_stop,
+                "change_count": change_count,
+            },
+            "locked": locked,
+            "summary": summary,
+            "data_snapshot": data_snapshot,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# 参数搜索（optuna TPE / 网格穷举对照）
+# ---------------------------------------------------------------------------
+
+def run_optimize(
+    code: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    path: str | None = None,
+) -> dict:
+    """参数搜索：样本内用 TPE（缺 optuna 时自动退化为穷举）选参，样本外验证。
+
+    与 ``run_plateau`` 的滚动窗口不同：这里把全部 5 分钟历史按
+    ``in_sample_ratio`` 切一刀，前段样本内搜索、后段样本外验证；
+    样本内网格与 ATR 只用样本内开始日之前的日线（无未来函数）。
+    """
+    from . import optimizer  # 局部导入：优化器属于可选组件
+
+    config = resolve_optimize_params(params)
+    normalized, bars_5m, daily = _load_series(
+        code, start=config["start"], end=config["end"], path=path
+    )
+    grouped = _group_bars(bars_5m)
+    days = sorted(grouped)
+    total_days = len(days)
+    in_sample_days = int(round(total_days * config["in_sample_ratio"]))
+    oos_days = total_days - in_sample_days
+    if in_sample_days < OPTIMIZE_MIN_IN_SAMPLE_DAYS:
+        raise InsufficientDataError(
+            f"样本内只有 {in_sample_days} 个交易日，至少需要 "
+            f"{OPTIMIZE_MIN_IN_SAMPLE_DAYS} 天；请扩大 5 分钟历史或调高 in_sample_ratio"
+        )
+    if oos_days < config["min_oos_days"]:
+        raise InsufficientDataError(
+            f"样本外只有 {oos_days} 个交易日，至少需要 {config['min_oos_days']} 天"
+        )
+    is_day_list = days[:in_sample_days]
+    oos_day_list = days[in_sample_days:]
+    daily_is_context = _daily_before(daily, is_day_list[0])
+    if len(daily_is_context) < DAILY_CONTEXT_MIN:
+        raise InsufficientDataError(
+            f"样本内开始日之前的日线仅 {len(daily_is_context)} 根（<{DAILY_CONTEXT_MIN}）"
+        )
+    daily_oos_context = _daily_before(daily, oos_day_list[0])
+    if len(daily_oos_context) < DAILY_CONTEXT_MIN:
+        raise InsufficientDataError(
+            f"样本外开始日之前的日线仅 {len(daily_oos_context)} 根（<{DAILY_CONTEXT_MIN}）"
+        )
+    is_bars = _flatten(grouped, is_day_list)
+    oos_bars = _flatten(grouped, oos_day_list)
+
+    grid_cache: dict[float, dict] = {}
+    metric_cache: dict[tuple[float, float], dict] = {}
+
+    def metrics_for(k: float, stop: float) -> tuple[dict, dict]:
+        key = (float(k), float(stop))
+        if key in metric_cache:
+            return metric_cache[key], grid_cache[float(k)]
+        grid_dict = grid_cache.get(float(k))
+        if grid_dict is None:
+            grid_dict = _build_grid_for(
+                daily_is_context,
+                capital=config["capital"],
+                k=float(k),
+                fee=config["fee"],
+                min_fee=config["min_fee"],
+                slippage=config["slippage_pct"],
+            )
+            grid_cache[float(k)] = grid_dict
+        if grid_dict["shares_per_grid"] <= 0:
+            raise BacktestError(
+                f"k={k} 时每格资金不足一手（约需 "
+                f"{grid_dict['anchor_price'] * 100:.0f} 元/格）"
+            )
+        backtest = engine.run_backtest(
+            is_bars,
+            grid_dict,
+            config["fee"],
+            config["min_fee"],
+            stop_loss_pct=float(stop),
+            slippage_pct=config["slippage_pct"],
+            max_positions=config["max_positions"],
+            price_limit_pct=config["price_limit_pct"],
+        )
+        found = metrics.compute_metrics(backtest, config["capital"])
+        metric_cache[key] = found
+        return found, grid_dict
+
+    space = {"k": list(config["k_values"]), "stop_loss": list(config["stop_losses"])}
+
+    def evaluate(candidate: Mapping[str, Any]) -> float:
+        found, _grid = metrics_for(
+            float(candidate["k"]), float(candidate["stop_loss"])
+        )
+        return _metric_number(found.get(config["primary_metric"]))
+
+    search = optimizer.search(
+        evaluate,
+        space,
+        n_trials=config["n_trials"],
+        seed=config["seed"],
+        sampler=config["sampler"],
+        startup_trials=config["startup_trials"],
+    )
+    best_params = dict(search["best"]["params"])
+    if "k" not in best_params or "stop_loss" not in best_params:
+        raise BacktestError(
+            "参数搜索没有产生任何有效候选（可能是每格资金不足一手或样本内无法成交）"
+        )
+    best_k = float(best_params["k"])
+    best_stop = float(best_params["stop_loss"])
+    in_metrics, best_grid = metrics_for(best_k, best_stop)
+
+    oos_grid = _build_grid_for(
+        daily_oos_context,
+        capital=config["capital"],
+        k=best_k,
+        fee=config["fee"],
+        min_fee=config["min_fee"],
+        slippage=config["slippage_pct"],
+    )
+    if oos_grid["shares_per_grid"] <= 0:
+        raise BacktestError("样本外网格每格资金不足一手，请增大总资金或换低价标的")
+    oos_backtest = engine.run_backtest(
+        oos_bars,
+        oos_grid,
+        config["fee"],
+        config["min_fee"],
+        stop_loss_pct=best_stop,
+        slippage_pct=config["slippage_pct"],
+        max_positions=config["max_positions"],
+        price_limit_pct=config["price_limit_pct"],
+    )
+    oos_metrics = metrics.compute_metrics(oos_backtest, config["capital"])
+
+    baseline: dict | None = None
+    grid_points = int(search["grid_points"])
+    if config["compare_grid"] and grid_points <= OPTIMIZE_MAX_GRID_COMPARE:
+        grid_best: dict | None = None
+        grid_evaluated = 0
+        for k in space["k"]:
+            for stop in space["stop_loss"]:
+                try:
+                    found, _grid = metrics_for(float(k), float(stop))
+                except BacktestError:
+                    continue
+                grid_evaluated += 1
+                value = _metric_number(found.get(config["primary_metric"]))
+                if grid_best is None or value > grid_best["value"]:
+                    grid_best = {
+                        "params": {"k": float(k), "stop_loss": float(stop)},
+                        "value": value,
+                        "in_sample_metrics": found,
+                    }
+        baseline = {
+            "strategy": "grid",
+            "grid_points": grid_points,
+            "evaluated": grid_evaluated,
+            "best": grid_best,
+            "matched_tpe_best": bool(
+                grid_best
+                and abs(grid_best["value"] - float(search["best"]["value"])) <= 1e-9
+            ),
+        }
+
+    complete_trials = [
+        trial
+        for trial in search["trials"]
+        if trial.get("state") == "complete" and trial.get("value") is not None
+    ]
+    complete_trials.sort(key=lambda trial: float(trial["value"]), reverse=True)
+    top = complete_trials[:5]
+    evaluated = int(search["evaluated"])
+    summary = {
+        "primary_metric": config["primary_metric"],
+        "in_sample_days": len(is_day_list),
+        "oos_days": len(oos_day_list),
+        "bars_in_sample": len(is_bars),
+        "bars_oos": len(oos_bars),
+        "grid_points": grid_points,
+        "trials_requested": int(search["n_trials"]),
+        "trials_evaluated": evaluated,
+        "speedup_vs_grid": round(grid_points / evaluated, 2) if evaluated else None,
+        "strategy": search["strategy"],
+        "fallback_reason": search["fallback_reason"],
+        "best_is_oos_positive": _metric_number(
+            oos_metrics.get(config["primary_metric"])
+        ) > 0,
+        "lookahead_free": True,
+    }
+    context = {
+        "code": normalized,
+        "name": normalized,
+        "start": is_day_list[0],
+        "end": oos_day_list[-1],
+        "trading_days": total_days,
+        "bars_5m": len(bars_5m),
+        "bars_daily": len(daily),
+        "min_bars_5m": MIN_BARS_5M,
+    }
+    data_snapshot = {
+        "source": "sqlite",
+        "code": normalized,
+        "name": normalized,
+        "path": str(data.cache_path() if path is None else path),
+        "start": days[0],
+        "end": days[-1],
+        "bars_5m": len(bars_5m),
+        "trading_days": total_days,
+        "bars_daily": len(daily),
+        "daily_start": str(daily[0]["trading_day"]),
+        "daily_end": str(daily[-1]["trading_day"]),
+        "adjustflag_5m": data.adjustflag_for(normalized, "5", path=path),
+        "adjustflag_daily": data.adjustflag_for(normalized, "d", path=path),
+        "min_bars_5m": MIN_BARS_5M,
+        "daily_context_min": DAILY_CONTEXT_MIN,
+        "daily_context_rule": "样本内/样本外开始日之前的日线（严格小于开始日）",
+        "atr_lookahead_free": True,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    output_config = {
+        **config,
+        "code": normalized,
+        "in_sample_days": len(is_day_list),
+        "oos_days": len(oos_day_list),
+        "lookahead_free": True,
+        **_grid_config(best_grid, include_levels=False),
+    }
+    return _jsonable(
+        {
+            "context": context,
+            "config": output_config,
+            "space": space,
+            "search": {
+                "strategy": search["strategy"],
+                "sampler": search["sampler"],
+                "seed": search["seed"],
+                "grid_points": grid_points,
+                "requested": int(search["n_trials"]),
+                "evaluated": evaluated,
+                "duration_ms": search["duration_ms"],
+                "fallback_reason": search["fallback_reason"],
+            },
+            "best": {
+                "params": {"k": best_k, "stop_loss": best_stop},
+                "value": search["best"]["value"],
+                "in_sample_metrics": in_metrics,
+                "oos_metrics": oos_metrics,
+                "atr_pct": best_grid["atr_pct"],
+                "gap_pct": best_grid["gap_pct"],
+            },
+            "baseline_grid": baseline,
+            "top": top,
+            "trials": search["trials"],
+            "summary": summary,
+            "data_snapshot": data_snapshot,
+        }
+    )

@@ -1,0 +1,200 @@
+# finhub API（v1）
+
+基础路径：`/hub/api/v1`（开发直连 `http://127.0.0.1:8200/api/v1`）。
+所有成功响应：
+
+```json
+{"ok": true, "data": {}, "meta": {"schema_version": 1, "generated_at": "...", "as_of": null, "source": null}}
+```
+
+错误响应：
+
+```json
+{"ok": false, "error": {"code": "NOT_FOUND", "message": "..."}}
+```
+
+错误码：`INVALID_ARGUMENT`(400) / `FORBIDDEN`(403) / `NOT_FOUND`(404) / `CONFLICT`(409) /
+`SOURCE_RATE_LIMITED`(429) / `SOURCE_ERROR`(502) / `DATA_UNAVAILABLE`(503) / `INTERNAL`(500)。
+
+## 通用
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | 存活、DB、最近任务 |
+| GET | `/csrf` | 签发写操作 CSRF token（页面也会注入 meta） |
+| GET | `/overview` | 首页聚合 |
+| GET | `/market/quote?code=&asset=` | 实时快照（腾讯优先，fuyao/iFinD 降级） |
+| GET | `/market/bars?code=&days=&asset=` | 日 K（本地 DB） |
+
+## 网格筛选
+
+| 方法 | 路径 | 参数 |
+|---|---|---|
+| GET | `/screener/assets` | — |
+| GET | `/screener/items` | `asset=stock|etf|cb|us_etf`、`only_pass=true`、`q`、`sort`、`order`、`page`、`page_size`、`min_score` |
+| GET | `/screener/items/{asset}/{code}` | 详情 + 250 日序列 |
+| GET | `/screener/export` | 同列表参数，返回 CSV（UTF-8 BOM） |
+
+排序字段：`score/code/name/close/change_pct/vol_ann/atr_pct/amp20/adf_p/hurst/half_life/adx/ch_width/crossings/slope_ann/avg_amount/turnover/limit_ratio/suspend_ratio`，
+可转债额外 `premium_rate/pure_bond_premium/double_low/remain_years/issue_scale/rating_rank/redeem_progress/ytm/cb_price`。
+
+> 比例口径：`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`premium_rate`、`double_low` 之外的
+> `*_pct` 字段为百分数值；`change_pct` / `vol_ann` / `atr_pct` 等沿用旧 screener 的小数比例
+> （0.0123 = 1.23%），前端统一格式化。
+
+## 单票网格分析
+
+`POST /grid/analyze`
+
+```json
+{"code": "600000", "capital": 100000, "fee_pct": 0.025, "min_fee": 5,
+ "main_ratio": 0.7, "init_position": 0, "stop_loss_pct": 5}
+```
+
+返回：`params/quote/liquidity/volatility/trend/axis/main_grid/aux_grid/backtest/backtest_meta/risks/kline_tail`。
+`backtest.main.equity_curve` 为逐日权益；`main_grid.levels` 为档位价格。
+
+`POST /grid/sweep`
+
+```json
+{"code": "600000", "history_days": 250, "calib_days": 120, "test_days": 60,
+ "step": 60, "gap_scales": [0.8,0.9,1.0,1.1,1.2], "stop_losses": [0,3,5,8],
+ "metric": "plateau_score"}
+```
+
+返回 `{code,name,x_values,y_values,cells,windows,best,metric}`。
+
+`POST /grid/plateau` —— **ATR 归一化参数高原（实验）**（旧 grid 实验模块移植）
+
+请求字段与旧版一致：`code/capital/shares_per_grid/max_positions/penetration_abs/fee/min_fee/spread_pct/slippage_pct/friction_pct/k_start/k_end/k_step/mode/anchor_policy/band_lower/band_upper/band_lookback_days/band_buffer_pct/reanchor_period_days/atr_period/plateau_window/plateau_stability_penalty/plateau_center_left_ratio/min_loops/open_loss_penalty/island_drop_ratio/island_min_drop_pct/front_run_thresholds/front_run_band_pct/front_run_offset_pct/pullback_sell_pct/rebound_buy_pct/price_limit_pct/min_bars_per_day/holdout_ratio/stop_loss_pct/restart_cooldown_days/compare_anchor_policies/history_days`。
+
+返回：`context/k_values/curve/islands/plateau/prior_validation/holdout/live/summary/policy_comparison/config/data_snapshot`。
+5 分钟数据来自 `data/intraday.sqlite3`（旧实验缓存）+ 腾讯最近 320 根；当前长历史缓存覆盖 `600000/601398/002026/002541/300888`，其余代码会返回 400 并列出缓存标的。
+
+---
+
+## 5 分钟独立回测（`/backtest5m`）
+
+完全独立于网格核心/服务/显示层，只读 `data/intraday.sqlite3` 的 5 分钟 bars 与日线；
+不联网、不写库。所有价格来自真实缓存，禁止随机/合成数据。
+
+### `GET /backtest5m/options`
+
+返回可用代码、缓存覆盖区间、5m/日线 bar 数、默认参数与限制说明：
+
+```json
+{"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true}}
+```
+
+### `POST /backtest5m/run`
+
+单次 5 分钟回测；网格区间与 ATR 只用测试窗开始日之前的日线（无未来函数），
+执行层含 T+1、现金约束、最低佣金、印花税、一字板涨跌停、滑点、破网止损。
+
+```json
+{"code":"002541","capital":100000,"fee":0.025,"min_fee":5,"k":0.7,
+ "stop_loss_pct":5,"max_positions":0,"slippage_pct":0.05,
+ "price_limit_pct":9.9,"start":null,"end":null}
+```
+
+返回 `context/config/summary/equity/trades`；`summary` 含总收益、年化、最大回撤、Sharpe、
+Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_engine` 标记指标口径：
+`quantstats`（装了 quantstats，252 日年化）或 `builtin`（本引擎 243 日口径）。
+`context.limit_locked_bars/limit_locked_days` 给出涨跌停锁死的 bar 数与交易日。
+
+### `POST /backtest5m/ensure`
+
+为独立回测补缓存（应用层编排；`backtest5m` 包本身仍只读）。默认补最近 3 年
+5 分钟 + 2015 年以来日线，BaoStock 优先、腾讯兜底：
+
+```json
+{"code":"688767","start":null}
+```
+
+返回 `{code,bars_5m,bars_daily,start,end}`；之后 `/run` 可直接读取缓存。
+未缓存标的在独立回测页首次运行时，前端会自动调用该接口并显示“补数中”。
+
+### `POST /backtest5m/plateau`
+
+滚动窗口参数高原：k × 破网止损扫描，样本内选参、样本外验证、最终锁定参数盲测。
+`sampler=tpe`（默认）每个窗口只回测 `n_trials` 个候选（optuna TPE），热力图稀疏但快
+（21×4 网格约省 70% 次数）；`sampler=grid` 穷举并输出完整热力图。
+
+```json
+{"code":"002541","capital":100000,"fee":0.025,"min_fee":5,
+ "k_start":0.5,"k_end":1.5,"k_step":0.05,"stop_losses":[0.0,3.0,5.0,8.0],
+ "window_days":126,"in_sample_ratio":0.70,"final_blind_days":63,
+ "min_oos_days":252,"primary_metric":"realized_annual_pct","slippage_pct":0.05,
+ "sampler":"tpe","n_trials":24,"seed":42,"startup_trials":8}
+```
+
+返回 `k_values/stop_losses/cells/folds/parameter_stability/locked/summary/data_snapshot`；
+`cells[].plateau_score` 用于热力图和参数稳定性分析；TPE 模式 `cells[].sampled=true`
+且 `summary` 含 `cells_total/cells_evaluated/trials_evaluated/speedup_vs_grid`。
+
+数据不足时返回 400，并明确提示当前 5 分钟 bar 数 / 所需 bar 数；长历史缓存通常只覆盖
+`600000/601398/002026/002541/300888`。
+
+### `POST /backtest5m/optimize`
+
+参数搜索：把 5 分钟历史按 `in_sample_ratio` 切分，样本内用 optuna TPE
+（未安装 optuna 时自动退化为确定性网格穷举）搜索 `k × stop_loss`，样本外验证：
+
+```json
+{"code":"002541","k_start":0.5,"k_end":1.5,"k_step":0.05,
+ "stop_losses":[0,3,5,8],"in_sample_ratio":0.7,"min_oos_days":126,
+ "n_trials":40,"seed":42,"sampler":"tpe","primary_metric":"total_return_pct"}
+```
+
+返回 `space/search/best/baseline_grid/top/trials/summary/data_snapshot`；
+`search.evaluated` 是真实回测次数，`baseline_grid.matched_tpe_best` 表示 TPE 是否命中穷举最优。
+
+### `POST /backtest5m/report` 与 `GET /backtest5m/report/{file_name}`
+
+生成/下载绩效 HTML 报告（默认 `auto`：优先 quantstats，未安装时回退内置自包含渲染）：
+
+```json
+{"code":"002541","engine":"auto","title":"鸿路钢构 5m 回测","max_trades":200}
+```
+
+返回 `{path,file_name,engine,bytes,generated_at,summary,warnings}`；
+quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤曲线、月度热力），
+否则 `engine="builtin"` 并在 `warnings` 说明回退原因。
+默认写到 `<数据目录>/reports/backtest5m-<code>-<start>-<end>.html`，下载接口对文件名做白名单校验。
+
+## 主力追踪
+
+| 方法 | 路径 | 参数 |
+|---|---|---|
+| GET | `/track/etf/flow` | `date`、`group` |
+| GET | `/track/etf/series` | `days=60` |
+| GET | `/track/etf/signals` | `limit=60` |
+| GET | `/track/dragon-tiger` | `date`、`board_type=all|org|hot_money` |
+
+ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 个合格日的稳健 z；
+`signal=L1` 单只异动，`group_l2=true` 组异动。金额不是机构披露，只是推断线索。
+
+## 指数重叠
+
+| 方法 | 路径 | 参数 |
+|---|---|---|
+| GET | `/overlap/indices` | — |
+| GET | `/overlap/pairs` | `a`、`b`（6 位指数代码） |
+| GET | `/overlap/matrix` | `mode=smin|count|jac` |
+| GET | `/overlap/members` | `a`、`b`、`belong=both|a|b|all`、`page`、`page_size` |
+
+`sigma_min` = 权重重叠 Σmin；`cw_a_b` = A 的权重落在 B 成分里的比例；`cov_a_b` = 数量覆盖；
+`jaccard` = 名单相似度。小样本（1–2 只）会置 null 并标记 `suppressed="small_n"`；
+两指数权重日期不一致时 `status="date_mismatch"`，全部指标 null。
+
+## 运维
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/ops/status` | 源状态、任务、表行数、过期资产 |
+| GET | `/ops/sources` | 数据源状态 |
+| GET | `/ops/jobs` | 最近任务 |
+| POST | `/ops/jobs/{screen|track|dragon|backup|all}` | 触发后台任务（需 `X-CSRF-Token`，限频） |
+| POST | `/ops/backup` | 触发备份（同上） |
+
+写操作在 nginx 层复用 `/_kb_check` 登录门禁，应用层再校验 CSRF；两者缺一不可。

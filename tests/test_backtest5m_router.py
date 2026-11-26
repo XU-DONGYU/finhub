@@ -1,0 +1,212 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_backtest5m_helpers import daily_series, default_bundle, intraday_series, write_cache  # noqa: E402
+
+from finhub.backtest5m import data, router, service  # noqa: E402
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    monkeypatch.setenv(data.ENV_CACHE, str(db))
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    return TestClient(app)
+
+
+def test_request_defaults_match_service_defaults():
+    run_request = router.RunRequest(code="600000")
+    for key, expected in service.DEFAULT_RUN_PARAMS.items():
+        assert getattr(run_request, key) == expected
+    plateau_request = router.PlateauRequest(code="600000")
+    for key, expected in service.DEFAULT_PLATEAU_PARAMS.items():
+        actual = getattr(plateau_request, key)
+        if isinstance(expected, tuple):
+            expected = list(expected)
+        assert actual == expected
+
+
+def test_options_endpoint_lists_cached_codes(client):
+    response = client.get("/api/v1/backtest5m/options")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    data_payload = payload["data"]
+    assert data_payload["cache_available"] is True
+    codes = data_payload["codes"]
+    assert len(codes) == 1
+    item = codes[0]
+    assert item["code"] == "sh.600000"
+    assert item["bars_5m"] == 60 * 48
+    assert item["bars_daily"] == 160
+    assert item["start"] == "2024-04-01"
+    assert item["end"] == "2024-05-30"
+    assert item["name"]
+
+    defaults = data_payload["defaults"]
+    for key in ("capital", "fee", "min_fee", "k", "stop_loss_pct", "plateau"):
+        assert key in defaults
+    assert defaults["min_bars_5m"] == 2000
+    assert defaults["max_positions"] >= 1
+    assert len(defaults["plateau"]["stop_losses"]) == 4
+    assert defaults["plateau"]["primary_metric"] in {
+        "total_return_pct", "sharpe", "calmar", "annual_pct",
+    }
+
+
+def test_options_endpoint_without_cache_is_friendly(tmp_path, monkeypatch):
+    monkeypatch.setenv(data.ENV_CACHE, str(tmp_path / "missing.sqlite3"))
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    client = TestClient(app)
+    response = client.get("/api/v1/backtest5m/options")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert payload["data"]["codes"] == []
+    assert payload["data"]["cache_available"] is False
+    assert "缓存不存在" in payload["data"]["message"]
+
+
+def test_run_endpoint_returns_full_payload(client):
+    response = client.post(
+        "/api/v1/backtest5m/run",
+        json={
+            "code": "600000",
+            "capital": 100_000,
+            "fee": 0.025,
+            "min_fee": 5.0,
+            "k": 0.7,
+            "stop_loss_pct": 5.0,
+            "slippage_pct": 0.05,
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    result = payload["data"]
+    assert set(result) == {"context", "config", "summary", "equity", "trades"}
+    assert result["context"]["code"] == "sh.600000"
+    assert result["context"]["lookahead_free"] is True
+    assert result["summary"]["trade_count"] >= 1
+    assert len(result["equity"]) == result["context"]["bars_5m"]
+    assert result["trades"]
+
+
+def test_run_endpoint_returns_400_for_short_history(tmp_path, monkeypatch):
+    short_daily = daily_series(100)
+    short_bars = intraday_series(short_daily[:6])
+    db = write_cache(tmp_path / "short.sqlite3", daily_bars=short_daily, bars_5m=short_bars)
+    monkeypatch.setenv(data.ENV_CACHE, str(db))
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    client = TestClient(app)
+    response = client.post("/api/v1/backtest5m/run", json={"code": "600000"})
+    assert response.status_code == 400
+    assert "2000 根" in response.json()["detail"]
+
+
+def test_run_endpoint_invalid_code_returns_400(client):
+    response = client.post("/api/v1/backtest5m/run", json={"code": "not-a-code"})
+    assert response.status_code == 400
+    assert "证券代码格式错误" in response.json()["detail"]
+
+
+def test_plateau_endpoint_returns_cells_and_locked(client):
+    response = client.post(
+        "/api/v1/backtest5m/plateau",
+        json={
+            "code": "600000",
+            "capital": 100_000,
+            "k_start": 0.6,
+            "k_end": 1.0,
+            "k_step": 0.2,
+            "stop_losses": [0, 3],
+            "window_days": 20,
+            "in_sample_ratio": 0.7,
+            "final_blind_days": 5,
+            "min_oos_days": 6,
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    result = payload["data"]
+    assert result["k_values"] == [0.6, 0.8, 1.0]
+    assert result["stop_losses"] == [0.0, 3.0]
+    assert len(result["cells"]) == 6
+    assert len(result["folds"]) == 6
+    assert result["locked"]["blind"] is not None
+    assert result["summary"]["lookahead_free"] is True
+    assert result["data_snapshot"]["source"] == "sqlite"
+    cell = result["cells"][0]
+    assert {"k", "stop_loss", "plateau_score", "metrics"} <= set(cell)
+    assert "mean" in cell["metrics"]["realized_annual_pct"]
+
+
+def test_optimize_endpoint_returns_search_and_oos(client):
+    response = client.post(
+        "/api/v1/backtest5m/optimize",
+        json={
+            "code": "600000",
+            "k_start": 0.6,
+            "k_end": 1.0,
+            "k_step": 0.2,
+            "stop_losses": [0, 3],
+            "in_sample_ratio": 0.7,
+            "min_oos_days": 10,
+            "n_trials": 4,
+            "seed": 3,
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()["data"]
+    assert set(result) >= {
+        "context", "config", "space", "search", "best",
+        "baseline_grid", "top", "trials", "summary", "data_snapshot",
+    }
+    assert result["space"]["k"] == [0.6, 0.8, 1.0]
+    assert result["search"]["strategy"] in {"tpe", "grid"}
+    assert result["search"]["grid_points"] == 6
+    assert result["best"]["params"]["k"] in {0.6, 0.8, 1.0}
+    assert result["best"]["params"]["stop_loss"] in {0.0, 3.0}
+    assert "oos_metrics" in result["best"]
+    assert result["summary"]["lookahead_free"] is True
+    assert result["summary"]["in_sample_days"] + result["summary"]["oos_days"] == 60
+
+
+def test_report_endpoint_writes_html_and_downloads(client, tmp_path):
+    response = client.post(
+        "/api/v1/backtest5m/report",
+        json={"code": "600000", "engine": "builtin", "title": "单测报告"},
+    )
+    assert response.status_code == 200
+    payload = response.json()["data"]
+    assert payload["engine"] == "builtin"
+    path = Path(payload["path"])
+    assert path.is_file()
+    html = path.read_text(encoding="utf-8")
+    assert "单测报告" in html
+    assert "600000" in html
+    assert "<script src" not in html
+    assert "http://" not in html and "https://" not in html
+
+    download = client.get(f"/api/v1/backtest5m/report/{payload['file_name']}")
+    assert download.status_code == 200
+    assert "text/html" in download.headers["content-type"]
+    assert "600000" in download.text
+
+    assert client.get("/api/v1/backtest5m/report/missing.html").status_code == 404
+    assert (
+        client.get("/api/v1/backtest5m/report/..%2F..%2Fetc.html").status_code
+        in {400, 404}
+    )

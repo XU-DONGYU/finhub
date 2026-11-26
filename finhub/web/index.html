@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="FinHub 网格研究工作台：网格标的筛选、单票网格参数与回测、ETF 申赎与龙虎榜追踪、指数重叠分析。">
+  <meta name="csrf-token" content="">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f141b" media="(prefers-color-scheme: dark)">
+  <meta name="referrer" content="no-referrer">
+  <title>FinHub · 网格研究工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="static/css/app.css">
+  <link rel="stylesheet" href="static/css/plateau.css">
+</head>
+<body data-csrf-token="__CSRF_TOKEN__">
+  <a class="skip-link" href="#view">跳到主要内容</a>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="#/overview" aria-label="FinHub 总览">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" focusable="false">
+            <rect x="1.5" y="1.5" width="25" height="25" rx="6" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
+            <path d="M8 9.5h12M8 14h12M8 18.5h12M11 6.5v15M19 6.5v15" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity=".8"></path>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">FinHub</span>
+          <span class="brand-sub">网格研究工作台</span>
+        </span>
+      </a>
+
+      <nav class="main-nav" id="main-nav" aria-label="主导航">
+        <a href="#/overview" data-route="overview">总览</a>
+        <a href="#/screener" data-route="screener">网格筛选</a>
+        <a href="#/grid" data-route="grid">网格分析</a>
+        <a href="#/backtest" data-route="backtest">5分钟回测</a>
+        <a href="#/track" data-route="track">主力追踪</a>
+        <a href="#/overlap" data-route="overlap">ETF 重叠</a>
+        <a href="#/ops" data-route="ops">数据与任务</a>
+      </nav>
+
+      <div class="header-status" id="header-status" role="status" aria-live="polite">
+        <span class="status-dot is-idle" id="service-dot" aria-hidden="true"></span>
+        <span id="service-text">检查服务…</span>
+      </div>
+    </div>
+
+    <div class="datebar" id="datebar" role="status" aria-live="polite">
+      <div class="datebar-inner">
+        <span class="datebar-item" data-date="market">行情 <b>—</b></span>
+        <span class="datebar-item" data-date="screen">筛选 <b>—</b></span>
+        <span class="datebar-item" data-date="track">追踪 <b>—</b></span>
+        <span class="datebar-item" data-date="overlap">重叠 <b>—</b></span>
+        <span class="datebar-stale" id="stale-badge" hidden>存在过期数据</span>
+        <span class="datebar-note">研究工具 · 数据来自公开渠道，不构成投资建议</span>
+      </div>
+    </div>
+  </header>
+
+  <main id="view" class="app-main" tabindex="-1">
+    <noscript>
+      <div class="card">
+        <h2>需要启用 JavaScript</h2>
+        <p class="muted">本工作台使用原生 ES Modules 渲染，请启用 JavaScript 后刷新页面。</p>
+      </div>
+    </noscript>
+  </main>
+
+  <footer class="app-footer">
+    <div class="footer-inner">
+      <p class="disclaimer"><strong>免责声明</strong>：本工具仅用于个人研究与学习。页面中的行情、指标、评分、网格参数与回测结果均由公开数据计算或由第三方接口提供，可能存在延迟、缺失或错误，不构成任何投资建议或交易依据。历史回测不代表未来收益，网格交易在单边行情中可能持续买入或提前卖光。请独立判断并注意风险。</p>
+      <p class="footer-meta">FinHub v1 · 原生 HTML / CSS / ES Modules · 无外部 CDN</p>
+    </div>
+  </footer>
+
+  <div id="drawer-root"></div>
+  <div id="toast-root" class="toast-root" role="status" aria-live="polite" aria-atomic="false"></div>
+
+  <script type="module" src="static/js/main.js"></script>
+</body>
+</html>

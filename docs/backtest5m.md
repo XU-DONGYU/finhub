@@ -1,0 +1,540 @@
+# 5 分钟独立回测与参数高原（backtest5m）
+
+`finhub/backtest5m/` 是一个**完全独立**的 5 分钟 K 线历史回测模块。它不 import
+`finhub.core` / `finhub.services` / `finhub.web` / `finhub.sources`；顶层只依赖
+Python 标准库、`pydantic` 与 `fastapi`，行情只读本地 SQLite 缓存，不发起任何网络请求。
+可选依赖（`optuna`、`quantstats`、`pandas`、`numpy`）一律**在函数内部延迟导入**，
+未安装时自动降级（网格穷举 / 内置 HTML 渲染）。
+
+设计目标是先把「同一套网格参数在 5 分钟成交粒度下是否稳健」讲清楚：
+
+- 单次回测：给定代码、资金、网格密度 `k`、止损，输出完整交易、权益曲线和指标；
+- 参数高原：滚动窗口扫描 `k × 破网止损`，样本内选参、样本外验证，最后锁定参数并做盲测；
+- 参数搜索：样本内用 optuna TPE（缺包退化网格穷举）搜索，样本外验证，并给出与穷举的对照；
+- 绩效报告：默认 `engine=auto` 优先 quantstats（Sharpe/Sortino/Calmar + 回撤 + 月度热力），
+  未安装/异常时回退内置自包含 HTML；
+- 所有价格来自缓存，数据不足时返回明确错误，绝不生成/伪造/随机补数据。
+
+---
+
+## 1. 目录与文件
+
+```text
+finhub/backtest5m/
+├── __init__.py      # 包说明与版本
+├── data.py          # 只读 SQLite（缓存路径、代码归一化、load_bars、可用标的）
+├── grid.py          # ATR14 Wilder / 60 日区间 / 固定锚定 / 等比网格
+├── engine.py        # 事件驱动回测（T+1、费用、印花税、涨跌停、滑点、止损、权益）
+├── metrics.py       # 日权益/收益、年化、Sharpe/Sortino/Calmar、回撤、聚合
+├── optimizer.py     # 参数搜索：optuna TPE（延迟导入）+ 确定性网格兜底
+├── report.py        # 绩效 HTML：内置自包含渲染 + 可选 quantstats
+├── service.py       # run_single / run_plateau / run_optimize 编排
+└── router.py        # FastAPI APIRouter
+```
+
+测试：`tests/test_backtest5m_data.py`、`test_backtest5m_engine.py`、
+`test_backtest5m_metrics.py`、`test_backtest5m_service.py`、
+`test_backtest5m_router.py`、`test_backtest5m_rules.py`（A 股规则黄金用例）、
+`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`（离线，使用临时 SQLite）。
+
+---
+
+## 2. 数据来源与表结构
+
+### 2.1 缓存路径
+
+只读 SQLite，路径解析顺序：
+
+1. 环境变量 `FINHUB_INTRADAY_CACHE`（优先，生产/本地联调均可用）；
+2. 当前工作目录 `data/intraday.sqlite3`（存在时）；
+3. 项目根目录 `data/intraday.sqlite3`。
+
+文件以 `mode=ro` 打开，模块内没有建表、写入或补数据逻辑。
+
+### 2.2 表结构
+
+```sql
+CREATE TABLE bars (
+    code TEXT NOT NULL,          -- 形如 sh.600000 / sz.002541
+    frequency TEXT NOT NULL,     -- '5' 或 'd'
+    adjustflag TEXT NOT NULL,    -- 当前缓存为 '2'（前复权）
+    timestamp TEXT NOT NULL,     -- 5m: 'YYYY-MM-DD HH:MM:SS'；d: 'YYYY-MM-DD'
+    trading_day TEXT NOT NULL,
+    open REAL, high REAL, low REAL, close REAL,
+    volume REAL, amount REAL,
+    PRIMARY KEY (code, frequency, adjustflag, timestamp)
+);
+```
+
+读取时自动选择该标的/周期在缓存中 bar 数最多的复权标记（并优先 `'2'`）。
+非法的行（`close<=0`、`high<low`）会被跳过，不会插值或补造。
+
+### 2.3 代码归一化
+
+支持 `600000`、`sh600000`、`SH.600000`、`600000.SH`、`sz000001` 等写法，
+统一为 `sh.600000` / `sz.000001`。当前缓存只覆盖沪深股票，`bj` 代码会明确报错。
+
+### 2.4 当前缓存覆盖（重要限制）
+
+本模块本身只读缓存、不发起网络请求。缓存由网格分析页的 `/grid/plateau` 或离线脚本补充，
+provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intraday.py`）：
+
+| provider | 覆盖 | 说明 |
+|---|---|---|
+| BaoStock | 2024-08 起长历史 | 免费、无 key，5 分钟主力来源；当日数据收盘后才齐 |
+| 东方财富 `klt=5` | 最近约 31 个交易日（服务端固定 1488 根，调大 `lmt` 无效） | 免费无鉴权；字段顺序为「时间,开,收,高,低,量,额,振幅」；连续请求会被限流 |
+| 腾讯 `mkline` | 最近约 320 根（6–7 个交易日） | 免费兜底，用于把缓存尾部补到最新 |
+
+> **成交量单位注意**：BaoStock 的 5 分钟 `volume` 是「股」，东财/腾讯的口径是「手」。
+> 回测引擎不读成交量（按固定 100 股撮合），但若用 `volume` 做流动性过滤或量价指标，
+> 必须按来源换算（×100）。同一标的的缓存可能由多个 provider 分段补齐。
+
+当前长历史缓存覆盖（2024-08 起，约 25,000 根，48 根/日）：
+
+| 代码 | 5m bar 数 | 5m 起止 | 日线 bar 数 |
+|---|---:|---|---:|
+| `sh.600000` 浦发银行 | 25,392+ | 2024-08-12 ~ 2026-11-25 | 596+ |
+| `sh.601398` 工商银行 | 25,392 | 2024-08-12 ~ 2026-10-21 | 596 |
+| `sz.002026` 山东威达 | 25,488 | 2024-08-13 ~ 2026-10-26 | 598 |
+| `sz.002541` 鸿路钢构 | 25,392+ | 2024-08-12 ~ 2026-11-25 | 596+ |
+| `sz.300888` 稳健医疗 | 25,392 | 2024-08-12 ~ 2026-10-21 | 596 |
+| `sh.601916` 浙商银行 | 25,392+ | 2024-09 ~ 2026-11-25 | 新增 |
+
+日线缓存从 2024-05-08/09 开始，比 5 分钟数据早约 65 个交易日，仅够
+60 日区间 + 20 日最低上下文。**如果本机还没有 `data/intraday.sqlite3`，
+可把 `FINHUB_INTRADAY_CACHE` 指向已有缓存文件；否则 `/options` 返回空列表，
+`/run` 会返回“缓存不存在”的错误。**
+
+未缓存标的只有在 `/grid/plateau` 首次成功拉取 BaoStock 后才会出现在本模块的
+`/options` 中；直接在独立回测页输入未缓存代码会因 bar 数不足被拒绝。
+
+---
+
+## 3. 网格与回测口径
+
+### 3.1 网格（`grid.py`）
+
+所有网格参数只用**回测窗口开始日之前**的日线计算：
+
+- ATR14：Wilder 平滑，`TR=max(H-L, |H-PC|, |L-PC|)`，含跳空；
+- 区间：最近 60 日最高/最低各留 0.15% 缓冲（`×1.02 / ×0.98`）；
+- 区间过窄（<15%）时退回 60 日中轴 ±8%；
+- 固定锚定：锚定价 = 窗口前最后一个日线收盘价，回测期间不重新锚定；
+- 间距：`gap = max(k × ATR14%, 往返成本 + 双边滑点 + 缓冲)`，上限 8%
+  （成本门槛更高时以成本门槛为准）；
+- 等比档位，最高档不买入；每格 100 股整数倍；
+- 每格资金 = 总资金 / 可买档位数；资金不足一手时自动拉宽间距并标记
+  `capital_constrained`。
+
+### 3.2 回测（`engine.py`）
+
+事件驱动逐 bar 撮合，日线与 5 分钟 bar 通用：
+
+- 路径近似：开盘 → 最低/最高 → 最高/最低 → 收盘（按阳线/阴线决定中间顺序）；
+- 跳空：开盘价已穿越的档位按开盘价成交，不假设能在中间价成交；
+- T+1：按 `trading_day` 判断，当日买入仓位当日不可卖；
+- 涨跌停：`price_limit_pct`（默认 9.9，0=关闭）> 0 时，若某根 bar 高开低收完全走平
+  （`high == low`）且相对**前一交易日收盘**涨跌幅达到阈值，视为一字板锁死，该 bar 不撮合，
+  计入 `limit_locked_bars` / `limit_locked_days`；主板 10%、创业板/科创板 20%、ST 5%；
+- 现金约束：买入必须由可用现金支付，不足则跳过并计入 `skipped_buys`；
+- 佣金：`max(金额 × fee%, min_fee)`；卖出另计印花税 `0.05%`（2023-08-28 后税率）；
+- 滑点：买入 `成交价 × (1 + slippage%)`，卖出 `× (1 - slippage%)`，双边；
+- 破网止损：价格跌破 `lower × (1 - stop_loss%)` 时清仓并停止新交易；
+  当日买入仓位受 T+1 限制，后续交易日按开盘价继续清仓；
+- `max_positions > 0` 时限制同时持仓格数；
+- 权益曲线每个 bar 记录一次；不变量：
+  - `cash + holdings == capital + net_profit`
+  - `realized_pnl + unrealized_pnl == net_profit`
+  - 已实现盈亏含买卖两边佣金与印花税；未实现盈亏为扣未平仓买入佣金后的净额。
+
+费用、滑点、最低佣金全部显式计入，不做“零成本”假设。
+
+---
+
+## 4. 无未来函数
+
+- **单次回测**：`start` 之前的日线用于区间/ATR/锚定；`start` 及之后的日线完全不参与
+  网格设计。若 `start` 前日线不足 20 根，直接报错。
+- **参数高原**：
+  - 每个滚动窗口的样本内网格只用**样本内开始日之前**的日线；
+  - 样本外网格只用**样本外开始日之前**的日线；
+  - 最终盲测网格只用**盲测开始日之前**的日线；
+  - 样本内与样本外区间不重叠；样本外滚动步长 = 样本外长度；
+  - 盲测段完全不参与选参，只评估一次。
+- 这比旧 `services/intraday_research.py` 更严格：旧实现用样本内结束日的日线构建
+  网格后同时跑样本内与样本外，会把样本内后 30% 的日线信息泄漏给样本内回测；
+  本模块按窗口分别构建，因此需要日线缓存向前覆盖每个窗口开始日至少 20 个交易日
+  （推荐 60+）。
+
+---
+
+## 5. 参数高原
+
+默认参数（与旧研究流程一致）：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `window_days` | 126 | 单窗口长度（约 6 个月） |
+| `in_sample_ratio` | 0.70 | 前 70% 样本内选参，后 30% 样本外验证 |
+| `final_blind_days` | 63 | 最后约 3 个月完全留作盲测 |
+| `min_oos_days` | 252 | 样本外累计覆盖至少约 12 个月 |
+| `k_start/k_end/k_step` | 0.5 / 1.5 / 0.05 | 21 个 K 扫描点 |
+| `stop_losses` | `[0, 3, 5, 8]` | 破网止损（%，0 表示不止损） |
+| `primary_metric` | `total_return_pct` | 选参主指标；可选 `realized_annual_pct`、`sharpe`、`calmar`、`max_drawdown_pct` 等；`annual_pct` 会映射为 `total_annual_pct` |
+| `max_positions` | 8 | 最大同时持仓格数；0 表示不限制 |
+| `sampler` | `tpe` | `tpe`=贝叶斯采样（默认，更快，热力图稀疏）；`grid`=穷举（热力图完整） |
+| `n_trials` | 24 | TPE 每个窗口的回测预算（仅 `sampler=tpe` 生效） |
+| `seed` | 42 | TPE 随机种子（同 seed 结果可复现） |
+| `startup_trials` | 8 | TPE 先随机探索的 trial 数 |
+
+流程（`sampler=grid`，穷举；非默认）：
+
+1. 按交易日切分 5 分钟数据；滚动窗口步长 = 样本外长度（默认 38 天），样本外不重叠；
+2. 每个窗口用样本内 5 分钟 bar 跑 `k × stop` 网格，得到样本内指标；
+3. 对每个止损档，按 K 相邻 3 点做均值平滑，选样本内最优参数；
+4. 用选出的 `k` 在样本外窗口独立构建网格并验证；
+5. 汇总所有窗口的样本外覆盖与正收益比例；按“被选中次数最多（并列看样本外均值）”
+   锁定参数；
+6. 用锁定参数在最后 `final_blind_days` 天做一次盲测。
+
+流程（`sampler=tpe`，默认快速模式）：
+
+1. 同一个窗口切分；
+2. 每个窗口用 optuna TPE 在 `k × stop_loss` 离散空间里只回测 `n_trials` 个候选
+   （命中缓存不重复回测），直接取样本内主指标最优，不做 K 邻域平滑；
+3. 其余样本外验证、锁定、盲测流程不变；
+4. `cells` 只包含被采样到的组合（`sampled=true`），热力图允许稀疏；
+   `summary.cells_evaluated / cells_total / trials_evaluated / speedup_vs_grid`
+   给出采样覆盖与相对全网格的加速比。21×4 网格在 `n_trials=24` 下约省 70% 回测次数。
+
+输出：
+
+- `k_values` / `stop_losses` / `in_sample_days` / `oos_days`；
+- `cells`：`{k, stop_loss, fold_count, sampled, metrics, plateau_score}`；
+  `metrics` 每个指标含 `mean/stdev/worst/count`；
+  `plateau_score = mean - stdev`（回撤类指标取 `-(mean+stdev)`）；TPE 模式下只含采样组合；
+- `folds`：每个窗口的样本内/样本外起止、选中参数、ATR、格距、两侧指标；
+  TPE 模式额外带 `search`（strategy/evaluated/grid_points/n_trials/fallback_reason）；
+- `parameter_stability`：各窗口选中参数及变化次数；
+- `locked`：锁定的 `k` / `stop_loss` / `plateau_score` / `metrics` / `blind`；
+  `selection` 为 `fold_selection_mode`（grid）或 `tpe_fold_selection`（tpe）；
+- `summary`：`fold_count`、`skipped_folds`、`oos_coverage_days/months`、
+  `positive_oos_ratio`、样本外主指标均值/最差/标准差、盲测正负，
+  以及 `sampler/n_trials/cells_total/cells_evaluated/trials_evaluated/speedup_vs_grid`；
+- `data_snapshot`：数据源、缓存路径、bar 数、复权标记、日期、无未来函数说明。
+
+数据不足时返回明确错误，例如：
+
+- `5 分钟历史仅 320 根，至少需要 2000 根`；
+- `样本外覆盖不足：需要 252 个交易日，实际 ...`；
+- `窗口开始前的日线只有 N 根，至少需要 20 根`。
+
+---
+
+## 6. API
+
+由 `finhub/api/app.py` 以 `/api/v1` 前缀挂载；本模块 router 自身只声明
+`/backtest5m/...`，不依赖 `finhub.api.deps`。以下响应示例用于说明**字段结构**，
+数值随代码、参数、缓存日期变化，不是收益承诺。
+
+### 6.1 可用标的与默认值
+
+```bash
+curl http://127.0.0.1:8200/api/v1/backtest5m/options
+```
+
+```json
+{
+  "ok": true,
+  "data": {
+    "codes": [
+      {"code": "sz.002026", "name": "sz.002026", "start": "2024-08-13",
+       "end": "2026-10-26", "bars_5m": 25488, "bars_daily": 598}
+    ],
+    "defaults": {
+      "capital": 100000, "fee": 0.025, "min_fee": 5.0, "k": 0.7,
+      "stop_loss_pct": 5.0, "max_positions": 8, "slippage_pct": 0.05,
+      "min_bars_5m": 2000, "daily_context_min": 20,
+      "plateau": {
+        "k_start": 0.5, "k_end": 1.5, "k_step": 0.05,
+        "stop_losses": [0, 3, 5, 8], "window_days": 126,
+        "in_sample_ratio": 0.7, "final_blind_days": 63, "min_oos_days": 252,
+        "primary_metric": "total_return_pct"
+      }
+    },
+    "cache_available": true,
+    "cache_path": "/path/to/intraday.sqlite3",
+    "message": null
+  }
+}
+```
+
+缓存缺失时仍返回 200，`codes=[]`、`cache_available=false`、`message` 说明原因，方便前端降级。
+
+### 6.2 单次回测
+
+```bash
+curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/run \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","capital":100000,"fee":0.025,"min_fee":5,
+       "k":0.7,"stop_loss_pct":5,"max_positions":8,"slippage_pct":0.05,
+       "start":"2025-01-02","end":"2025-06-30"}'
+```
+
+```json
+{
+  "ok": true,
+  "data": {
+    "context": {
+      "code": "sh.600000", "name": "sh.600000", "source": "sqlite",
+      "start": "2025-01-02", "end": "2025-06-30",
+      "bars_5m": 5616, "trading_days": 117, "bars_daily": 596,
+      "daily_context_bars": 157, "daily_context_start": "2024-05-08",
+      "daily_context_end": "2024-12-31",
+      "anchor_date": "2024-12-31", "anchor_price": 9.5,
+      "atr14": 0.18, "atr_pct": 1.9,
+      "range_low": 8.4, "range_high": 10.6,
+      "min_bars_5m": 2000, "lookahead_free": true
+    },
+    "config": {
+      "code": "sh.600000", "capital": 100000, "fee": 0.025, "min_fee": 5,
+      "k": 0.7, "stop_loss_pct": 5, "max_positions": 8, "slippage_pct": 0.05,
+      "price_limit_pct": 9.9,
+      "start": "2025-01-02", "end": "2025-06-30",
+      "grid_lower": 8.4, "grid_upper": 10.6, "gap_pct": 1.4,
+      "gap_target_pct": 1.33, "min_gap_pct": 0.25,
+      "levels_count": 14, "buy_levels": 13, "shares_per_grid": 900,
+      "capital_required": 99000, "capital_utilization_pct": 99.0,
+      "capital_constrained": false, "round_trip_cost_pct": 0.13,
+      "levels": [8.4, 8.52], "lookahead_free": true
+    },
+    "summary": {
+      "total_return_pct": 3.2, "total_annual_pct": 7.1,
+      "annual_pct": 7.1, "annual_return_pct": 7.1,
+      "annualized_pct": 7.1, "cagr_pct": 7.1,
+      "max_drawdown_pct": 1.8, "sharpe": 1.2, "sortino": 1.8, "calmar": 3.9,
+      "win_rate_pct": 75.0, "profit_factor": 2.4,
+      "trade_count": 20, "total_fees": 210.5,
+      "stop_count": 0, "stop_loss_count": 0,
+      "net_profit": 3200, "buy_count": 12, "sell_count": 12,
+      "skipped_buys": 0, "end_holding_qty": 0, "end_cash": 103200,
+      "realized_pnl": 3200, "unrealized_pnl": 0, "exposure_pct": 36.0,
+      "trading_days": 117
+    },
+    "equity": [
+      {"date": "2025-01-02 09:35:00", "timestamp": "2025-01-02 09:35:00",
+       "trading_day": "2025-01-02", "equity": 100000, "price": 9.5,
+       "close": 9.5, "position_value": 0}
+    ],
+    "trades": [
+      {"timestamp": "2025-01-02 10:05:00", "trading_day": "2025-01-02",
+       "date": "2025-01-02", "time": "10:05:00", "side": "buy", "reason": "grid",
+       "level_index": 6, "level_price": 8.9, "price": 8.904,
+       "shares": 900, "amount": 8013.6, "fee": 5, "stamp_tax": 0,
+       "pnl": 0, "pnl_pct": 0},
+      {"timestamp": "2025-01-03 09:35:00", "trading_day": "2025-01-03",
+       "date": "2025-01-03", "time": "09:35:00", "side": "sell", "reason": "grid",
+       "level_index": 6, "price": 9.02, "shares": 900, "amount": 8118,
+       "fee": 5, "stamp_tax": 4.06, "pnl": 96.34, "pnl_pct": 1.2}
+    ]
+  }
+}
+```
+
+说明：`equity` 每个 5 分钟 bar 一个点，含 `date/timestamp/trading_day/equity/price/close/position_value`；
+`trades` 的 `reason` 取值 `grid` / `grid_gap` / `stop` / `stop_liquidation` / `init`；
+`summary.metrics_engine` 为 `quantstats`（已安装，252 日年化）或 `builtin`（本引擎 243 日口径）。
+参数/数据错误返回 HTTP 400：`{"detail": "..."}`。
+
+### 6.3 参数高原
+
+```bash
+# 默认：grid 穷举（热力图完整）
+curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/plateau \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","capital":100000,"k_start":0.5,"k_end":1.5,
+       "k_step":0.05,"stop_losses":[0,3,5,8],"window_days":126,
+       "in_sample_ratio":0.7,"final_blind_days":63,"min_oos_days":252,
+       "primary_metric":"total_return_pct"}'
+
+# 快速模式：TPE 采样（21×4 网格约省 70% 回测次数，热力图稀疏）
+curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/plateau \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","k_start":0.5,"k_end":1.5,"k_step":0.05,
+       "stop_losses":[0,3,5,8],"sampler":"tpe","n_trials":24,"seed":42,
+       "startup_trials":8,"window_days":126,"in_sample_ratio":0.7,
+       "final_blind_days":63,"min_oos_days":252}'
+```
+
+响应 `data` 顶层：`context, config, k_values, stop_losses, in_sample_days,
+oos_days, folds, cells, parameter_stability, locked, summary, data_snapshot`。
+
+`locked` 示例：
+
+```json
+{
+  "k": 1.25,
+  "stop_loss": 0.0,
+  "plateau_score": 3.42,
+  "metrics": {"total_return_pct": {"mean": 7.1, "stdev": 3.7, "worst": 1.5, "count": 9}},
+  "selection": "fold_selection_mode",
+  "blind": {
+    "start": "2026-07-17", "end": "2026-10-21", "days": 63,
+    "k": 1.25, "stop_loss": 0.0, "gap_pct": 2.81,
+    "daily_context_end": "2026-07-16",
+    "metrics": {"total_return_pct": 9.05, "max_drawdown_pct": 0.98,
+                "sharpe": 2.58, "trade_count": 6}
+  },
+  "blind_note": null
+}
+```
+
+---
+
+### 6.4 参数搜索（TPE / 网格对照）
+
+```bash
+curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/optimize \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","k_start":0.5,"k_end":1.5,"k_step":0.05,
+       "stop_losses":[0,3,5,8],"in_sample_ratio":0.7,"min_oos_days":126,
+       "n_trials":40,"seed":42,"sampler":"tpe","primary_metric":"total_return_pct"}'
+```
+
+响应 `data` 顶层：`context, config, space, search, best, baseline_grid, top, trials,
+summary, data_snapshot`。
+
+- `search.strategy`：`"tpe"`（optuna 可用）或 `"grid"`（缺包/显式请求时退化），
+  `search.grid_points` 是完整组合数，`search.evaluated` 是真实调用回测的次数；
+- `best`：样本内最优参数 + `in_sample_metrics` + `oos_metrics`（样本外验证）；
+- `baseline_grid`：组合数 ≤200 时给出穷举最优，`matched_tpe_best` 表示 TPE 是否命中同一最优值；
+- 样本内网格与 ATR 只用样本内开始日之前的日线，样本外独立构建网格（无未来函数）。
+
+### 6.5 绩效报告
+
+```bash
+# 生成（默认 auto：优先 quantstats；未安装/失败时回退内置自包含 HTML）
+curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/report \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","engine":"auto","title":"浦发银行 5m 回测"}'
+
+# 强制内置渲染（无第三方依赖）
+#   -d '{"code":"600000","engine":"builtin"}'
+
+# 下载 / 预览（文件名白名单校验，防路径穿越）
+curl -o report.html http://127.0.0.1:8200/api/v1/backtest5m/report/<file_name>
+```
+
+`auto` 在 quantstats 可用时输出 quantstats 报告（性能指标表含 Sharpe/Sortino/Calmar、
+回撤曲线、月度收益热力图），并把 `engine` 字段回显为 `"quantstats"`；
+quantstats 未安装或生成异常时自动回退内置渲染（`engine="builtin"`，`warnings` 说明原因）。
+服务器已安装 quantstats 0.0.86，因此线上默认即为 quantstats 报告。
+
+报告默认写到 `<数据目录>/reports/backtest5m-<code>-<start>-<end>.html`。
+内置渲染包含 KPI（总收益/年化/回撤/Calmar/Sharpe/Sortino/胜率/盈亏比/换手）、
+权益曲线与回撤曲线（inline SVG）、月度收益热力表、最近 200 笔成交明细与口径说明；
+**不引用任何 CDN/外链**，可离线打开。
+
+---
+
+## 7. 测试
+
+```bash
+cd finhub
+python -m pytest tests/test_backtest5m_*.py -q
+python -m pytest tests -q
+```
+
+离线测试覆盖：
+
+- 代码归一化、路径缺失/表结构错误、区间过滤、`min_bars` 过滤、只读独立性
+  （AST 扫描：顶层禁止 import `finhub.*` 与非标准库模块，可选依赖必须延迟导入）；
+- T+1 当日不可卖、次日跳空卖出、现金约束、最低佣金/印花税、滑点双边、
+  `max_positions`、破网止损 + T+1 次日清仓、权益恒等式、指标聚合；
+- **A 股规则黄金用例**（`test_backtest5m_rules.py`）：T+1、万 2.5/最低 5 元佣金、
+  卖出 0.05% 印花税、一字板涨跌停不撮合、双边滑点；`scripts/crosscheck_rules.py`
+  可独立运行同一组用例并接 CI；
+- 单次回测只用窗口前日线（把未来日线改成极端值，结果必须完全不变）；
+- 参数高原窗口切分、样本内/样本外不重叠、盲测段预留、cells/folds/locked/
+  summary/data_snapshot 结构；
+- 参数搜索：TPE 确定性（同 seed 同结果）、`sampler=grid` 穷举、无 optuna 退化、
+  失败/NaN 候选不中断搜索、`evaluated` 去重；
+- 参数高原 TPE 模式：稀疏 cells、`sampler/trials_evaluated/speedup_vs_grid` 字段、
+  locked.selection 为 `tpe_fold_selection`、盲测仍有效；
+- 绩效报告：自包含（无外链）、HTML 转义、空结果降级、文件名安全、quantstats 缺失回退；
+- FastAPI 路由（options/run/plateau/optimize/report/下载）与 400/404 错误。
+
+---
+
+## 8. 性能（本机实测）
+
+测试环境：Python 3.11，单线程，Windows；数据为 `intraday.sqlite3` 真实缓存。
+
+| 场景 | 数据量 | 耗时 |
+|---|---:|---:|
+| 单次回测 `600000` 最近 126 日 | 6,048 根 5m | 约 0.04 s |
+| 单次回测 `600000` 全部历史 | 25,392 根 5m / 529 日 | 约 0.18 s |
+| 参数高原 `600000`（默认 21 K × 4 止损、9 窗口、342 天样本外、63 天盲测） | 25,392 根 5m | 约 13.1 s |
+| 参数高原 `002541` | 25,392 根 5m | 约 13.1 s |
+
+云服务器实测（2026-11-26，`600000`，26,592 根 5m / 554 日；21 K × 4 止损、10 窗口、
+`min_oos_days=252`、63 天盲测）：
+
+| 扫描方式 | 回测次数 | 覆盖 cells | 墙钟耗时 | 锁定参数 |
+|---|---:|---:|---:|---|
+| `sampler=grid` 穷举 | 840 | 84/84 | 46.10 s | k=1.0 / 止损 0% |
+| `sampler=tpe`（`n_trials=24`, seed=42） | 188 | 59/84 | **7.39 s** | k=0.95 / 止损 5% |
+
+TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏（59/84）且选参与穷举
+不一定相同（上例锁定参数不同）。需要完整热力图或极致可复现时传 `sampler=grid`。
+参数高原默认 `sampler=tpe`，穷举仅作为对照/完整热力图选项保留。
+| 参数高原 `300888` | 25,392 根 5m | 约 14.3 s |
+
+耗时随「窗口数 × K 数 × 止损数 × 每窗口 bar 数」增长；前端调用为同步请求，
+默认参数下一次高原约 13–15 秒，建议接口层按需加超时/并发限制。
+
+---
+
+## 9. 限制与风险
+
+1. **数据覆盖**：本地长历史仅若干只（见 §2.4），长历史只能靠 BaoStock；东方财富只保留
+   最近约 31 个交易日（1488 根），腾讯约 320 根，两者都只够补尾部，不满足 `min_bars=2000`，
+   直接回测会明确报错。
+2. **日线前置要求**：每个窗口开始日之前至少 20 个交易日（完整 60 日区间建议 60+）；
+   日线覆盖不足时该窗口会被跳过或整体报错。
+3. **固定网格**：参数只锚定窗口起点，不随行情重新锚定；长时间单边行情会离开区间，
+   交易稀疏或停止，结果对 `start` 敏感。
+4. **OHLC 路径近似**：只用 5 分钟 bar 的 O/H/L/C 推断成交顺序，不是逐笔撮合；
+   同一 bar 内先买后卖的顺序对 T+1 边界有影响，结果与真实成交会有差异。
+5. **无成交量/流动性约束**：按固定股数成交，不考虑盘口深度、涨跌停封单排队、
+   停牌和冲击成本；涨跌停仅识别「一字板」（`high == low` 且相对前收达阈值，默认 9.9%），
+   盘中触及后打开的封板/开板不建模。
+6. **费用固定**：佣金率、最低佣金、印花税、滑点均为用户输入常量；实际券商的过户费
+   （沪市万 0.1，ETF 免）、规费等未建模，跨 2023-08-28 之前的历史区间会低估印花税。
+7. **参数高原的统计意义有限**：默认只有 9 个滚动窗口、342 天样本外，
+   且窗口互相重叠（步长 38 天），`plateau_score` 不是收益保证；
+   锁定参数只是历史样本上的众数，盲测只评估一次。
+8. **东财数据源限制**：`lmt` 调大也拿不到更多 5 分钟历史（服务端固定 1488 根）；
+   连续请求约 9 次后可能被限流（`RemoteDisconnected`），生产环境应串行、加间隔。
+9. **成交量单位不统一**：BaoStock 为「股」，东财/腾讯为「手」，缓存可能由多源分段补齐；
+   回测不读成交量，但做量价分析前必须换算。
+10. **不构成投资建议**：本模块只做历史研究与参数稳健性展示，不预测未来收益，
+    不产生自动交易信号。
+
+---
+
+## 10. 与旧实现的差异
+
+- 旧 `services/intraday_research.py` 用样本内结束日构建网格后同时跑样本内/外；
+  本模块按窗口开始日分别构建，更严格地避免未来函数（因此需要日线前置覆盖）。
+- 旧回测引擎不支持双边滑点与 `max_positions`；本模块显式支持。
+- 旧指标 `profit_factor` 在无亏损交易时可能为 `inf`；本模块输出 `null`，
+  保证 JSON 可序列化。
+- 旧年化在极短窗口可能溢出；本模块做有限值保护。
+- 新增长历史兜底链：BaoStock → 东方财富（近 31 个交易日）→ 腾讯（近 320 根），
+  并在缓存缺失时给出可操作的错误提示。
+- 新增 `price_limit_pct` 一字板涨跌停约束与 `limit_locked_bars/days` 诊断字段。
+- 新增 `optimizer.py`（optuna TPE，可退化网格）与 `/optimize` 接口；
+  新增 `report.py`（自包含 HTML，可选 quantstats）与 `/report` 接口。
+- 新增 A 股规则黄金用例与 `scripts/crosscheck_rules.py`，
+  并把 RQAlpha 对齐步骤记录在 `docs/RQALPHA-CHECKLIST.md`。

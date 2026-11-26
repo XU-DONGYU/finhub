@@ -1,0 +1,139 @@
+"""集中配置：路径、数据源、阈值、缓存与安全参数。
+
+所有可变项都可用环境变量覆盖；密钥只从环境变量或 /etc/finhub/finhub.env 读取，
+不写默认值、不进日志、不进前端。
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_env: str = "development"
+    host: str = "127.0.0.1"
+    port: int = 8200
+    log_level: str = "INFO"
+
+    data_dir: Path = Path("data")
+    db_path: Path = Path("data/finhub.db")
+    backup_dir: Path = Path("data/backup")
+    web_root: Path = Path("finhub/web")
+
+    # 过渡期旧库路径（同步管线读取；不暴露给前端）
+    legacy_screener_db: str = "/srv/grid-screener/data/grid_screener.db"
+    legacy_ashare_db: str = "/srv/ashare/state/ashare.db"
+    legacy_ashare_www: str = "/srv/ashare/www/ashare/data"
+
+    request_timeout: float = 12.0
+    quote_cache_ttl: int = 30
+    kline_cache_ttl: int = 300
+    screen_cache_ttl: int = 120
+    intraday_cache_path: Path = Path("data/intraday.sqlite3")
+    baostock_adjustflag: str = "2"
+    baostock_enabled: bool = True
+
+    # 数据源开关与顺序（能力链，逗号分隔）
+    quote_sources: tuple[str, ...] = ("tencent", "fuyao", "ifind")
+    bar_sources: tuple[str, ...] = ("tencent", "fuyao", "ifind")
+    universe_sources: tuple[str, ...] = ("fuyao", "ifind")
+
+    tencent_quote_url: str = "https://qt.gtimg.cn/q="
+    tencent_kline_url: str = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+    fuyao_base_url: str = "https://fuyao.aicubes.cn"
+    ifind_base_url: str = "https://quantapi.51ifind.com/api/v1"
+
+    fuyao_api_key: str = field(default="", repr=False)
+    ifind_refresh_token: str = field(default="", repr=False)
+    ifind_access_token: str = field(default="", repr=False)
+
+    # 写接口安全
+    allowed_origins: tuple[str, ...] = ()
+    csrf_ttl_seconds: int = 28800
+    job_rate_limit_seconds: int = 60
+
+    # 展示/分析默认值
+    default_capital: float = 100_000.0
+    default_fee_pct: float = 0.025
+    default_min_fee: float = 5.0
+    default_main_ratio: float = 0.7
+    default_stop_loss_pct: float = 5.0
+    default_page_size: int = 50
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        base = Path(_env("FINHUB_HOME", ".")).resolve()
+        data_dir = Path(_env("FINHUB_DATA_DIR", str(base / "data"))).resolve()
+        return cls(
+            app_env=_env("APP_ENV", "development"),
+            host=_env("FINHUB_HOST", "127.0.0.1"),
+            port=_env_int("FINHUB_PORT", 8200),
+            log_level=_env("LOG_LEVEL", "INFO").upper(),
+            data_dir=data_dir,
+            db_path=Path(_env("FINHUB_DB", str(data_dir / "finhub.db"))).resolve(),
+            backup_dir=Path(_env("FINHUB_BACKUP_DIR", str(data_dir / "backup"))).resolve(),
+            web_root=Path(_env("FINHUB_WEB_ROOT", str(base / "finhub" / "web"))).resolve(),
+            legacy_screener_db=_env("FINHUB_LEGACY_SCREENER_DB",
+                                    "/srv/grid-screener/data/grid_screener.db"),
+            legacy_ashare_db=_env("FINHUB_LEGACY_ASHARE_DB", "/srv/ashare/state/ashare.db"),
+            legacy_ashare_www=_env("FINHUB_LEGACY_ASHARE_WWW", "/srv/ashare/www/ashare/data"),
+            request_timeout=_env_float("FINHUB_REQUEST_TIMEOUT", 12.0),
+            quote_cache_ttl=_env_int("FINHUB_QUOTE_TTL", 30),
+            kline_cache_ttl=_env_int("FINHUB_KLINE_TTL", 300),
+            screen_cache_ttl=_env_int("FINHUB_SCREEN_TTL", 120),
+            intraday_cache_path=Path(_env("FINHUB_INTRADAY_CACHE",
+                                          str(data_dir / "intraday.sqlite3"))).resolve(),
+            baostock_adjustflag=_env("BAOSTOCK_ADJUSTFLAG", "2"),
+            baostock_enabled=_env_bool("FINHUB_BAOSTOCK_ENABLED", True),
+            quote_sources=tuple(x.strip() for x in _env(
+                "FINHUB_QUOTE_SOURCES", "tencent,fuyao,ifind").split(",") if x.strip()),
+            bar_sources=tuple(x.strip() for x in _env(
+                "FINHUB_BAR_SOURCES", "tencent,fuyao,ifind").split(",") if x.strip()),
+            universe_sources=tuple(x.strip() for x in _env(
+                "FINHUB_UNIVERSE_SOURCES", "fuyao,ifind").split(",") if x.strip()),
+            fuyao_api_key=_env("HITHINK_FINANCE_API_KEY"),
+            ifind_refresh_token=_env("IFIND_REFRESH_TOKEN"),
+            ifind_access_token=_env("IFIND_ACCESS_TOKEN"),
+            allowed_origins=tuple(x.strip() for x in _env("FINHUB_ALLOWED_ORIGINS").split(",") if x.strip()),
+            csrf_ttl_seconds=_env_int("FINHUB_CSRF_TTL", 28800),
+            job_rate_limit_seconds=_env_int("FINHUB_JOB_RATE_LIMIT", 60),
+            default_capital=_env_float("FINHUB_DEFAULT_CAPITAL", 100_000.0),
+            default_fee_pct=_env_float("FINHUB_DEFAULT_FEE_PCT", 0.025),
+            default_min_fee=_env_float("FINHUB_DEFAULT_MIN_FEE", 5.0),
+            default_main_ratio=_env_float("FINHUB_DEFAULT_MAIN_RATIO", 0.7),
+            default_stop_loss_pct=_env_float("FINHUB_DEFAULT_STOP_LOSS", 5.0),
+            default_page_size=_env_int("FINHUB_DEFAULT_PAGE_SIZE", 50),
+        )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings.from_env()

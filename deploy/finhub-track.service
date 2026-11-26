@@ -1,0 +1,15 @@
+[Unit]
+Description=finhub track sync (ETF shares/NAV/weights -> signals/overlap)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/srv/finhub
+EnvironmentFile=/etc/finhub/finhub.env
+Environment=PYTHONPATH=/srv/finhub
+ExecStart=/srv/finhub/.venv/bin/python -m finhub.cli sync track
+TimeoutStartSec=10min
+MemoryMax=500M
+Nice=10

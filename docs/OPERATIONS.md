@@ -1,0 +1,110 @@
+# finhub 运维手册
+
+## 访问
+
+- 新工作台：`http://139.224.231.53/hub/`（**需要登录**，未登录会 302 到 `/kb/login?next=/hub/`）
+- 旧入口保持不动：`/`（旧 grid 分析器）、`/screener/`（旧筛选器）、`/ashare/`（旧看板）
+- 健康检查（服务器本机）：`curl http://127.0.0.1:8200/api/v1/health`
+
+## 服务与定时器
+
+```bash
+systemctl status finhub.service
+systemctl restart finhub.service
+systemctl status finhub-screen.timer finhub-track.timer finhub-dragon.timer finhub-backup.timer
+systemctl list-timers --all 'finhub*'
+```
+
+| 单元 | 时间 | 内容 |
+|---|---|---|
+| `finhub-screen.timer` | 周一至周五 16:52 | 回填旧筛选器日K + 腾讯补新K线 → 重算四类资产筛选 |
+| `finhub-track.timer` | 周二至周六 08:45 | 旧 ashare 份额/净值/权重 → 重建 ETF 申赎信号与指数重叠 |
+| `finhub-dragon.timer` | 周一至周五 18:30 | fuyao 龙虎榜（全部/机构/游资） |
+| `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 7 份 |
+
+手动执行：
+
+```bash
+cd /srv/finhub
+set -a; . /etc/finhub/finhub.env; set +a
+.venv/bin/python -m finhub.cli sync screen
+.venv/bin/python -m finhub.cli sync track
+.venv/bin/python -m finhub.cli sync dragon
+.venv/bin/python -m finhub.cli sync all
+.venv/bin/python -m finhub.cli backup
+```
+
+## 数据
+
+- 主库：`/srv/finhub/data/finhub.db`（WAL，约 0.9GB）
+- 5 分钟缓存：`/srv/finhub/data/intraday.sqlite3`（参数高原用；来自旧 grid 项目 `.cache/intraday.sqlite3`）
+- 备份：`/srv/finhub/backup/finhub-YYYYMMDD-HHMMSS.db` 与 `intraday-*.sqlite3`，自动清理到最近 7 份
+- 日志：`/srv/finhub/data/logs/`（手动同步）与 `journalctl -u finhub-*`
+- 数据表：`instrument`、`bar_daily`、`metric`、`screen_run/screen_result/screen_state`、
+  `etf_share/etf_nav`、`index_weight/index_member`、`etf_flow_signal/etf_flow_day`、
+  `overlap_pair/overlap_matrix`、`dragon_tiger_*`、`job_run`、`source_status`
+
+旧库仍被同步管线读取（过渡期）：
+`/srv/grid-screener/data/grid_screener.db`、`/srv/ashare/state/ashare.db`。
+旧服务停掉后，`sync screen` 的日K回填会失效，需改为 fuyao Market Dumps / iFinD 批量接口（架构已预留 `sources` 适配层）。
+
+## 回滚
+
+新应用只占用 `/hub/`，旧应用全部保留。回滚只需：
+
+```bash
+systemctl stop finhub.service finhub-screen.timer finhub-track.timer finhub-dragon.timer finhub-backup.timer
+# 如需彻底移除 nginx 入口，注释 /etc/nginx/sites-available/grid 里的 finhub include
+# 旧入口 /、/screener/、/ashare/ 未改动，仍然可用
+```
+
+数据库回滚：把 `/srv/finhub/backup/` 中对应时间的文件复制回 `data/finhub.db`，再 `systemctl restart finhub`。
+
+## 安全
+
+- `finhub.service` 只监听 `127.0.0.1:8200`；公网入口只有 nginx `/hub/`，复用 `/_kb_check` 登录。
+- 写操作（触发同步/备份）需要登录 + `X-CSRF-Token`（页面自动下发，8 小时有效）。
+- 密钥只在 `/etc/finhub/finhub.env`（root 600）；代码/前端/日志不含密钥。
+- 应用设置 CSP、X-Frame-Options DENY、nosniff、Referrer-Policy；nginx 限流 10r/s、连接数 20。
+- 静态资源无构建 hash，因此 `/static/` 使用 `Cache-Control: no-cache`，升级后普通刷新即可生效。
+
+## 已知限制
+
+1. 全市场筛选（约 8,700 标的）完整重算约 1.5 分钟，计算在独立 systemd 单元中执行，不阻塞 Web。
+2. 腾讯日 K 不含成交额：新交易日成交额用 `成交量×收盘价` 估算，旧 screener 次日写入真实值后由 30 天回填覆盖。
+3. ETF 份额、指数权重仍来自交易所/指数公司公开文件，T+1 定稿；页面会显示每类资产自己的 `as_of`。
+4. iFinD quantapi 仅作为单票行情/日K 的降级源，不做全市场批量（按单元格计费）。
+5. **ATR 归一化参数高原**的 5 分钟数据优先使用旧项目缓存，缺长历史时由 BaoStock 拉取并写入
+   `/srv/finhub/data/intraday.sqlite3`；BaoStock 不可用时自动降级到腾讯最近约 320 根。
+   长历史缓存当前覆盖 `600000 / 601398 / 002026 / 002541 / 300888` 等，首次请求未缓存代码
+   会增加 BaoStock 拉取时间（约 2–5 秒），之后走本地缓存。
+   BaoStock 网络异常时可通过 `FINHUB_BAOSTOCK_ENABLED=0` 关闭长历史拉取。
+6. 筛选结果只代表研究候选，不构成投资建议。
+
+## 部署与升级（5 分钟回测 / 报告 / TPE）
+
+本机（Windows）一键部署：
+
+```powershell
+cd D:\dsh_project\finacial\finhub
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
+# 可选：-HostName root@139.224.231.53 -SkipSmoke
+```
+
+脚本做四件事：本地打包（排除 `data/`、`.venv/`、缓存）→ `scp` 到 `/tmp` →
+服务器备份现有代码到 `/srv/finhub/backup/code-<时间戳>.tgz` 后覆盖 →
+`pip install --no-deps -e .`（可选装 `optuna`）→ `systemctl restart finhub` →
+运行 `deploy/smoke-deploy.sh` 冒烟。
+
+- **冒烟内容**：options / run（含 `price_limit_pct` 与涨跌停诊断）/ report（生成 + 下载）/
+  optimize（TPE）/ plateau / 前端资源 token / systemd active；输出 `SMOKE OK` 才算成功。
+- **回滚**：`ssh root@139.224.231.53 'cd /srv/finhub && tar xzf backup/code-<时间戳>.tgz && systemctl restart finhub'`。
+- **可选依赖**：`optuna` 由部署脚本安装（缺失时 `/optimize` 与 `sampler=tpe` 自动退化为网格穷举）；
+  `quantstats` 已安装在服务器（报告默认 `engine="auto"` → 优先 quantstats，未安装/异常时自动回退内置）。
+- **参数高原扫描**：`sampler=tpe`（默认）每个窗口只回测 `n_trials` 个候选（默认 24），
+  热力图稀疏但 21×4 网格实测省 84% 墙钟时间；`sampler=grid` 穷举（热力图完整）。
+- **报告文件**：写到 `/srv/finhub/data/reports/backtest5m-<code>-<start>-<end>.html`，由
+  `GET /api/v1/backtest5m/report/{file_name}` 同源下载（文件名白名单校验）。
+- **nginx 超时**：`deploy/nginx-finhub.conf` 的 `proxy_read_timeout/send_timeout` 已调到 600s，
+  覆盖参数搜索与高原的同步等待；改完需 `nginx -t && systemctl reload nginx`。
+- **Python 环境**：服务器 venv 为 Python 3.14；新增模块已用服务器解释器实测导入通过。
