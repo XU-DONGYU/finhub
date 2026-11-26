@@ -4585,7 +4585,36 @@ button {
   flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
+}
+
+.grid-account-details {
+  width: 100%;
+}
+
+.grid-account-summary {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.grid-account-summary::-webkit-details-marker {
+  display: none;
+}
+
+.grid-account-summary::before {
+  content: '▸ ';
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.grid-account-details[open] .grid-account-summary::before {
+  content: '▾ ';
+}
+
+.grid-account-summary .muted {
+  font-weight: 400;
+  font-size: 11.5px;
 }
 
 .grid-stock-head {

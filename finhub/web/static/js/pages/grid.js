@@ -145,17 +145,19 @@ export function mount(root, ctx) {
     '      </div>' +
     '    </div>' +
     '    <div class="grid-side-section">' +
-    '      <h2 class="grid-side-title">② 个人账户费用（不含在佣金内）</h2>' +
-    '      <div class="grid-group-fields grid-group-fields-2">' +
-    '        <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
-    '          <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
-    '        <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
-    '          <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
-    '        <div class="field"><label class="field-label" for="g-stamp-tax">卖出印花税（%）</label>' +
-    '          <input id="g-stamp-tax" name="stamp_tax_pct" class="input" type="number" min="0" max="1" step="0.01" value="0.05"></div>' +
-    '        <div class="field"><label class="field-label" for="g-transfer-fee">过户费（%）</label>' +
-    '          <input id="g-transfer-fee" name="transfer_fee_pct" class="input" type="number" min="0" max="1" step="0.001" value="0.001"></div>' +
-    '      </div>' +
+    '      <details id="g-account-details" class="grid-account-details">' +
+    '        <summary class="grid-side-title grid-account-summary">② 个人账户费用 <span id="g-account-brief" class="muted"></span></summary>' +
+    '        <div class="grid-group-fields grid-group-fields-2" style="margin-top:8px">' +
+    '          <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
+    '            <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
+    '          <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
+    '            <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
+    '          <div class="field"><label class="field-label" for="g-stamp-tax">卖出印花税（%）</label>' +
+    '            <input id="g-stamp-tax" name="stamp_tax_pct" class="input" type="number" min="0" max="1" step="0.01" value="0.05"></div>' +
+    '          <div class="field"><label class="field-label" for="g-transfer-fee">过户费（%）</label>' +
+    '            <input id="g-transfer-fee" name="transfer_fee_pct" class="input" type="number" min="0" max="1" step="0.001" value="0.001"></div>' +
+    '        </div>' +
+    '      </details>' +
     '    </div>' +
     '    <div class="grid-side-section">' +
     '      <h2 class="grid-side-title">③ 区间上下限与止损控制</h2>' +
@@ -197,12 +199,31 @@ export function mount(root, ctx) {
   const summaryEl = root.querySelector('#grid-summary');
   const submitBtn = root.querySelector('#g-submit');
   const codeInput = root.querySelector('#g-code');
+  const accountDetails = root.querySelector('#g-account-details');
+  const accountBrief = root.querySelector('#g-account-brief');
 
   const routeMemory = installMemory(root, { route: 'grid', pinned: safeCode ? ['g-code'] : [] });
   if (codeInput && safeCode) {
     codeInput.value = safeCode;
     saveValue('g-code', safeCode, 'grid');
   }
+
+  const ACCOUNT_DONE_KEY = 'finhub.account_configured.v1';
+  function updateAccountBrief() {
+    if (!accountBrief) return;
+    const f = readForm();
+    accountBrief.textContent =
+      '（佣金 ' + f.fee_pct + '% · 最低 ' + f.min_fee + '元 · 印花税 ' + f.stamp_tax_pct + '% · 过户 ' + f.transfer_fee_pct + '%）';
+  }
+  function markAccountConfigured() {
+    try { localStorage.setItem(ACCOUNT_DONE_KEY, '1'); } catch (_) {}
+  }
+  if (accountDetails) {
+    let configured = false;
+    try { configured = localStorage.getItem(ACCOUNT_DONE_KEY) === '1'; } catch (_) {}
+    accountDetails.open = !configured;
+  }
+  updateAccountBrief();
 
   function readForm() {
     const data = new FormData(form);
@@ -478,6 +499,9 @@ export function mount(root, ctx) {
       toast(message, 'warn');
       return;
     }
+    markAccountConfigured();
+    if (accountDetails) accountDetails.open = false;
+    updateAccountBrief();
     syncCodeToBacktest();
     fetchStockInfo(payload);
   });
@@ -485,6 +509,15 @@ export function mount(root, ctx) {
   if (codeInput) {
     codeInput.addEventListener('change', syncCodeToBacktest);
   }
+  ['g-fee', 'g-min-fee', 'g-stamp-tax', 'g-transfer-fee'].forEach((id) => {
+    const el = root.querySelector('#' + id);
+    if (el) {
+      el.addEventListener('change', () => {
+        markAccountConfigured();
+        updateAccountBrief();
+      });
+    }
+  });
 
   if (autorunRequested) {
     if (!safeCode) {
