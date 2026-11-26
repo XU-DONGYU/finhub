@@ -216,3 +216,23 @@ def test_instrument_trade_rules_inference():
     assert sh_stock["asset"] == "stock" and sh_stock["transfer_fee_pct"] == 0.001 and sh_stock["tick_size"] == 0.01
     sz_stock = service._instrument_trade_rules("sz.000001")
     assert sz_stock["asset"] == "stock" and sz_stock["transfer_fee_pct"] == 0.0 and sz_stock["tick_size"] == 0.01
+
+
+def test_fast_trial_mode_matches_full_metrics():
+    """轻量寻优模式（record_trades=False, daily_equity_only=True）指标与全量模式完全一致。"""
+    from finhub.backtest5m import metrics
+
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        _bar("2024-01-02", "10:00", 95.0, 96.0, 92.0, 94.0),
+        _bar("2024-01-03", "09:35", 94.0, 108.0, 93.0, 106.0),
+        _bar("2024-01-03", "14:55", 106.0, 109.0, 104.0, 107.0),
+    ]
+    full = _run(bars, stop_loss_pct=0.0)
+    fast = _run(bars, stop_loss_pct=0.0, record_trades=False, daily_equity_only=True)
+    assert fast["trades"] == []
+    assert len(fast["equity_curve"]) == 2
+    assert fast["net_profit"] == full["net_profit"]
+    assert fast["max_drawdown_pct"] == full["max_drawdown_pct"]
+    assert fast["total_fees"] == full["total_fees"]
+    assert metrics.compute_metrics(fast, 100_000.0) == metrics.compute_metrics(full, 100_000.0)

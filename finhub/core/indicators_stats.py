@@ -182,7 +182,7 @@ def _hurst_raw(log_price: np.ndarray, lags: Sequence[int]) -> float | None:
     return float(np.polyfit(np.log(np.array(usable, dtype=float)), np.log(taus), 1)[0])
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=1024)
 def _rw_calibration(n: int, lags: tuple[int, ...]) -> tuple[float, float]:
     """模拟随机游走，得到同一长度 / 同一 lag 集合下 H 原始估计的均值与标准差。
 

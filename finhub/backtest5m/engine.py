@@ -129,6 +129,8 @@ def run_backtest(
     price_limit_pct: float = 0.0,
     stamp_tax_rate: float = STAMP_TAX,
     transfer_fee_pct: float = 0.0,
+    record_trades: bool = True,
+    daily_equity_only: bool = False,
 ) -> dict:
     """事件驱动回测。
 
@@ -220,6 +222,8 @@ def run_backtest(
         level_price: float,
         qty: int,
     ) -> None:
+        if not record_trades:
+            return
         trades.append(
             {
                 "timestamp": stamp,
@@ -293,32 +297,33 @@ def run_backtest(
         else:
             loss_count += 1
             gross_loss += abs(trade_pnl)
-        trades.append(
-            {
-                "timestamp": stamp,
-                "trading_day": current_day,
-                "side": "sell",
-                "reason": reason,
-                "level_index": idx,
-                "price": round(fill, 4),
-                "shares": pos["shares"],
-                "amount": round(amount, 2),
-                "fee": round(fee, 2),
-                "transfer_fee": round(xfer, 4),
-                "stamp_tax": round(stamp_tax, 4),
-                "pnl": round(trade_pnl, 2),
-                "pnl_pct": (
-                    round(
-                        trade_pnl
-                        / (pos["price"] * pos["shares"] + pos["buy_fee"])
-                        * 100.0,
-                        4,
-                    )
-                    if pos["price"] * pos["shares"] + pos["buy_fee"] > 0
-                    else 0.0
-                ),
-            }
-        )
+        if record_trades:
+            trades.append(
+                {
+                    "timestamp": stamp,
+                    "trading_day": current_day,
+                    "side": "sell",
+                    "reason": reason,
+                    "level_index": idx,
+                    "price": round(fill, 4),
+                    "shares": pos["shares"],
+                    "amount": round(amount, 2),
+                    "fee": round(fee, 2),
+                    "transfer_fee": round(xfer, 4),
+                    "stamp_tax": round(stamp_tax, 4),
+                    "pnl": round(trade_pnl, 2),
+                    "pnl_pct": (
+                        round(
+                            trade_pnl
+                            / (pos["price"] * pos["shares"] + pos["buy_fee"])
+                            * 100.0,
+                            4,
+                        )
+                        if pos["price"] * pos["shares"] + pos["buy_fee"] > 0
+                        else 0.0
+                    ),
+                }
+            )
 
     def do_sell_base(
         price: float, current_day: str, stamp: str, reason: str
@@ -347,32 +352,33 @@ def run_backtest(
         else:
             loss_count += 1
             gross_loss += abs(trade_pnl)
-        trades.append(
-            {
-                "timestamp": stamp,
-                "trading_day": current_day,
-                "side": "sell",
-                "reason": reason,
-                "level_index": -1,
-                "price": round(fill, 4),
-                "shares": lot["shares"],
-                "amount": round(amount, 2),
-                "fee": round(fee, 2),
-                "transfer_fee": round(xfer, 4),
-                "stamp_tax": round(stamp_tax, 4),
-                "pnl": round(trade_pnl, 2),
-                "pnl_pct": (
-                    round(
-                        trade_pnl
-                        / (lot["price"] * lot["shares"] + lot["buy_fee"])
-                        * 100.0,
-                        4,
-                    )
-                    if lot["price"] * lot["shares"] + lot["buy_fee"] > 0
-                    else 0.0
-                ),
-            }
-        )
+        if record_trades:
+            trades.append(
+                {
+                    "timestamp": stamp,
+                    "trading_day": current_day,
+                    "side": "sell",
+                    "reason": reason,
+                    "level_index": -1,
+                    "price": round(fill, 4),
+                    "shares": lot["shares"],
+                    "amount": round(amount, 2),
+                    "fee": round(fee, 2),
+                    "transfer_fee": round(xfer, 4),
+                    "stamp_tax": round(stamp_tax, 4),
+                    "pnl": round(trade_pnl, 2),
+                    "pnl_pct": (
+                        round(
+                            trade_pnl
+                            / (lot["price"] * lot["shares"] + lot["buy_fee"])
+                            * 100.0,
+                            4,
+                        )
+                        if lot["price"] * lot["shares"] + lot["buy_fee"] > 0
+                        else 0.0
+                    ),
+                }
+            )
         base_lot = None
 
     def liquidate(price: float, current_day: str, stamp: str, reason: str) -> None:
@@ -426,29 +432,45 @@ def run_backtest(
                 update_high_water()
 
     prev_close: float | None = None
+    peak_equity = capital
+    inline_mdd_pct = 0.0
 
     def record_bar(bar: dict) -> None:
-        nonlocal min_equity_pnl, min_unrealized_pnl
+        nonlocal min_equity_pnl, min_unrealized_pnl, peak_equity, inline_mdd_pct
         close = bar["close"]
         pv = position_value(close)
         equity = cash + pv
+        eq_rounded = round(equity, 2)
+        if eq_rounded > peak_equity:
+            peak_equity = eq_rounded
+        elif peak_equity > 0:
+            dd = (peak_equity - eq_rounded) / peak_equity * 100.0
+            if dd > inline_mdd_pct:
+                inline_mdd_pct = dd
         min_equity_pnl = min(min_equity_pnl, equity - capital)
         unreal = sum((close - p["price"]) * p["shares"] for p in positions.values())
         if base_lot:
             unreal += (close - base_lot["price"]) * base_lot["shares"]
         min_unrealized_pnl = min(min_unrealized_pnl, unreal)
-        stamp = _bar_stamp(bar)
-        equity_curve.append(
-            {
-                "date": stamp,
-                "timestamp": stamp,
-                "trading_day": _bar_day(bar),
-                "equity": round(equity, 2),
-                "price": close,
-                "close": close,
-                "position_value": round(pv, 2),
-            }
-        )
+        day = _bar_day(bar)
+        if daily_equity_only:
+            if equity_curve and equity_curve[-1]["trading_day"] == day:
+                equity_curve[-1]["equity"] = eq_rounded
+            else:
+                equity_curve.append({"trading_day": day, "equity": eq_rounded})
+        else:
+            stamp = _bar_stamp(bar)
+            equity_curve.append(
+                {
+                    "date": stamp,
+                    "timestamp": stamp,
+                    "trading_day": day,
+                    "equity": eq_rounded,
+                    "price": close,
+                    "close": close,
+                    "position_value": round(pv, 2),
+                }
+            )
         update_high_water()
 
     last_day: str | None = None
@@ -572,13 +594,7 @@ def run_backtest(
     net_profit = final_equity - capital
     trading_days = len({_bar_day(bar) for bar in klines})
 
-    peak = capital
-    max_drawdown_pct = 0.0
-    for point in equity_curve:
-        eq = point["equity"]
-        peak = max(peak, eq)
-        if peak > 0:
-            max_drawdown_pct = max(max_drawdown_pct, (peak - eq) / peak * 100)
+    max_drawdown_pct = inline_mdd_pct
 
     annual_pct = _annualized_pct(final_equity, capital, trading_days)
 

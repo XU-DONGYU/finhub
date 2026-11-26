@@ -975,6 +975,8 @@ def run_plateau(
                     price_limit_pct=config["price_limit_pct"],
                     stamp_tax_rate=trade_rules["stamp_tax_rate"],
                     transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                    record_trades=False,
+                    daily_equity_only=True,
                 )
                 fold_metrics[key] = metrics.compute_metrics(
                     found, config["capital"]
@@ -1027,6 +1029,8 @@ def run_plateau(
                         price_limit_pct=config["price_limit_pct"],
                         stamp_tax_rate=trade_rules["stamp_tax_rate"],
                         transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                        record_trades=False,
+                        daily_equity_only=True,
                     )
                     fold_metric = metrics.compute_metrics(backtest, config["capital"])
                     fold_metrics[(k, stop)] = fold_metric
@@ -1399,6 +1403,8 @@ def run_optimize(
             price_limit_pct=config["price_limit_pct"],
             stamp_tax_rate=trade_rules["stamp_tax_rate"],
             transfer_fee_pct=trade_rules["transfer_fee_pct"],
+            record_trades=False,
+            daily_equity_only=True,
         )
         found = metrics.compute_metrics(backtest, config["capital"])
         metric_cache[key] = found
