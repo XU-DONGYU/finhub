@@ -548,56 +548,56 @@ export function mount(root, ctx) {
   root.innerHTML =
     '<div class="page-head">' +
     '  <div><h1 class="page-title">网格分析与 5 分钟回测</h1>' +
-    '  <p class="page-sub">统一工作台：先通过日线网格分析确定区间、格距与档位，再无缝切换至 5 分钟高精度回测、参数高原与 TPE 寻优。</p></div>' +
+    '  <p class="page-sub">① 个人账户费用 → ② 标的代码与基础信息 → ③ 区间上下限与参数 K 获取（单网格 · 每次固定 1 手 · 自动按现价对应格数建底仓）。</p></div>' +
     '</div>' +
-    '<div class="grid-mode-tabs" role="tablist" aria-label="网格研究模式">' +
-    '  <button type="button" class="grid-mode-tab' + (state.mode === 'analysis' ? ' is-active' : '') + '" role="tab" aria-selected="' + (state.mode === 'analysis' ? 'true' : 'false') + '" data-grid-mode="analysis">日线网格分析 &amp; 区间设计</button>' +
-    '  <button type="button" class="grid-mode-tab' + (state.mode === '5m' ? ' is-active' : '') + '" role="tab" aria-selected="' + (state.mode === '5m' ? 'true' : 'false') + '" data-grid-mode="5m">5 分钟高精度回测 &amp; 参数寻优</button>' +
+    '<div id="grid-autorun-note"></div>' +
+    '<section class="card form-card grid-form-card">' +
+    '  <form id="grid-form" class="grid-form-layout" autocomplete="off" novalidate>' +
+    '    <div class="grid-form-sections">' +
+    '      <fieldset class="grid-input-group">' +
+    '        <legend class="grid-group-title">① 个人账户费用（不含在佣金内）</legend>' +
+    '        <div class="grid-group-fields grid-group-fields-2">' +
+    '          <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
+    '            <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
+    '          <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
+    '            <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
+    '          <div class="field"><label class="field-label" for="g-stamp-tax">卖出印花税（%）</label>' +
+    '            <input id="g-stamp-tax" name="stamp_tax_pct" class="input" type="number" min="0" max="1" step="0.01" value="0.05"></div>' +
+    '          <div class="field"><label class="field-label" for="g-transfer-fee">过户费（%）</label>' +
+    '            <input id="g-transfer-fee" name="transfer_fee_pct" class="input" type="number" min="0" max="1" step="0.001" value="0.001"></div>' +
+    '        </div>' +
+    '      </fieldset>' +
+    '      <fieldset class="grid-input-group">' +
+    '        <legend class="grid-group-title">② 标的代码与基础信息（接口自动获取）</legend>' +
+    '        <div class="grid-code-row">' +
+    '          <div class="field field-code"><label class="field-label" for="g-code">标的代码</label>' +
+    '            <input id="g-code" name="code" class="input" type="text" placeholder="如 600000 / 510300" maxlength="12" value="600000" required></div>' +
+    '          <div class="field field-actions"><button type="submit" class="btn btn-primary" id="g-submit">获取标的 &amp; 分析</button></div>' +
+    '        </div>' +
+    '        <div id="grid-stock-info" class="grid-stock-info">' +
+    '          <span class="muted">输入代码并点击「获取标的 &amp; 分析」，自动展示名称、现价、ATR%、波动率与 1 手资金估算。</span>' +
+    '        </div>' +
+    '      </fieldset>' +
+    '      <fieldset class="grid-input-group">' +
+    '        <legend class="grid-group-title">③ 区间上下限与止损控制</legend>' +
+    '        <div class="grid-group-fields grid-group-fields-3">' +
+    '          <div class="field"><label class="field-label" for="g-lower">网格下限（元，留空自动）</label>' +
+    '            <input id="g-lower" name="lower" class="input" type="number" min="0" step="0.01" placeholder="自动"></div>' +
+    '          <div class="field"><label class="field-label" for="g-upper">网格上限（元，留空自动）</label>' +
+    '            <input id="g-upper" name="upper" class="input" type="number" min="0" step="0.01" placeholder="自动"></div>' +
+    '          <div class="field"><label class="field-label" for="g-stop">破网止损（%）</label>' +
+    '            <input id="g-stop" name="stop_loss_pct" class="input" type="number" min="0" max="50" step="1" value="5"></div>' +
+    '        </div>' +
+    '        <p class="form-hint">单网格模式 · 每次固定交易 1 手（100 股）· 自动按格数估算资金 · 底仓默认按现价对应格数配置（ETF 印花税/过户费可设为 0）。</p>' +
+    '      </fieldset>' +
+    '    </div>' +
+    '  </form>' +
+    '</section>' +
+    '<div class="grid-mode-tabs" role="tablist" aria-label="参数 K 与回测工作台">' +
+    '  <button type="button" class="grid-mode-tab' + (state.mode === 'analysis' ? ' is-active' : '') + '" role="tab" aria-selected="' + (state.mode === 'analysis' ? 'true' : 'false') + '" data-grid-mode="analysis">日线网格分析 &amp; 档位阶梯</button>' +
+    '  <button type="button" class="grid-mode-tab' + (state.mode === '5m' ? ' is-active' : '') + '" role="tab" aria-selected="' + (state.mode === '5m' ? 'true' : 'false') + '" data-grid-mode="5m">参数 K 获取：5 分钟回测 · 参数高原 · TPE 搜索</button>' +
     '</div>' +
     '<div id="grid-analysis-pane"' + (state.mode === 'analysis' ? '' : ' hidden') + '>' +
-    '  <div id="grid-autorun-note"></div>' +
-    '  <section class="card form-card grid-form-card">' +
-    '    <form id="grid-form" class="grid-form-layout" autocomplete="off" novalidate>' +
-    '      <div class="grid-form-sections">' +
-    '        <fieldset class="grid-input-group">' +
-    '          <legend class="grid-group-title">标的配置与资金</legend>' +
-    '          <div class="grid-group-fields grid-group-fields-2">' +
-    '            <div class="field field-code"><label class="field-label" for="g-code">标的代码</label>' +
-    '              <input id="g-code" name="code" class="input" type="text" placeholder="如 600000 / 510300" maxlength="12" value="600000" required></div>' +
-    '            <div class="field"><label class="field-label" for="g-capital">总资金（元）</label>' +
-    '              <input id="g-capital" name="capital" class="input" type="number" min="1000" max="100000000" step="1000" value="100000"></div>' +
-    '          </div>' +
-    '        </fieldset>' +
-    '        <fieldset class="grid-input-group">' +
-    '          <legend class="grid-group-title">交易成本</legend>' +
-    '          <div class="grid-group-fields grid-group-fields-2">' +
-    '            <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
-    '              <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
-    '            <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
-    '              <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
-    '          </div>' +
-    '        </fieldset>' +
-    '        <fieldset class="grid-input-group">' +
-    '          <legend class="grid-group-title">网格与风控</legend>' +
-    '          <div class="grid-group-fields grid-group-fields-3">' +
-    '            <div class="field"><label class="field-label" for="g-ratio">主网格资金占比</label>' +
-    '              <input id="g-ratio" name="main_ratio" class="input" type="number" min="0.5" max="1" step="0.05" value="0.7"></div>' +
-    '            <div class="field"><label class="field-label" for="g-init">初始底仓（%）</label>' +
-    '              <input id="g-init" name="init_position" class="input" type="number" min="0" max="100" step="5" value="0"></div>' +
-    '            <div class="field"><label class="field-label" for="g-stop">破网止损（%）</label>' +
-    '              <input id="g-stop" name="stop_loss_pct" class="input" type="number" min="0" max="50" step="1" value="5"></div>' +
-    '          </div>' +
-    '        </fieldset>' +
-    '      </div>' +
-    '      <div class="grid-form-footer">' +
-    '        <p class="form-hint">数据源为后端配置的行情链路（本地日 K 优先）；0 底仓表示中性启动。</p>' +
-    '        <div class="grid-form-actions">' +
-    '          <button type="button" class="btn" data-action="switch-5m">切换到 5 分钟回测 →</button>' +
-    '          <button type="submit" class="btn btn-primary" id="g-submit">开始分析</button>' +
-    '        </div>' +
-    '      </div>' +
-    '    </form>' +
-    '  </section>' +
     '  <div id="grid-result"></div>' +
     '  <div id="grid-plateau"></div>' +
     '</div>' +
@@ -605,6 +605,7 @@ export function mount(root, ctx) {
 
   const analysisPane = root.querySelector('#grid-analysis-pane');
   const btWorkspace = root.querySelector('#grid-5m-workspace');
+  const stockInfoEl = root.querySelector('#grid-stock-info');
 
   const form = root.querySelector('#grid-form');
   const resultEl = root.querySelector('#grid-result');
@@ -622,26 +623,67 @@ export function mount(root, ctx) {
 
   function readForm() {
     const data = new FormData(form);
+    const rawLower = String(data.get('lower') || '').trim();
+    const rawUpper = String(data.get('upper') || '').trim();
+    const lower = rawLower === '' ? null : Number(rawLower);
+    const upper = rawUpper === '' ? null : Number(rawUpper);
+    const estCapital = state.result && isObj(state.result.main_grid) && isNum(state.result.main_grid.capital_required)
+      ? Math.max(1000, Math.round(state.result.main_grid.capital_required))
+      : 100000;
     return {
       code: String(data.get('code') || '').trim(),
-      capital: Number(data.get('capital')),
+      capital: estCapital,
       fee_pct: Number(data.get('fee_pct')),
       min_fee: Number(data.get('min_fee')),
-      main_ratio: Number(data.get('main_ratio')),
-      init_position: Number(data.get('init_position')) / 100,
+      stamp_tax_pct: Number(data.get('stamp_tax_pct')),
+      transfer_fee_pct: Number(data.get('transfer_fee_pct')),
+      lower,
+      upper,
+      main_ratio: 1.0,
+      init_position: 0.0,
       stop_loss_pct: Number(data.get('stop_loss_pct')),
     };
   }
 
   function validate(payload) {
     if (!payload.code || payload.code.length < 2 || payload.code.length > 12) return '请输入 2–12 位代码';
-    if (!isNum(payload.capital) || payload.capital < 1000 || payload.capital > 100000000) return '总资金需在 1,000–100,000,000 元之间';
     if (!isNum(payload.fee_pct) || payload.fee_pct < 0 || payload.fee_pct > 0.3) return '佣金需在 0–0.3% 之间';
     if (!isNum(payload.min_fee) || payload.min_fee < 0 || payload.min_fee > 100) return '最低佣金需在 0–100 元之间';
-    if (!isNum(payload.main_ratio) || payload.main_ratio < 0.5 || payload.main_ratio > 1) return '主网格占比需在 0.5–1.0 之间';
-    if (!isNum(payload.init_position) || payload.init_position < 0 || payload.init_position > 1) return '初始底仓需在 0–100% 之间';
+    if (!isNum(payload.stamp_tax_pct) || payload.stamp_tax_pct < 0 || payload.stamp_tax_pct > 1) return '印花税需在 0–1% 之间';
+    if (!isNum(payload.transfer_fee_pct) || payload.transfer_fee_pct < 0 || payload.transfer_fee_pct > 1) return '过户费需在 0–1% 之间';
+    if (payload.lower != null && (!isNum(payload.lower) || payload.lower <= 0)) return '网格下限必须大于 0';
+    if (payload.upper != null && (!isNum(payload.upper) || payload.upper <= 0)) return '网格上限必须大于 0';
+    if (payload.lower != null && payload.upper != null && payload.upper <= payload.lower) return '网格上限必须大于下限';
     if (!isNum(payload.stop_loss_pct) || payload.stop_loss_pct < 0 || payload.stop_loss_pct > 50) return '止损需在 0–50% 之间';
     return '';
+  }
+
+  function renderStockInfo() {
+    if (!stockInfoEl) return;
+    if (state.resultLoading) {
+      stockInfoEl.innerHTML = '<span class="muted">正在从接口拉取标的基础信息与波动率…</span>';
+      return;
+    }
+    if (!state.result) {
+      stockInfoEl.innerHTML = '<span class="muted">输入代码并点击「获取标的 &amp; 分析」，自动展示名称、现价、ATR%、波动率与 1 手资金估算。</span>';
+      return;
+    }
+    const q = obj(state.result.quote);
+    const v = obj(state.result.volatility);
+    const m = obj(state.result.main_grid);
+    const curPrice = firstNum(q, ['price', 'close']);
+    const lotCost = isNum(curPrice) ? curPrice * 100 : null;
+    const chg = firstNum(q, ['change_pct']);
+    const chgHtml = isNum(chg) ? '<span class="' + (chg > 0 ? 'is-up' : chg < 0 ? 'is-down' : '') + '">' + esc(signedPct(chg, 2)) + '</span>' : MISSING;
+    stockInfoEl.innerHTML =
+      '<div class="grid-info-chips">' +
+      '<span class="chip is-static"><b>' + esc(q.name || state.lastPayload?.code || MISSING) + '</b></span>' +
+      '<span class="chip is-static">现价 <b>' + esc(isNum(curPrice) ? price(curPrice, 3) : MISSING) + '</b> (' + chgHtml + ')</span>' +
+      '<span class="chip is-static">ATR% <b>' + esc(isNum(v.atr_pct) ? pct(v.atr_pct, 2) : MISSING) + '</b></span>' +
+      '<span class="chip is-static">年化波动 <b>' + esc(isNum(v.vol_ann) ? pct(v.vol_ann, 1) : MISSING) + '</b></span>' +
+      '<span class="chip is-static">1 手(100股) <b>' + esc(isNum(lotCost) ? money(lotCost) : MISSING) + '</b></span>' +
+      '<span class="chip is-static">参考区间 <b>' + esc(isNum(m.lower) && isNum(m.upper) ? price(m.lower, 3) + ' ~ ' + price(m.upper, 3) : MISSING) + '</b></span>' +
+      '</div>';
   }
 
   function resetResult() {
@@ -656,7 +698,7 @@ export function mount(root, ctx) {
   function formDiffersFromAnalysis() {
     if (!state.lastPayload) return false;
     const current = readForm();
-    return ['code', 'capital', 'fee_pct', 'min_fee', 'main_ratio', 'init_position', 'stop_loss_pct']
+    return ['code', 'fee_pct', 'min_fee', 'stamp_tax_pct', 'transfer_fee_pct', 'lower', 'upper', 'stop_loss_pct']
       .some((key) => {
         const a = current[key];
         const b = state.lastPayload[key];
@@ -933,7 +975,8 @@ export function mount(root, ctx) {
       if (seq === state.seq) {
         state.resultLoading = false;
         submitBtn.disabled = false;
-        submitBtn.textContent = '开始分析';
+        submitBtn.textContent = '获取标的 & 分析';
+        renderStockInfo();
         renderResult();
         renderPlateauPanel();
       }
@@ -1000,6 +1043,20 @@ export function mount(root, ctx) {
   form.addEventListener('input', updateBt5mFormNote);
   form.addEventListener('change', updateBt5mFormNote);
 
+  function getSharedParams() {
+    const current = readForm();
+    return {
+      code: current.code,
+      fee: current.fee_pct,
+      min_fee: current.min_fee,
+      stamp_tax_pct: current.stamp_tax_pct,
+      transfer_fee_pct: current.transfer_fee_pct,
+      lower: current.lower,
+      upper: current.upper,
+      stop_loss_pct: current.stop_loss_pct,
+    };
+  }
+
   function ensureBacktestMounted() {
     if (!btWorkspace) return;
     const current = readForm();
@@ -1007,6 +1064,8 @@ export function mount(root, ctx) {
     if (!state.btMounted) {
       state.btMounted = mountBacktest(btWorkspace, {
         ...ctx,
+        embedded: true,
+        getSharedParams,
         params: { ...(ctx && ctx.params ? ctx.params : {}), ...(syncCode ? { code: syncCode } : {}) },
       });
     } else if (syncCode) {

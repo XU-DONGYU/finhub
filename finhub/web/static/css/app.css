@@ -4497,6 +4497,61 @@ button {
   align-items: center;
 }
 
+.grid-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.grid-code-row .field-code {
+  flex: 1 1 160px;
+}
+
+.grid-stock-info {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+}
+
+.grid-info-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bt-embedded .page-head,
+.bt-embedded .bt-shared-field {
+  display: none;
+}
+
+.bt-form-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bt-advanced {
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--surface-2, rgba(127, 136, 150, 0.04));
+}
+
+.bt-advanced-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  user-select: none;
+}
+
+.bt-advanced[open] .bt-advanced-summary {
+  margin-bottom: 10px;
+  color: var(--text-1);
+}
+
 @media (max-width: 1024px) {
   .grid-form-sections {
     grid-template-columns: 1fr;

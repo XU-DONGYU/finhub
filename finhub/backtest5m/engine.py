@@ -131,6 +131,7 @@ def run_backtest(
     transfer_fee_pct: float = 0.0,
     record_trades: bool = True,
     daily_equity_only: bool = False,
+    auto_base_from_price: bool = False,
 ) -> dict:
     """事件驱动回测。
 
@@ -389,7 +390,45 @@ def run_backtest(
             do_sell_base(price, current_day, stamp, reason)
 
     first_open = klines[0]["open"]
-    if init_position_pct > 0 and first_open > 0:
+    if auto_base_from_price and first_open > 0:
+        # 单网格按当前价格对应的上方待卖格数自动建底仓，每格固定 shares（如 100 股）
+        for idx, lv in enumerate(buyable):
+            if lv >= first_open:
+                if max_positions > 0 and holding_count() >= max_positions:
+                    break
+                fill = first_open * (1 + slip)
+                amount = fill * shares
+                fee = commission(amount, fee_pct, min_fee)
+                xfer = amount * transfer_rate
+                cost = amount + fee + xfer
+                if cost > cash + 1e-9:
+                    skipped_buys += 1
+                    break
+                cash -= cost
+                total_fees += fee + xfer
+                turnover += amount
+                buy_count += 1
+                out["init_cost"] += cost
+                positions[idx] = {
+                    "price": fill,
+                    "buy_day": "",
+                    "shares": shares,
+                    "buy_fee": fee + xfer,
+                }
+                _record_buy(
+                    idx,
+                    fill,
+                    amount,
+                    fee,
+                    xfer,
+                    _bar_day(klines[0]),
+                    _bar_stamp(klines[0]),
+                    "init_grid",
+                    lv,
+                    shares,
+                )
+                update_high_water()
+    elif init_position_pct > 0 and first_open > 0:
         budget = capital * min(init_position_pct, 1.0)
         init_shares = math.floor(
             budget / (first_open * (1 + fee_pct / 100.0)) / 100

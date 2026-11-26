@@ -236,3 +236,48 @@ def test_fast_trial_mode_matches_full_metrics():
     assert fast["max_drawdown_pct"] == full["max_drawdown_pct"]
     assert fast["total_fees"] == full["total_fees"]
     assert metrics.compute_metrics(fast, 100_000.0) == metrics.compute_metrics(full, 100_000.0)
+
+
+def test_single_lot_auto_capital_and_auto_base_from_price():
+    """单网格固定 100 股、手动上下限、按需自动算资金，以及按开盘价自动建底仓。"""
+    from finhub.backtest5m import grid as grid_mod
+
+    daily = [
+        {"trading_day": f"2024-01-{i:02d}", "open": 10.0, "high": 10.4, "low": 9.6, "close": 10.0}
+        for i in range(1, 25)
+    ]
+    g = grid_mod.build_grid(
+        daily,
+        capital=0.0,
+        k=0.7,
+        fee_pct=0.025,
+        min_fee=5.0,
+        lower_override=9.0,
+        upper_override=11.0,
+        single_lot=True,
+        auto_capital=True,
+        tick_size=0.01,
+    )
+    assert g["shares_per_grid"] == 100
+    assert g["lower"] == 9.0
+    assert g["upper"] == 11.0
+    assert g["capital"] > 0
+
+    bars = [
+        _bar("2024-02-01", "09:35", 10.0, 10.2, 9.9, 10.1),
+        _bar("2024-02-02", "09:35", 10.1, 11.1, 10.0, 11.0),
+    ]
+    res = engine.run_backtest(
+        bars,
+        g,
+        0.025,
+        5.0,
+        stop_loss_pct=0.0,
+        auto_base_from_price=True,
+    )
+    init_buys = [t for t in res["trades"] if t["reason"] == "init_grid"]
+    expected_base_cnt = sum(1 for lv in g["levels"][:-1] if lv >= 10.0)
+    assert len(init_buys) == expected_base_cnt
+    assert all(t["shares"] == 100 for t in init_buys)
+    sells = [t for t in res["trades"] if t["side"] == "sell"]
+    assert len(sells) == expected_base_cnt

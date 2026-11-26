@@ -245,7 +245,7 @@ def test_input_memory_module_and_url_code_priority():
     assert "csrf" in memory.lower() and "password" in memory.lower(), "记忆模块应跳过 CSRF / 密码类控件"
     grid = _read(PAGES / "grid.js")
     assert "installMemory" in grid and "pinned" in grid, "网格页应固定 URL code，避免被旧记忆覆盖"
-    for field_id in ("g-code", "g-capital", "g-fee", "g-min-fee", "g-stop"):
+    for field_id in ("g-code", "g-fee", "g-min-fee", "g-stamp-tax", "g-transfer-fee", "g-lower", "g-upper", "g-stop"):
         assert f'id="{field_id}"' in grid, f"网格表单缺少字段 {field_id}"
 
 

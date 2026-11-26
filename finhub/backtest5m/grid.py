@@ -118,6 +118,10 @@ def build_grid(
     stamp_tax_rate: float = STAMP_TAX,
     transfer_fee_pct: float = 0.0,
     tick_size: float = 0.001,
+    lower_override: float | None = None,
+    upper_override: float | None = None,
+    single_lot: bool = False,
+    auto_capital: bool = False,
 ) -> dict:
     """根据“测试窗之前”的日线构建一套固定主网格。
 
@@ -126,7 +130,7 @@ def build_grid(
     ``shares_per_grid`` / ``levels`` / ``gap_pct``，以及区间、ATR 等诊断字段。
     """
     capital = float(capital)
-    if capital <= 0:
+    if capital <= 0 and not (single_lot and auto_capital):
         raise ValueError(f"资金必须大于 0，收到：{capital}")
     if k <= 0:
         raise ValueError(f"网格密度 K 必须大于 0，收到：{k}")
@@ -169,10 +173,16 @@ def build_grid(
     if anchor < lower:
         lower = anchor * 0.96
         range_source = f"{range_source}+anchor_low"
+    if lower_override is not None and lower_override > 0:
+        lower = float(lower_override)
+        range_source = "manual"
+    if upper_override is not None and upper_override > 0:
+        upper = float(upper_override)
+        range_source = "manual"
     if upper <= lower:
-        raise ValueError("网格区间计算异常，请检查日线数据")
+        raise ValueError("网格区间计算异常，请检查上下限或日线数据")
 
-    ref_amount = max(capital / 20.0, anchor * LOT_SIZE)
+    ref_amount = max((capital / 20.0) if capital > 0 else 0.0, anchor * LOT_SIZE)
     rt_pct = round_trip_cost_pct(
         ref_amount,
         fee_pct,
@@ -195,39 +205,49 @@ def build_grid(
 
     levels = _make_levels(lower, upper, gap, tick_size=tick_size)
     buy_count = len(levels) - 1
-    per_grid_budget = capital / buy_count if buy_count > 0 else 0.0
-    shares = (
-        math.floor(per_grid_budget / (anchor * (1 + fee_pct / 100.0)) / LOT_SIZE)
-        * LOT_SIZE
-        if per_grid_budget > 0
-        else 0
-    )
     capital_constrained = False
-
-    # 资金不足一手：按最多可买档位数反推所需最小间距，自动拉宽
-    if shares <= 0 and anchor > 0:
-        lot_cost = anchor * LOT_SIZE + commission(
-            anchor * LOT_SIZE, fee_pct, min_fee
+    if single_lot:
+        shares = LOT_SIZE
+        if auto_capital or capital <= 0:
+            est_needed = sum(
+                lv * LOT_SIZE * (1.0 + fee_pct / 100.0 + transfer_fee_pct / 100.0 + slippage_pct / 100.0)
+                + min_fee
+                for lv in levels[:-1]
+            )
+            capital = round(max(est_needed * 1.01, anchor * LOT_SIZE), 2)
+    else:
+        per_grid_budget = capital / buy_count if buy_count > 0 else 0.0
+        shares = (
+            math.floor(per_grid_budget / (anchor * (1 + fee_pct / 100.0)) / LOT_SIZE)
+            * LOT_SIZE
+            if per_grid_budget > 0
+            else 0
         )
-        max_buy_levels = int(capital // lot_cost) if lot_cost > 0 else 0
-        if max_buy_levels >= 1:
-            required_gap = (upper / lower) ** (1.0 / max_buy_levels) - 1
-            if required_gap > gap:
-                gap = max(required_gap, min_gap)
-                levels = _make_levels(lower, upper, gap, tick_size=tick_size)
-                buy_count = len(levels) - 1
-                per_grid_budget = capital / buy_count if buy_count > 0 else 0.0
-                shares = (
-                    math.floor(
-                        per_grid_budget
-                        / (anchor * (1 + fee_pct / 100.0))
-                        / LOT_SIZE
+
+        # 资金不足一手：按最多可买档位数反推所需最小间距，自动拉宽
+        if shares <= 0 and anchor > 0:
+            lot_cost = anchor * LOT_SIZE + commission(
+                anchor * LOT_SIZE, fee_pct, min_fee
+            )
+            max_buy_levels = int(capital // lot_cost) if lot_cost > 0 else 0
+            if max_buy_levels >= 1:
+                required_gap = (upper / lower) ** (1.0 / max_buy_levels) - 1
+                if required_gap > gap:
+                    gap = max(required_gap, min_gap)
+                    levels = _make_levels(lower, upper, gap, tick_size=tick_size)
+                    buy_count = len(levels) - 1
+                    per_grid_budget = capital / buy_count if buy_count > 0 else 0.0
+                    shares = (
+                        math.floor(
+                            per_grid_budget
+                            / (anchor * (1 + fee_pct / 100.0))
+                            / LOT_SIZE
+                        )
+                        * LOT_SIZE
+                        if per_grid_budget > 0
+                        else 0
                     )
-                    * LOT_SIZE
-                    if per_grid_budget > 0
-                    else 0
-                )
-                capital_constrained = True
+                    capital_constrained = True
 
     shares = max(int(shares), 0)
     grid_cost = shares * anchor

@@ -806,6 +806,8 @@ function optimizeView(data) {
 
 export function mount(root, ctx) {
   const params = (ctx && ctx.params) || {};
+  const embedded = Boolean(ctx && ctx.embedded);
+  const getSharedParams = (ctx && typeof ctx.getSharedParams === 'function') ? ctx.getSharedParams : null;
   const requestedCode = String(params.code || '').trim();
   const urlCode = /^[A-Za-z0-9._-]{2,12}$/.test(requestedCode) ? requestedCode : '';
   const state = {
@@ -828,6 +830,7 @@ export function mount(root, ctx) {
   };
 
   root.innerHTML =
+    '<div class="bt-root' + (embedded ? ' bt-embedded' : '') + '">' +
     '<div class="page-head">' +
     '  <div><h1 class="page-title">5分钟回测</h1>' +
     '  <p class="page-sub">用 5 分钟 K 线做事件驱动网格回测（T+1 · 现金约束 · 最低佣金 · 印花税 · 破网止损 · 涨跌停过滤），支持 k × 止损参数高原、样本内 TPE 参数搜索与样本外验证，并可一键生成绩效 HTML 报告。独立于「网格分析」，只读本地 5 分钟缓存（缺失时按需补数）。</p></div>' +
@@ -835,145 +838,167 @@ export function mount(root, ctx) {
     '<div id="bt-options-note"></div>' +
     '<section class="card form-card" id="bt-single">' +
     '  <header class="card-head"><div class="card-head-main">' +
-    '    <h2 class="card-title">① 单次回测</h2>' +
-    '    <p class="card-sub">选择代码与参数，跑一次 5 分钟撮合回测；结果包含 KPI、权益曲线与交易明细。</p>' +
+    '    <h2 class="card-title">① 单次回测（按当前 K 值）</h2>' +
+    '    <p class="card-sub">使用上方账户费用、标的代码与区间上下限，跑一次 5 分钟撮合回测（单网格 · 每次 1 手 · 自动底仓）。</p>' +
     '  </div></header>' +
     '  <div class="card-body">' +
-    '    <form id="bt-run-form" class="form-grid" autocomplete="off" novalidate>' +
-    '      <div class="field field-code"><label class="field-label" for="bt-code">代码</label>' +
-    '        <input id="bt-code" class="input" type="text" maxlength="12" list="bt-code-list" placeholder="如 002541" value="600000" required>' +
-    '        <datalist id="bt-code-list"></datalist></div>' +
-    '      <div class="field"><label class="field-label" for="bt-capital">总资金（元）</label>' +
-    '        <input id="bt-capital" class="input" type="number" min="1000" step="1000"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-fee">单边佣金（%）</label>' +
-    '        <input id="bt-fee" class="input" type="number" min="0" max="0.3" step="0.005"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-min-fee">最低佣金（元）</label>' +
-    '        <input id="bt-min-fee" class="input" type="number" min="0" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-k">k（× ATR%）</label>' +
-    '        <input id="bt-k" class="input" type="number" min="0.05" max="5" step="0.05"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-stop">破网止损（% ，0=关闭）</label>' +
-    '        <input id="bt-stop" class="input" type="number" min="0" max="50" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-max-pos">最大持仓格（0=不限）</label>' +
-    '        <input id="bt-max-pos" class="input" type="number" min="0" max="50" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-slippage">单边滑点（%）</label>' +
-    '        <input id="bt-slippage" class="input" type="number" min="0" max="5" step="0.01"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-price-limit">涨跌停阈值（%，0=关闭）</label>' +
-    '        <input id="bt-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-start">开始日期（留空=全部）</label>' +
-    '        <input id="bt-start" class="input" type="date"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-end">结束日期（留空=全部）</label>' +
-    '        <input id="bt-end" class="input" type="date"></div>' +
-    '      <div class="field field-actions"><button type="submit" class="btn btn-primary" id="bt-run-submit">运行单次回测</button></div>' +
+    '    <form id="bt-run-form" class="bt-form-wrap" autocomplete="off" novalidate>' +
+    '      <div class="form-grid">' +
+    '        <div class="field field-code bt-shared-field"><label class="field-label" for="bt-code">代码</label>' +
+    '          <input id="bt-code" class="input" type="text" maxlength="12" list="bt-code-list" placeholder="如 002541" value="600000" required>' +
+    '          <datalist id="bt-code-list"></datalist></div>' +
+    '        <div class="field bt-shared-field"><label class="field-label" for="bt-capital">总资金（元）</label>' +
+    '          <input id="bt-capital" class="input" type="number" min="1000" step="1000"></div>' +
+    '        <div class="field bt-shared-field"><label class="field-label" for="bt-fee">单边佣金（%）</label>' +
+    '          <input id="bt-fee" class="input" type="number" min="0" max="0.3" step="0.005"></div>' +
+    '        <div class="field bt-shared-field"><label class="field-label" for="bt-min-fee">最低佣金（元）</label>' +
+    '          <input id="bt-min-fee" class="input" type="number" min="0" step="1"></div>' +
+    '        <div class="field"><label class="field-label" for="bt-k">参数 k（× ATR%）</label>' +
+    '          <input id="bt-k" class="input" type="number" min="0.05" max="5" step="0.05"></div>' +
+    '        <div class="field"><label class="field-label" for="bt-stop">破网止损（% ，0=关闭）</label>' +
+    '          <input id="bt-stop" class="input" type="number" min="0" max="50" step="1"></div>' +
+    '        <div class="field field-actions"><button type="submit" class="btn btn-primary" id="bt-run-submit">运行单次回测</button></div>' +
+    '      </div>' +
+    '      <details class="bt-advanced">' +
+    '        <summary class="bt-advanced-summary">高级参数（最大持仓 / 滑点 / 涨跌停 / 回测起止日期）</summary>' +
+    '        <div class="form-grid bt-advanced-grid">' +
+    '          <div class="field"><label class="field-label" for="bt-max-pos">最大持仓格（0=不限）</label>' +
+    '            <input id="bt-max-pos" class="input" type="number" min="0" max="50" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-slippage">单边滑点（%）</label>' +
+    '            <input id="bt-slippage" class="input" type="number" min="0" max="5" step="0.01"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-price-limit">涨跌停阈值（%，0=关闭）</label>' +
+    '            <input id="bt-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-start">开始日期（留空=全部）</label>' +
+    '            <input id="bt-start" class="input" type="date"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-end">结束日期（留空=全部）</label>' +
+    '            <input id="bt-end" class="input" type="date"></div>' +
+    '        </div>' +
+    '      </details>' +
     '    </form>' +
     '  </div>' +
     '  <div class="card-body bt-result" id="bt-run-result"></div>' +
     '</section>' +
     '<section class="card form-card" id="bt-plateau">' +
     '  <header class="card-head"><div class="card-head-main">' +
-    '    <h2 class="card-title">② 参数高原（k × 破网止损）</h2>' +
-    '    <p class="card-sub">滚动窗口：样本内选参、样本外验证，最后锁定参数做最终盲测；热力图为 plateau_score。扫描方式可选穷举（热力图完整）或 TPE（更快，热力图稀疏）。</p>' +
+    '    <h2 class="card-title">② 参数高原（寻找稳健 K 区间）</h2>' +
+    '    <p class="card-sub">滚动窗口：样本内选参、样本外验证，最后锁定参数做最终盲测；默认已配置好扫描参数，可直接运行。</p>' +
     '  </div></header>' +
     '  <div class="card-body">' +
-    '    <form id="bt-plateau-form" class="form-grid" autocomplete="off" novalidate>' +
-    '      <div class="field"><label class="field-label" for="bt-k-start">k 起点</label>' +
-    '        <input id="bt-k-start" class="input" type="number" min="0.05" max="5" step="0.05"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-k-end">k 终点</label>' +
-    '        <input id="bt-k-end" class="input" type="number" min="0.1" max="5" step="0.05"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-k-step">k 步长</label>' +
-    '        <input id="bt-k-step" class="input" type="number" min="0.01" max="0.5" step="0.01"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-stops">止损列表（%，逗号分隔）</label>' +
-    '        <input id="bt-stops" class="input" type="text" placeholder="3,5,8,10"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-plateau-sampler">扫描方式</label>' +
-    '        <select id="bt-plateau-sampler" class="select">' +
-    '          <option value="grid">穷举（热力图完整）</option>' +
-    '          <option value="tpe">贝叶斯采样（更快）</option>' +
-    '        </select></div>' +
-    '      <div class="field"><label class="field-label" for="bt-plateau-trials">TPE 搜索预算 n_trials</label>' +
-    '        <input id="bt-plateau-trials" class="input" type="number" min="1" max="500" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-plateau-seed">随机种子 seed</label>' +
-    '        <input id="bt-plateau-seed" class="input" type="number" min="0" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-plateau-startup">启动随机试验 startup_trials</label>' +
-    '        <input id="bt-plateau-startup" class="input" type="number" min="1" max="200" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-window">窗口天数</label>' +
-    '        <input id="bt-window" class="input" type="number" min="20" max="1000" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-in-ratio">样本内比例（0–1）</label>' +
-    '        <input id="bt-in-ratio" class="input" type="number" min="0.3" max="0.95" step="0.05"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-blind">最终盲测天数</label>' +
-    '        <input id="bt-blind" class="input" type="number" min="0" max="1000" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-min-oos">最小样本外天数</label>' +
-    '        <input id="bt-min-oos" class="input" type="number" min="0" max="2000" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-plateau-price-limit">涨跌停阈值（%，0=关闭）</label>' +
-    '        <input id="bt-plateau-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-primary">主指标</label>' +
-    '        <select id="bt-primary" class="select">' +
-    '          <option value="realized_annual_pct">已实现年化</option>' +
-    '          <option value="total_annual_pct">总年化</option>' +
-    '          <option value="total_return_pct">总收益</option>' +
-    '          <option value="calmar">Calmar</option>' +
-    '          <option value="sharpe">Sharpe</option>' +
-    '          <option value="sortino">Sortino</option>' +
-    '          <option value="max_drawdown_pct">最大回撤（越小越好）</option>' +
-    '          <option value="win_rate_pct">胜率</option>' +
-    '          <option value="profit_factor">盈亏比</option>' +
-    '        </select></div>' +
-    '      <div class="field field-actions"><button type="submit" class="btn btn-primary" id="bt-plateau-submit">运行参数高原</button></div>' +
+    '    <form id="bt-plateau-form" class="bt-form-wrap" autocomplete="off" novalidate>' +
+    '      <div class="form-grid">' +
+    '        <div class="field"><label class="field-label" for="bt-k-start">k 起点</label>' +
+    '          <input id="bt-k-start" class="input" type="number" min="0.05" max="5" step="0.05"></div>' +
+    '        <div class="field"><label class="field-label" for="bt-k-end">k 终点</label>' +
+    '          <input id="bt-k-end" class="input" type="number" min="0.1" max="5" step="0.05"></div>' +
+    '        <div class="field"><label class="field-label" for="bt-k-step">k 步长</label>' +
+    '          <input id="bt-k-step" class="input" type="number" min="0.01" max="0.5" step="0.01"></div>' +
+    '        <div class="field"><label class="field-label" for="bt-primary">主指标</label>' +
+    '          <select id="bt-primary" class="select">' +
+    '            <option value="realized_annual_pct">已实现年化</option>' +
+    '            <option value="total_annual_pct">总年化</option>' +
+    '            <option value="total_return_pct">总收益</option>' +
+    '            <option value="calmar">Calmar</option>' +
+    '            <option value="sharpe">Sharpe</option>' +
+    '            <option value="sortino">Sortino</option>' +
+    '            <option value="max_drawdown_pct">最大回撤（越小越好）</option>' +
+    '            <option value="win_rate_pct">胜率</option>' +
+    '            <option value="profit_factor">盈亏比</option>' +
+    '          </select></div>' +
+    '        <div class="field field-actions"><button type="submit" class="btn btn-primary" id="bt-plateau-submit">运行参数高原</button></div>' +
+    '      </div>' +
+    '      <details class="bt-advanced">' +
+    '        <summary class="bt-advanced-summary">高级参数（止损列表 / 扫描方式 / 滚动窗口 / 涨跌停）</summary>' +
+    '        <div class="form-grid bt-advanced-grid">' +
+    '          <div class="field"><label class="field-label" for="bt-stops">止损列表（%，逗号分隔）</label>' +
+    '            <input id="bt-stops" class="input" type="text" placeholder="3,5,8,10"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-plateau-sampler">扫描方式</label>' +
+    '            <select id="bt-plateau-sampler" class="select">' +
+    '              <option value="grid">穷举（热力图完整）</option>' +
+    '              <option value="tpe">贝叶斯采样（更快）</option>' +
+    '            </select></div>' +
+    '          <div class="field"><label class="field-label" for="bt-plateau-trials">TPE 搜索预算 n_trials</label>' +
+    '            <input id="bt-plateau-trials" class="input" type="number" min="1" max="500" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-plateau-seed">随机种子 seed</label>' +
+    '            <input id="bt-plateau-seed" class="input" type="number" min="0" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-plateau-startup">启动随机试验 startup_trials</label>' +
+    '            <input id="bt-plateau-startup" class="input" type="number" min="1" max="200" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-window">窗口天数</label>' +
+    '            <input id="bt-window" class="input" type="number" min="20" max="1000" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-in-ratio">样本内比例（0–1）</label>' +
+    '            <input id="bt-in-ratio" class="input" type="number" min="0.3" max="0.95" step="0.05"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-blind">最终盲测天数</label>' +
+    '            <input id="bt-blind" class="input" type="number" min="0" max="1000" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-min-oos">最小样本外天数</label>' +
+    '            <input id="bt-min-oos" class="input" type="number" min="0" max="2000" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-plateau-price-limit">涨跌停阈值（%，0=关闭）</label>' +
+    '            <input id="bt-plateau-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
+    '        </div>' +
+    '      </details>' +
     '    </form>' +
     '  </div>' +
     '  <div class="card-body bt-result" id="bt-plateau-result"></div>' +
     '</section>' +
     '<section class="card form-card" id="bt-optimize">' +
     '  <header class="card-head"><div class="card-head-main">' +
-    '    <h2 class="card-title">③ 参数搜索（TPE）</h2>' +
-    '    <p class="card-sub">样本内用 TPE 选 k × 止损（optuna 缺失时退化为网格穷举），再到样本外验证；可勾选网格穷举做对照。沿用①的代码、资金、佣金、最低佣金与起止日期。</p>' +
+    '    <h2 class="card-title">③ 参数搜索（TPE 最优 K 寻优）</h2>' +
+    '    <p class="card-sub">样本内用 TPE 选 k × 止损，再到样本外验证；默认参数已就绪，高级参数默认折叠。</p>' +
     '  </div></header>' +
     '  <div class="card-body">' +
-    '    <form id="bt-optimize-form" class="form-grid" autocomplete="off" novalidate>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-k-start">k 起点</label>' +
-    '        <input id="bt-opt-k-start" class="input" type="number" min="0.05" max="5" step="0.05"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-k-end">k 终点</label>' +
-    '        <input id="bt-opt-k-end" class="input" type="number" min="0.1" max="5" step="0.05"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-k-step">k 步长</label>' +
-    '        <input id="bt-opt-k-step" class="input" type="number" min="0.01" max="0.5" step="0.01"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-stops">止损列表（%，逗号分隔）</label>' +
-    '        <input id="bt-opt-stops" class="input" type="text" placeholder="0,3,5,8"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-in-ratio">样本内比例（0–1）</label>' +
-    '        <input id="bt-opt-in-ratio" class="input" type="number" min="0.3" max="0.95" step="0.05"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-min-oos">最小样本外天数</label>' +
-    '        <input id="bt-opt-min-oos" class="input" type="number" min="0" max="2000" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-primary">主指标</label>' +
-    '        <select id="bt-opt-primary" class="select">' +
-    '          <option value="realized_annual_pct">已实现年化</option>' +
-    '          <option value="total_annual_pct">总年化</option>' +
-    '          <option value="total_return_pct">总收益</option>' +
-    '          <option value="calmar">Calmar</option>' +
-    '          <option value="sharpe">Sharpe</option>' +
-    '          <option value="sortino">Sortino</option>' +
-    '          <option value="max_drawdown_pct">最大回撤（越小越好）</option>' +
-    '          <option value="win_rate_pct">胜率</option>' +
-    '          <option value="profit_factor">盈亏比</option>' +
-    '        </select></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-trials">搜索预算 n_trials</label>' +
-    '        <input id="bt-opt-trials" class="input" type="number" min="1" max="500" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-seed">随机种子 seed</label>' +
-    '        <input id="bt-opt-seed" class="input" type="number" min="0" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-startup">启动随机试验 startup_trials</label>' +
-    '        <input id="bt-opt-startup" class="input" type="number" min="1" max="200" step="1"></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-sampler">采样器</label>' +
-    '        <select id="bt-opt-sampler" class="select">' +
-    '          <option value="tpe">TPE（贝叶斯）</option>' +
-    '          <option value="grid">网格穷举（确定性）</option>' +
-    '        </select></div>' +
-    '      <div class="field"><label class="field-label" for="bt-opt-price-limit">涨跌停阈值（%，0=关闭）</label>' +
-    '        <input id="bt-opt-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
-    '      <label class="bt-check-field" for="bt-opt-compare">' +
-    '        <input id="bt-opt-compare" type="checkbox" checked><span>同时跑网格穷举对照</span></label>' +
-    '      <div class="field field-actions"><button type="submit" class="btn btn-primary" id="bt-optimize-submit">运行参数搜索</button></div>' +
+    '    <form id="bt-optimize-form" class="bt-form-wrap" autocomplete="off" novalidate>' +
+    '      <div class="form-grid">' +
+    '        <div class="field"><label class="field-label" for="bt-opt-k-start">k 起点</label>' +
+    '          <input id="bt-opt-k-start" class="input" type="number" min="0.05" max="5" step="0.05"></div>' +
+    '        <div class="field"><label class="field-label" for="bt-opt-k-end">k 终点</label>' +
+    '          <input id="bt-opt-k-end" class="input" type="number" min="0.1" max="5" step="0.05"></div>' +
+    '        <div class="field"><label class="field-label" for="bt-opt-k-step">k 步长</label>' +
+    '          <input id="bt-opt-k-step" class="input" type="number" min="0.01" max="0.5" step="0.01"></div>' +
+    '        <div class="field"><label class="field-label" for="bt-opt-primary">主指标</label>' +
+    '          <select id="bt-opt-primary" class="select">' +
+    '            <option value="realized_annual_pct">已实现年化</option>' +
+    '            <option value="total_annual_pct">总年化</option>' +
+    '            <option value="total_return_pct">总收益</option>' +
+    '            <option value="calmar">Calmar</option>' +
+    '            <option value="sharpe">Sharpe</option>' +
+    '            <option value="sortino">Sortino</option>' +
+    '            <option value="max_drawdown_pct">最大回撤（越小越好）</option>' +
+    '            <option value="win_rate_pct">胜率</option>' +
+    '            <option value="profit_factor">盈亏比</option>' +
+    '          </select></div>' +
+    '        <div class="field field-actions"><button type="submit" class="btn btn-primary" id="bt-optimize-submit">运行参数搜索</button></div>' +
+    '      </div>' +
+    '      <details class="bt-advanced">' +
+    '        <summary class="bt-advanced-summary">高级参数（止损列表 / 采样器 / 搜索预算 / 样本切分）</summary>' +
+    '        <div class="form-grid bt-advanced-grid">' +
+    '          <div class="field"><label class="field-label" for="bt-opt-stops">止损列表（%，逗号分隔）</label>' +
+    '            <input id="bt-opt-stops" class="input" type="text" placeholder="0,3,5,8"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-opt-in-ratio">样本内比例（0–1）</label>' +
+    '            <input id="bt-opt-in-ratio" class="input" type="number" min="0.3" max="0.95" step="0.05"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-opt-min-oos">最小样本外天数</label>' +
+    '            <input id="bt-opt-min-oos" class="input" type="number" min="0" max="2000" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-opt-trials">搜索预算 n_trials</label>' +
+    '            <input id="bt-opt-trials" class="input" type="number" min="1" max="500" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-opt-seed">随机种子 seed</label>' +
+    '            <input id="bt-opt-seed" class="input" type="number" min="0" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-opt-startup">启动随机试验 startup_trials</label>' +
+    '            <input id="bt-opt-startup" class="input" type="number" min="1" max="200" step="1"></div>' +
+    '          <div class="field"><label class="field-label" for="bt-opt-sampler">采样器</label>' +
+    '            <select id="bt-opt-sampler" class="select">' +
+    '              <option value="tpe">TPE（贝叶斯）</option>' +
+    '              <option value="grid">网格穷举（确定性）</option>' +
+    '            </select></div>' +
+    '          <div class="field"><label class="field-label" for="bt-opt-price-limit">涨跌停阈值（%，0=关闭）</label>' +
+    '            <input id="bt-opt-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
+    '          <label class="bt-check-field" for="bt-opt-compare">' +
+    '            <input id="bt-opt-compare" type="checkbox" checked><span>同时跑网格穷举对照</span></label>' +
+    '        </div>' +
+    '      </details>' +
     '    </form>' +
     '    <p class="form-hint">TPE 会在样本内反复跑回测，预算越大越慢（后端超时上限约 15 分钟）；未安装 optuna 时自动退化为网格穷举，fallback_reason 会说明原因。历史表现不代表未来收益。</p>' +
     '  </div>' +
     '  <div class="card-body bt-result" id="bt-optimize-result"></div>' +
     '</section>' +
-    '<p class="page-note">' + esc(DATA_NOTE) + '<br>' + esc(FEATURE_NOTE) + '</p>';
+    '<p class="page-note">' + esc(DATA_NOTE) + '<br>' + esc(FEATURE_NOTE) + '</p>' +
+    '</div>';
 
   const runForm = root.querySelector('#bt-run-form');
   const plateauForm = root.querySelector('#bt-plateau-form');
@@ -1098,13 +1123,32 @@ export function mount(root, ctx) {
     )).join('');
   }
 
+  function mergeShared(base) {
+    if (!getSharedParams) return base;
+    const shared = getSharedParams() || {};
+    return {
+      ...base,
+      code: shared.code || base.code,
+      fee: isNum(shared.fee) ? shared.fee : base.fee,
+      min_fee: isNum(shared.min_fee) ? shared.min_fee : base.min_fee,
+      stamp_tax_pct: isNum(shared.stamp_tax_pct) ? shared.stamp_tax_pct : null,
+      transfer_fee_pct: isNum(shared.transfer_fee_pct) ? shared.transfer_fee_pct : null,
+      lower: isNum(shared.lower) ? shared.lower : null,
+      upper: isNum(shared.upper) ? shared.upper : null,
+      stop_loss_pct: isNum(shared.stop_loss_pct) ? shared.stop_loss_pct : base.stop_loss_pct,
+      capital: 0,
+      single_lot: true,
+      auto_base_position: true,
+    };
+  }
+
   function readRunPayload() {
     const value = (id) => {
       const node = root.querySelector('#' + id);
       return node ? String(node.value || '').trim() : '';
     };
     const asNum = (id) => Number(value(id));
-    return {
+    return mergeShared({
       code: value('bt-code'),
       capital: asNum('bt-capital'),
       fee: asNum('bt-fee'),
@@ -1116,7 +1160,7 @@ export function mount(root, ctx) {
       price_limit_pct: asNum('bt-price-limit'),
       start: value('bt-start') || null,
       end: value('bt-end') || null,
-    };
+    });
   }
 
   function readPlateauPayload() {
@@ -1129,7 +1173,7 @@ export function mount(root, ctx) {
       .split(/[\s,，、;；]+/)
       .map(Number)
       .filter((item) => Number.isFinite(item) && item >= 0);
-    return {
+    return mergeShared({
       code: value('bt-code'),
       capital: asNum('bt-capital'),
       fee: asNum('bt-fee'),
@@ -1148,7 +1192,7 @@ export function mount(root, ctx) {
       min_oos_days: asNum('bt-min-oos'),
       price_limit_pct: asNum('bt-plateau-price-limit'),
       primary_metric: value('bt-primary') || DEFAULTS.primary_metric,
-    };
+    });
   }
 
   function readOptimizePayload() {
@@ -1162,7 +1206,7 @@ export function mount(root, ctx) {
       .map(Number)
       .filter((item) => Number.isFinite(item) && item >= 0);
     const compare = root.querySelector('#bt-opt-compare');
-    return {
+    return mergeShared({
       code: value('bt-code'),
       capital: asNum('bt-capital'),
       fee: asNum('bt-fee'),
@@ -1182,12 +1226,12 @@ export function mount(root, ctx) {
       price_limit_pct: asNum('bt-opt-price-limit'),
       start: value('bt-start') || null,
       end: value('bt-end') || null,
-    };
+    });
   }
 
   function validateRun(payload) {
     if (!payload.code || payload.code.length < 2 || payload.code.length > 12) return '请输入 2–12 位代码';
-    if (!isNum(payload.capital) || payload.capital < 1000) return '总资金需 ≥ 1,000 元';
+    if (!payload.single_lot && (!isNum(payload.capital) || payload.capital < 1000)) return '总资金需 ≥ 1,000 元';
     if (!isNum(payload.fee) || payload.fee < 0 || payload.fee > 0.3) return '佣金需在 0–0.3% 之间';
     if (!isNum(payload.min_fee) || payload.min_fee < 0) return '最低佣金不能为负';
     if (!isNum(payload.k) || payload.k <= 0) return 'k 必须为正数';
@@ -1200,7 +1244,7 @@ export function mount(root, ctx) {
 
   function validatePlateau(payload) {
     if (!payload.code || payload.code.length < 2 || payload.code.length > 12) return '请输入 2–12 位代码';
-    if (!isNum(payload.capital) || payload.capital < 1000) return '总资金需 ≥ 1,000 元';
+    if (!payload.single_lot && (!isNum(payload.capital) || payload.capital < 1000)) return '总资金需 ≥ 1,000 元';
     if (!isNum(payload.fee) || payload.fee < 0 || payload.fee > 0.3) return '佣金需在 0–0.3% 之间';
     if (!isNum(payload.min_fee) || payload.min_fee < 0) return '最低佣金不能为负';
     if (!isNum(payload.k_start) || !isNum(payload.k_end) || !isNum(payload.k_step) || payload.k_step <= 0) return 'k 起点 / 终点 / 步长必须是有效数字';
@@ -1218,7 +1262,7 @@ export function mount(root, ctx) {
 
   function validateOptimize(payload) {
     if (!payload.code || payload.code.length < 2 || payload.code.length > 12) return '请输入 2–12 位代码';
-    if (!isNum(payload.capital) || payload.capital < 1000) return '总资金需 ≥ 1,000 元';
+    if (!payload.single_lot && (!isNum(payload.capital) || payload.capital < 1000)) return '总资金需 ≥ 1,000 元';
     if (!isNum(payload.fee) || payload.fee < 0 || payload.fee > 0.3) return '佣金需在 0–0.3% 之间';
     if (!isNum(payload.min_fee) || payload.min_fee < 0) return '最低佣金不能为负';
     if (!isNum(payload.k_start) || !isNum(payload.k_end) || !isNum(payload.k_step) || payload.k_step <= 0) return 'k 起点 / 终点 / 步长必须是有效数字';

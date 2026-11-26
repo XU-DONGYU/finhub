@@ -34,6 +34,12 @@ class RunRequest(BaseModel):
     max_positions: int = 8
     slippage_pct: float = 0.05
     price_limit_pct: float = 9.9
+    stamp_tax_pct: float | None = None
+    transfer_fee_pct: float | None = None
+    lower: float | None = None
+    upper: float | None = None
+    single_lot: bool = False
+    auto_base_position: bool = False
     start: str | None = None
     end: str | None = None
 
@@ -55,6 +61,12 @@ class PlateauRequest(BaseModel):
     slippage_pct: float = 0.05
     max_positions: int = 8
     price_limit_pct: float = 9.9
+    stamp_tax_pct: float | None = None
+    transfer_fee_pct: float | None = None
+    lower: float | None = None
+    upper: float | None = None
+    single_lot: bool = False
+    auto_base_position: bool = False
     sampler: str = "tpe"
     n_trials: int = Field(24, ge=1, le=500)
     seed: int = Field(42, ge=0)
@@ -80,6 +92,12 @@ class OptimizeRequest(BaseModel):
     slippage_pct: float = 0.05
     max_positions: int = 8
     price_limit_pct: float = 9.9
+    stamp_tax_pct: float | None = None
+    transfer_fee_pct: float | None = None
+    lower: float | None = None
+    upper: float | None = None
+    single_lot: bool = False
+    auto_base_position: bool = False
     n_trials: int = Field(40, ge=1, le=500)
     seed: int = Field(42, ge=0)
     sampler: str = "tpe"

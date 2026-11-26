@@ -189,9 +189,32 @@ def _fee_from(params: Mapping[str, Any], default: float) -> float:
     return value
 
 
+def _optional_number(
+    params: Mapping[str, Any],
+    key: str,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float | None:
+    raw = params.get(key)
+    if raw is None or raw == "":
+        return None
+    return _number(params, key, 0.0, minimum=minimum, maximum=maximum)
+
+
 def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    lower = _optional_number(params, "lower", minimum=0.001)
+    upper = _optional_number(params, "upper", minimum=0.001)
+    if lower is not None and upper is not None and upper <= lower:
+        raise BacktestError(f"网格上限（{upper}）必须大于下限（{lower}）")
+    single_lot = _bool_param(params, "single_lot", False)
+    raw_cap = params.get("capital")
+    if single_lot and (raw_cap is None or raw_cap == "" or float(raw_cap or 0) <= 0):
+        capital = 0.0
+    else:
+        capital = _number(params, "capital", DEFAULT_RUN_PARAMS["capital"], minimum=1.0)
     return {
-        "capital": _number(params, "capital", DEFAULT_RUN_PARAMS["capital"], minimum=1.0),
+        "capital": capital,
         "fee": _fee_from(params, DEFAULT_RUN_PARAMS["fee"]),
         "min_fee": _number(params, "min_fee", DEFAULT_RUN_PARAMS["min_fee"], minimum=0.0),
         "slippage_pct": _number(
@@ -205,6 +228,12 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
             params, "price_limit_pct", DEFAULT_RUN_PARAMS["price_limit_pct"],
             minimum=0.0, maximum=50.0,
         ),
+        "stamp_tax_pct": _optional_number(params, "stamp_tax_pct", minimum=0.0, maximum=1.0),
+        "transfer_fee_pct": _optional_number(params, "transfer_fee_pct", minimum=0.0, maximum=1.0),
+        "lower": lower,
+        "upper": upper,
+        "single_lot": single_lot,
+        "auto_base_position": _bool_param(params, "auto_base_position", False),
     }
 
 
@@ -449,6 +478,15 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
     }
 
 
+def _effective_trade_rules(code: str, config: Mapping[str, Any]) -> dict[str, Any]:
+    rules = _instrument_trade_rules(code)
+    if config.get("stamp_tax_pct") is not None:
+        rules["stamp_tax_rate"] = float(config["stamp_tax_pct"]) / 100.0
+    if config.get("transfer_fee_pct") is not None:
+        rules["transfer_fee_pct"] = float(config["transfer_fee_pct"])
+    return rules
+
+
 def _build_grid_for(
     daily_context: list[dict],
     *,
@@ -460,6 +498,10 @@ def _build_grid_for(
     stamp_tax_rate: float = engine.STAMP_TAX,
     transfer_fee_pct: float = 0.0,
     tick_size: float = 0.001,
+    lower_override: float | None = None,
+    upper_override: float | None = None,
+    single_lot: bool = False,
+    auto_capital: bool = False,
 ) -> dict:
     if len(daily_context) < DAILY_CONTEXT_MIN:
         raise InsufficientDataError(
@@ -476,6 +518,10 @@ def _build_grid_for(
         stamp_tax_rate=stamp_tax_rate,
         transfer_fee_pct=transfer_fee_pct,
         tick_size=tick_size,
+        lower_override=lower_override,
+        upper_override=upper_override,
+        single_lot=single_lot,
+        auto_capital=auto_capital,
     )
 
 
@@ -615,7 +661,7 @@ def run_single(
             f"请让日线缓存向前多覆盖至少 {DAILY_CONTEXT_MIN} 个交易日。"
         )
 
-    trade_rules = _instrument_trade_rules(normalized)
+    trade_rules = _effective_trade_rules(normalized, config)
     grid_dict = _build_grid_for(
         daily_context,
         capital=config["capital"],
@@ -626,6 +672,10 @@ def run_single(
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
         tick_size=trade_rules["tick_size"],
+        lower_override=config.get("lower"),
+        upper_override=config.get("upper"),
+        single_lot=config.get("single_lot", False),
+        auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
     )
     if grid_dict["shares_per_grid"] <= 0:
         raise BacktestError(
@@ -633,6 +683,7 @@ def run_single(
             f"{grid_dict['anchor_price'] * 100:.0f} 元/格，请增大总资金或换低价标的"
         )
 
+    effective_capital = float(grid_dict["capital"])
     backtest = engine.run_backtest(
         bars_5m,
         grid_dict,
@@ -645,8 +696,9 @@ def run_single(
         price_limit_pct=config["price_limit_pct"],
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
+        auto_base_from_price=config.get("auto_base_position", False),
     )
-    summary = metrics.compute_metrics(backtest, config["capital"])
+    summary = metrics.compute_metrics(backtest, effective_capital)
     summary.update(
         {
             "buy_count": backtest["buy_count"],
@@ -876,7 +928,7 @@ def run_plateau(
     normalized, bars_5m, daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
-    trade_rules = _instrument_trade_rules(normalized)
+    trade_rules = _effective_trade_rules(normalized, config)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
     total_days = len(days)
@@ -943,6 +995,10 @@ def run_plateau(
                     stamp_tax_rate=trade_rules["stamp_tax_rate"],
                     transfer_fee_pct=trade_rules["transfer_fee_pct"],
                     tick_size=trade_rules["tick_size"],
+                    lower_override=config.get("lower"),
+                    upper_override=config.get("upper"),
+                    single_lot=config.get("single_lot", False),
+                    auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
                 )
             except (BacktestError, ValueError):
                 return None
@@ -980,9 +1036,10 @@ def run_plateau(
                     transfer_fee_pct=trade_rules["transfer_fee_pct"],
                     record_trades=False,
                     daily_equity_only=True,
+                    auto_base_from_price=config.get("auto_base_position", False),
                 )
                 fold_metrics[key] = metrics.compute_metrics(
-                    found, config["capital"]
+                    found, float(built["capital"])
                 )
                 return _metric_number(
                     fold_metrics[key].get(config["primary_metric"])
@@ -1339,7 +1396,7 @@ def run_optimize(
     normalized, bars_5m, daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
-    trade_rules = _instrument_trade_rules(normalized)
+    trade_rules = _effective_trade_rules(normalized, config)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
     total_days = len(days)
@@ -1388,6 +1445,10 @@ def run_optimize(
                 stamp_tax_rate=trade_rules["stamp_tax_rate"],
                 transfer_fee_pct=trade_rules["transfer_fee_pct"],
                 tick_size=trade_rules["tick_size"],
+                lower_override=config.get("lower"),
+                upper_override=config.get("upper"),
+                single_lot=config.get("single_lot", False),
+                auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
             )
             grid_cache[float(k)] = grid_dict
         if grid_dict["shares_per_grid"] <= 0:
@@ -1408,8 +1469,9 @@ def run_optimize(
             transfer_fee_pct=trade_rules["transfer_fee_pct"],
             record_trades=False,
             daily_equity_only=True,
+            auto_base_from_price=config.get("auto_base_position", False),
         )
-        found = metrics.compute_metrics(backtest, config["capital"])
+        found = metrics.compute_metrics(backtest, float(grid_dict["capital"]))
         metric_cache[key] = found
         return found, grid_dict
 
