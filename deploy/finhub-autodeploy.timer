@@ -1,0 +1,12 @@
+[Unit]
+Description=Poll GitHub for finhub updates (every ~60s)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=60s
+AccuracySec=10s
+RandomizedDelaySec=10s
+Unit=finhub-autodeploy.service
+
+[Install]
+WantedBy=timers.target

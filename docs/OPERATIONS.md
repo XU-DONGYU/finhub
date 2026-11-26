@@ -108,3 +108,64 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 - **nginx 超时**：`deploy/nginx-finhub.conf` 的 `proxy_read_timeout/send_timeout` 已调到 600s，
   覆盖参数搜索与高原的同步等待；改完需 `nginx -t && systemctl reload nginx`。
 - **Python 环境**：服务器 venv 为 Python 3.14；新增模块已用服务器解释器实测导入通过。
+
+## 自动部署（GitHub push → 云服务器）
+
+`main` 分支一有新提交，服务器会在 **1 分钟内**自动部署。实现方式是服务器侧轮询
+`origin/main`（复用已有的部署密钥），不需要 GitHub 回调地址，也不需要往仓库里放 Secret。
+
+| 组件 | 位置 |
+|---|---|
+| 轮询/部署脚本 | `/srv/finhub/deploy/auto-deploy.sh` |
+| 定时器 | `finhub-autodeploy.timer` → `finhub-autodeploy.service`（每 60 秒） |
+| 安装脚本 | `/srv/finhub/deploy/install-autodeploy.sh` |
+| 日志 | `/srv/finhub/data/logs/autodeploy.log`（另见 `journalctl -u finhub-autodeploy`） |
+| 状态 | `/srv/finhub/data/autodeploy.state`（上次部署失败的提交） |
+| 代码备份 | `/srv/finhub/backup/code-<时间戳>-autodeploy.tgz`（保留最近 10 份） |
+
+一次部署的顺序：`git fetch` → 比对 `HEAD` 与 `origin/main` → 备份代码 → `git reset --hard` →
+`pip install -e .`（缺 `optuna` 时补装）→ `systemctl restart finhub` → 等 `/api/v1/health` 通过 →
+`deploy/smoke-deploy.sh` 冒烟。
+
+- **成功**：清除失败记录，清理旧备份。
+- **失败**（重启 / 健康检查 / 冒烟任一不过）：自动 `git reset --hard` 回滚到部署前的提交并重启，
+  把失败提交写入 `autodeploy.state`；**同一个提交不会每分钟重试**，等下一个新提交或手动 `--retry`。
+- **跳过的情况**：存在 `data/autodeploy.hold`；服务器工作区有未提交修改（例如用
+  `deploy-remote.ps1` 手动推过代码）；`finhub-screen/track/dragon/backup` 正在运行
+  （避免打断同步任务），下一分钟再部署。
+
+常用命令：
+
+```bash
+systemctl status finhub-autodeploy.timer
+systemctl list-timers finhub-autodeploy.timer --no-pager
+journalctl -u finhub-autodeploy -n 50 --no-pager
+tail -n 80 /srv/finhub/data/logs/autodeploy.log
+
+cd /srv/finhub
+bash deploy/auto-deploy.sh --status    # HEAD / origin / 上次失败 / hold / 定时器
+bash deploy/auto-deploy.sh --check     # 只报告落后几个提交，不部署
+bash deploy/auto-deploy.sh             # 立即部署一次（无新提交则静默退出）
+bash deploy/auto-deploy.sh --retry     # 清除失败记录后重试
+bash deploy/auto-deploy.sh --force     # 忽略 hold / 脏工作区 / 失败记录
+sudo bash deploy/auto-deploy.sh --self-test   # 自检：故意判失败，验证回滚链路（不写失败状态）
+```
+
+暂停 / 恢复：
+
+```bash
+sudo systemctl stop finhub-autodeploy.timer                 # 停定时器
+touch /srv/finhub/data/autodeploy.hold && sudo systemctl start finhub-autodeploy.timer
+rm -f /srv/finhub/data/autodeploy.hold                      # 恢复
+
+sudo bash deploy/install-autodeploy.sh            # 安装/更新定时器（幂等）
+sudo bash deploy/install-autodeploy.sh --disable  # 彻底停用并移除单元
+```
+
+注意：
+
+1. 自动部署以 GitHub `main` 为唯一来源。手动 `deploy-remote.ps1` 会把未提交的本地改动直接
+   `scp` 上去，服务器工作区因此变“脏”，自动部署会**跳过**而不是覆盖；正式发布请走 `git push`。
+2. 冒烟会跑 `/run`、`/report`、`/optimize`、`/plateau`，CPU 占用较高（约 1–2 分钟）；
+   交易时段频繁推送会有短时负载，每次重启约 3–5 秒不可用。
+3. 回滚只回滚代码，不回滚数据库（数据库回滚见「回滚」一节）。

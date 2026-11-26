@@ -1,0 +1,17 @@
+[Unit]
+Description=finhub auto deploy (poll GitHub origin/main, backup, restart, smoke, auto rollback)
+Documentation=file:///srv/finhub/docs/OPERATIONS.md
+After=network-online.target finhub.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/srv/finhub
+Environment=FINHUB_REPO=/srv/finhub
+ExecStart=/srv/finhub/deploy/auto-deploy.sh
+TimeoutStartSec=900
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
