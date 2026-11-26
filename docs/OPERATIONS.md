@@ -169,3 +169,6 @@ sudo bash deploy/install-autodeploy.sh --disable  # 彻底停用并移除单元
 2. 冒烟会跑 `/run`、`/report`、`/optimize`、`/plateau`，CPU 占用较高（约 1–2 分钟）；
    交易时段频繁推送会有短时负载，每次重启约 3–5 秒不可用。
 3. 回滚只回滚代码，不回滚数据库（数据库回滚见「回滚」一节）。
+
+上线记录：2026-11-26 23:07 在 `remote-donkey` 启用；实测 `git push` 后约 1 分钟内自动部署，
+备份 + 重启 + 冒烟约 25 秒完成。
