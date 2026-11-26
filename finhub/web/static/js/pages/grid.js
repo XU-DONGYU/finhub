@@ -327,6 +327,38 @@ export function mount(root, ctx) {
       return;
     }
 
+    let expectedAnnualPct = null;
+    let expectedTotalPct = null;
+    let expectedMddPct = null;
+    let returnLabel = '预计年化收益';
+    if (btKind === 'plateau') {
+      const bm = obj(obj(btLocked.blind).metrics);
+      const lm = obj(btLocked.metrics);
+      expectedAnnualPct = firstNum(bm, ['total_annual_pct', 'realized_annual_pct']) ?? firstNum(lm, ['total_annual_pct', 'realized_annual_pct']);
+      expectedTotalPct = firstNum(bm, ['total_return_pct']) ?? firstNum(lm, ['total_return_pct']);
+      expectedMddPct = firstNum(bm, ['max_drawdown_pct']) ?? firstNum(lm, ['max_drawdown_pct']);
+      returnLabel = '盲测年化收益';
+    } else if (btKind === 'optimize') {
+      const om = obj(btData.oos_metrics);
+      expectedAnnualPct = firstNum(om, ['total_annual_pct', 'realized_annual_pct']);
+      expectedTotalPct = firstNum(om, ['total_return_pct']);
+      expectedMddPct = firstNum(om, ['max_drawdown_pct']);
+      returnLabel = '样本外年化收益';
+    } else if (btKind === 'run') {
+      const sm = obj(btData.summary);
+      expectedAnnualPct = firstNum(sm, ['total_annual_pct', 'realized_annual_pct']);
+      expectedTotalPct = firstNum(sm, ['total_return_pct']);
+      expectedMddPct = firstNum(sm, ['max_drawdown_pct']);
+      returnLabel = '回测年化收益';
+    }
+    const returnSub = isNum(expectedTotalPct)
+      ? '区间总收益 ' + signedPct(expectedTotalPct, 2) + (isNum(expectedMddPct) ? ' · 最大回撤 ' + pct(Math.abs(expectedMddPct), 2) : '')
+      : '运行 5 分钟回测或寻优后显示';
+
+    const baseSub = isNum(baseGrids) && isNum(curPrice)
+      ? '按最新价 ' + price(curPrice, 3) + ' 元 · 约 ' + int(baseGrids * 100) + ' 股'
+      : '需先获取标的最新价';
+
     const kpis = [
       { label: '网格下限', value: isNum(lower) ? price(lower, 3) : MISSING, sub: boundTag },
       { label: '网格上限', value: isNum(upper) ? price(upper, 3) : MISSING, sub: stopPrice != null ? '止损线 ' + price(stopPrice, 3) : '未设止损' },
@@ -334,8 +366,9 @@ export function mount(root, ctx) {
       { label: '参数 K（密度）', value: isNum(kVal) ? num(kVal, 2) : MISSING, sub: kSource },
       { label: '网格间距', value: isNum(gapPct) ? pct(gapPct, 2) : MISSING, sub: 'k × ATR%' },
       { label: '网格总格数', value: isNum(gridCount) ? int(gridCount) + ' 格' : MISSING, sub: '每次固定 100 股' },
-      { label: '默认底仓格数', value: isNum(baseGrids) ? int(baseGrids) + ' 格' : MISSING, sub: isNum(baseGrids) ? '约 ' + int(baseGrids * 100) + ' 股' : '' },
+      { label: '默认底仓格数', value: isNum(baseGrids) ? int(baseGrids) + ' 格' : MISSING, sub: baseSub },
       { label: '预计所需总资金', value: isNum(estCapital) ? money(estCapital) : MISSING, sub: isNum(lotCost) ? '单格 1 手 ≈ ' + money(lotCost) : '' },
+      { label: returnLabel, value: isNum(expectedAnnualPct) ? signedPct(expectedAnnualPct, 2) : MISSING, sub: returnSub, tone: isNum(expectedAnnualPct) ? (expectedAnnualPct > 0 ? 'up' : expectedAnnualPct < 0 ? 'down' : '') : '' },
     ];
 
     summaryEl.innerHTML =
