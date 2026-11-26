@@ -261,6 +261,9 @@ function tradesTable(trades) {
   if (has('stamp_tax')) {
     columns.push({ key: 'stamp_tax', label: '印花税', align: 'right', render: (row) => money(row.stamp_tax) });
   }
+  if (has('transfer_fee')) {
+    columns.push({ key: 'transfer_fee', label: '过户费', align: 'right', render: (row) => money(row.transfer_fee) });
+  }
   if (has('pnl') || has('profit') || has('realized_pnl')) {
     columns.push({
       key: 'pnl',

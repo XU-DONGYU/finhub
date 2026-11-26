@@ -501,6 +501,9 @@ def _grid_config(grid_dict: dict, *, include_levels: bool = True) -> dict:
         "capital_utilization_pct": grid_dict["capital_utilization_pct"],
         "capital_constrained": grid_dict["capital_constrained"],
         "round_trip_cost_pct": grid_dict["round_trip_cost_pct"],
+        "tick_size": grid_dict.get("tick_size"),
+        "stamp_tax_rate": grid_dict.get("stamp_tax_rate"),
+        "transfer_fee_pct": grid_dict.get("transfer_fee_pct"),
     }
     if include_levels:
         config["levels"] = list(grid_dict["levels"])

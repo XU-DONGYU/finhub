@@ -958,6 +958,9 @@ export function mount(root, ctx) {
         ['格数', isNum(plan.grids) ? plan.grids + ' 格' : MISSING],
         ['建议底仓', ratioPct(plan.base_position)],
         ['每格资金', money(perGrid)],
+        ['每格股数', isNum(plan.shares_per_grid) ? int(plan.shares_per_grid) + ' 股' : MISSING],
+        ['一手门槛', isNum(plan.min_lot_cost) ? money(plan.min_lot_cost) + (plan.lot_affordable === false ? ' (不足1手)' : ' (可执行)') : MISSING],
+        ['最小价位', isNum(plan.tick_size) ? plan.tick_size + ' 元' : MISSING],
         ['成本覆盖率', isNum(plan.cost_cover) ? plan.cost_cover.toFixed(1) + ' 倍' : MISSING],
         ['止损价', isNum(plan.stop_loss) ? price(plan.stop_loss, assetMeta(state.asset).digits) : MISSING],
       ];
