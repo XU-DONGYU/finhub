@@ -33,14 +33,21 @@ def commission(amount: float, fee_pct: float, min_fee: float = 0.0) -> float:
 
 
 def round_trip_cost_pct(
-    amount: float, fee_pct: float, min_fee: float = 0.0
+    amount: float,
+    fee_pct: float,
+    min_fee: float = 0.0,
+    *,
+    stamp_tax_rate: float = STAMP_TAX,
+    transfer_fee_pct: float = 0.0,
 ) -> float:
-    """每格往返成本率（%）= (买入佣金 + 卖出佣金 + 卖出印花税) / 金额 × 100。"""
+    """每格往返成本率（%）= (买入佣金 + 卖出佣金 + 卖出印花税 + 双边过户费) / 金额 × 100。"""
     if amount <= 0:
         return 0.0
     buy = commission(amount, fee_pct, min_fee)
     sell = commission(amount, fee_pct, min_fee)
-    total = buy + sell + amount * STAMP_TAX
+    stamp = amount * max(float(stamp_tax_rate), 0.0)
+    transfer = amount * max(float(transfer_fee_pct), 0.0) / 100.0 * 2.0
+    total = buy + sell + stamp + transfer
     return total / amount * 100.0
 
 
@@ -120,12 +127,16 @@ def run_backtest(
     slippage_pct: float = 0.0,
     max_positions: int = 0,
     price_limit_pct: float = 0.0,
+    stamp_tax_rate: float = STAMP_TAX,
+    transfer_fee_pct: float = 0.0,
 ) -> dict:
     """事件驱动回测。
 
     - ``slippage_pct``：单边滑点（%），买入成交价 ×(1+滑点)，卖出 ×(1-滑点)；
     - ``max_positions``：最大同时持仓格数（<=0 表示不限制）；
     - ``price_limit_pct``：涨跌停阈值（%），<=0 关闭；一字板锁死的 bar 不撮合；
+    - ``stamp_tax_rate``：卖出印花税率（小数，默认 A 股股票 0.0005；ETF/可转债传 0.0）；
+    - ``transfer_fee_pct``：双边过户费率（%，沪市股票 0.001，ETF/深市传 0.0）；
     - 返回字段与 ``finhub/core/backtest.py`` 保持一致，并新增 ``trades`` 明细。
     """
     out = _empty_backtest()
@@ -133,6 +144,8 @@ def run_backtest(
         return out
     limit_pct = max(float(price_limit_pct or 0.0), 0.0)
     out["price_limit_pct"] = limit_pct
+    stamp_rate = max(float(stamp_tax_rate if stamp_tax_rate is not None else STAMP_TAX), 0.0)
+    transfer_rate = max(float(transfer_fee_pct or 0.0), 0.0) / 100.0
     capital = float(grid.get("capital") or 0)
     shares = int(grid.get("shares_per_grid") or 0)
     levels = list(grid.get("levels") or [])
@@ -200,6 +213,7 @@ def run_backtest(
         fill: float,
         amount: float,
         fee: float,
+        transfer_fee: float,
         current_day: str,
         stamp: str,
         reason: str,
@@ -218,6 +232,7 @@ def run_backtest(
                 "shares": qty,
                 "amount": round(amount, 2),
                 "fee": round(fee, 2),
+                "transfer_fee": round(transfer_fee, 4),
                 "stamp_tax": 0.0,
                 "pnl": 0.0,
             }
@@ -234,21 +249,22 @@ def run_backtest(
         fill = level * (1 + slip)
         amount = fill * shares
         fee = commission(amount, fee_pct, min_fee)
-        cost = amount + fee
+        xfer = amount * transfer_rate
+        cost = amount + fee + xfer
         if cost > cash + 1e-9:
             skipped_buys += 1
             return
         cash -= cost
-        total_fees += fee
+        total_fees += fee + xfer
         turnover += amount
         buy_count += 1
         positions[idx] = {
             "price": fill,
             "buy_day": current_day,
             "shares": shares,
-            "buy_fee": fee,
+            "buy_fee": fee + xfer,
         }
-        _record_buy(idx, fill, amount, fee, current_day, stamp, "grid", level, shares)
+        _record_buy(idx, fill, amount, fee, xfer, current_day, stamp, "grid", level, shares)
         update_high_water()
 
     def do_sell(
@@ -260,10 +276,11 @@ def run_backtest(
         fill = price * (1 - slip)
         amount = fill * pos["shares"]
         fee = commission(amount, fee_pct, min_fee)
-        stamp_tax = amount * STAMP_TAX
-        proceeds = amount - fee - stamp_tax
+        stamp_tax = amount * stamp_rate
+        xfer = amount * transfer_rate
+        proceeds = amount - fee - stamp_tax - xfer
         cash += proceeds
-        total_fees += fee + stamp_tax
+        total_fees += fee + stamp_tax + xfer
         turnover += amount
         sell_count += 1
         rounds += 1
@@ -287,6 +304,7 @@ def run_backtest(
                 "shares": pos["shares"],
                 "amount": round(amount, 2),
                 "fee": round(fee, 2),
+                "transfer_fee": round(xfer, 4),
                 "stamp_tax": round(stamp_tax, 4),
                 "pnl": round(trade_pnl, 2),
                 "pnl_pct": (
@@ -313,10 +331,11 @@ def run_backtest(
         fill = price * (1 - slip)
         amount = fill * lot["shares"]
         fee = commission(amount, fee_pct, min_fee)
-        stamp_tax = amount * STAMP_TAX
-        proceeds = amount - fee - stamp_tax
+        stamp_tax = amount * stamp_rate
+        xfer = amount * transfer_rate
+        proceeds = amount - fee - stamp_tax - xfer
         cash += proceeds
-        total_fees += fee + stamp_tax
+        total_fees += fee + stamp_tax + xfer
         turnover += amount
         sell_count += 1
         trade_pnl = proceeds - (lot["price"] * lot["shares"] + lot["buy_fee"])
@@ -339,6 +358,7 @@ def run_backtest(
                 "shares": lot["shares"],
                 "amount": round(amount, 2),
                 "fee": round(fee, 2),
+                "transfer_fee": round(xfer, 4),
                 "stamp_tax": round(stamp_tax, 4),
                 "pnl": round(trade_pnl, 2),
                 "pnl_pct": (
@@ -372,10 +392,11 @@ def run_backtest(
             fill = first_open * (1 + slip)
             amount = fill * init_shares
             fee = commission(amount, fee_pct, min_fee)
-            cost = amount + fee
+            xfer = amount * transfer_rate
+            cost = amount + fee + xfer
             if cost <= cash + 1e-9:
                 cash -= cost
-                total_fees += fee
+                total_fees += fee + xfer
                 turnover += amount
                 target = next(
                     (lv for lv in levels if lv >= fill * (1 + gap_frac)),
@@ -385,7 +406,7 @@ def run_backtest(
                     "price": fill,
                     "buy_day": "",
                     "shares": init_shares,
-                    "buy_fee": fee,
+                    "buy_fee": fee + xfer,
                     "target": target,
                 }
                 buy_count += 1
@@ -395,6 +416,7 @@ def run_backtest(
                     fill,
                     amount,
                     fee,
+                    xfer,
                     _bar_day(klines[0]),
                     _bar_stamp(klines[0]),
                     "init",
@@ -461,20 +483,28 @@ def run_backtest(
                 prev_close = c
                 continue
 
+        # 涨跌停价位（仅用于非一字板下的单向成交保护）
+        limit_down_px = (
+            prev_day_close * (1.0 - limit_pct / 100.0)
+            if limit_pct > 0 and prev_day_close and prev_day_close > 0
+            else None
+        )
+
         if trading_stopped:
-            if positions or base_lot:
+            if (positions or base_lot) and (limit_down_px is None or o > limit_down_px + 1e-9):
                 liquidate(o, current_day, stamp, "stop_liquidation")
             record_bar(bar)
             prev_close = c
             continue
 
-        # 开盘即跌破止损线：按开盘价清仓
+        # 开盘即跌破止损线：若未封死跌停则按开盘价清仓；封死跌停则标记停牌/止损待后续开板清仓
         if stop_price is not None and o <= stop_price:
-            liquidate(o, current_day, stamp, "stop")
+            if limit_down_px is None or o > limit_down_px + 1e-9:
+                liquidate(o, current_day, stamp, "stop")
             trading_stopped = True
             stop_triggered = True
             stop_date = stamp
-            stop_fill_price = o
+            stop_fill_price = o if (limit_down_px is None or o > limit_down_px + 1e-9) else 0.0
             record_bar(bar)
             prev_close = c
             continue

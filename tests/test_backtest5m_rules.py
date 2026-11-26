@@ -169,3 +169,50 @@ def test_limit_up_locked_bar_is_not_sold():
     ]
     assert day3_sells == [], "一字涨停日不应该卖出"
     assert "2024-01-03" in result["limit_locked_days"]
+
+
+def test_etf_sell_has_zero_stamp_tax_and_transfer_fee():
+    """ETF 卖出免印花税与过户费；沪市股票计双边过户费。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        _bar("2024-01-03", "09:35", 108.0, 110.0, 107.0, 109.0),
+    ]
+    etf_res = _run(bars, stop_loss_pct=0.0, stamp_tax_rate=0.0, transfer_fee_pct=0.0)
+    sells = [t for t in etf_res["trades"] if t["side"] == "sell"]
+    assert sells
+    assert all(t["stamp_tax"] == 0.0 for t in sells)
+    assert all(t["transfer_fee"] == 0.0 for t in etf_res["trades"])
+
+    sh_res = _run(bars, stop_loss_pct=0.0, stamp_tax_rate=0.0005, transfer_fee_pct=0.001)
+    assert all(t["transfer_fee"] > 0.0 for t in sh_res["trades"])
+
+
+def test_limit_down_blocks_open_stop_liquidation():
+    """开盘跌停跌破止损线时无法按开盘价强平，待次日开板后再清仓。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 94.0, 95.0),
+        _bar("2024-01-02", "14:55", 95.0, 96.0, 94.0, 95.0),
+        # 前收 95 -> -10% 跌停价 85.5；开盘 85.5 跌停（非一字板，日内略撬板但开盘即跌停）
+        _bar("2024-01-03", "09:35", 85.5, 86.0, 85.5, 85.5),
+        # 次日开板回升至 87 -> 执行 stop_liquidation
+        _bar("2024-01-04", "09:35", 87.0, 88.0, 86.5, 87.5),
+    ]
+    res = _run(bars, stop_loss_pct=3.0, price_limit_pct=10.0)
+    assert res["stop_triggered"] is True
+    day3_sells = [t for t in res["trades"] if t["side"] == "sell" and t["trading_day"] == "2024-01-03"]
+    day4_sells = [t for t in res["trades"] if t["side"] == "sell" and t["trading_day"] == "2024-01-04"]
+    assert day3_sells == [], "开盘跌停不应在当日强平"
+    assert day4_sells and day4_sells[0]["reason"] == "stop_liquidation"
+
+
+def test_instrument_trade_rules_inference():
+    from finhub.backtest5m import service
+
+    etf = service._instrument_trade_rules("sh.510300")
+    assert etf["asset"] == "etf" and etf["stamp_tax_rate"] == 0.0 and etf["tick_size"] == 0.001
+    cb = service._instrument_trade_rules("sh.118061")
+    assert cb["asset"] == "cb" and cb["stamp_tax_rate"] == 0.0 and cb["tick_size"] == 0.001
+    sh_stock = service._instrument_trade_rules("sh.600519")
+    assert sh_stock["asset"] == "stock" and sh_stock["transfer_fee_pct"] == 0.001 and sh_stock["tick_size"] == 0.01
+    sz_stock = service._instrument_trade_rules("sz.000001")
+    assert sz_stock["asset"] == "stock" and sz_stock["transfer_fee_pct"] == 0.0 and sz_stock["tick_size"] == 0.01

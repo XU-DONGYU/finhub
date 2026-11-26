@@ -238,17 +238,32 @@ def plan_for(asset: str, m: dict[str, Any], cb: dict[str, Any] | None,
             grids = g["min_grids"]
         cost_cover = step / cost if cost > 0 else None
         per_grid = (1 - base_position) / max(grids, 1)
+        tick = 0.01 if asset == "stock" else 0.001
+        digits = 2 if asset == "stock" else 3
+        lot_size = 10 if asset == "cb" else 100
+        grid_amount = round(capital * per_grid, 0)
+        min_lot_cost = round(close * lot_size * (1 + cost), 2)
+        shares_per_grid = (
+            math.floor(grid_amount / (close * (1 + cost)) / lot_size) * lot_size
+            if grid_amount > 0 and close > 0
+            else 0
+        )
         return {
-            "lower": round(lower, 3),
-            "upper": round(upper, 3),
+            "lower": round(round(lower / tick) * tick, digits),
+            "upper": round(round(upper / tick) * tick, digits),
             "step_pct": round(step, 5),
             "grids": grids,
             "base_position": base_position,
             "per_grid_pct": round(per_grid, 5),
             "cost_cover": round(cost_cover, 2) if cost_cover is not None else None,
-            "stop_loss": round(stop_loss, 3),
+            "stop_loss": round(round(stop_loss / tick) * tick, digits),
             "capital": capital,
-            "grid_amount": round(capital * per_grid, 0),
+            "grid_amount": grid_amount,
+            "tick_size": tick,
+            "lot_size": lot_size,
+            "shares_per_grid": shares_per_grid,
+            "min_lot_cost": min_lot_cost,
+            "lot_affordable": bool(shares_per_grid >= lot_size),
             "notes": notes,
         }
     return {"lower": None, "upper": None, "step_pct": None, "grids": 0, "base_position": None,
@@ -447,6 +462,11 @@ def build_flags(asset: str, m: dict[str, Any], plan: dict[str, Any]) -> list[str
         flags.append("现价已低于建议下轨，等待回区间再建仓")
     if close and upper and close > upper:
         flags.append("现价高于建议上轨，避免追高")
+    if plan.get("lot_affordable") is False and plan.get("min_lot_cost") is not None:
+        flags.append(
+            f"单格资金 {plan.get('grid_amount', 0):.0f} 元不足 1 手（约 {plan['min_lot_cost']:.0f} 元），"
+            "建议提高总资金或减少格数"
+        )
     return flags
 
 

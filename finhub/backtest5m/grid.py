@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import statistics
 
-from .engine import commission, round_trip_cost_pct
+from .engine import STAMP_TAX, commission, round_trip_cost_pct
 
 BUFFER = 0.0015
 MAIN_GAP_CAP = 0.08
@@ -76,18 +76,27 @@ def compute_axis(closes: list[float]) -> dict:
     }
 
 
-def _make_levels(lower: float, upper: float, gap: float) -> list[float]:
+def _snap_tick(price: float, tick_size: float) -> float:
+    if tick_size <= 0:
+        return round(price, 3)
+    decimals = max(0, min(6, int(round(-math.log10(tick_size)))))
+    return round(round(price / tick_size) * tick_size, decimals)
+
+
+def _make_levels(
+    lower: float, upper: float, gap: float, tick_size: float = 0.001
+) -> list[float]:
     levels: list[float] = []
     price = lower
     guard = 0
     while price <= upper * (1 + 1e-9) and guard < 500:
-        levels.append(round(price, 3))
+        levels.append(_snap_tick(price, tick_size))
         price *= 1 + gap
         guard += 1
     if not levels:
         raise ValueError("网格档位生成失败，请扩大区间")
     if levels[-1] < upper * (1 - 1e-9):
-        levels.append(round(upper, 3))
+        levels.append(_snap_tick(upper, tick_size))
     levels = sorted(set(level for level in levels if level > 0))
     if len(levels) < 2:
         raise ValueError("网格档位不足（少于 2 档），请增大资金或放宽区间")
@@ -106,6 +115,9 @@ def build_grid(
     anchor_price: float | None = None,
     max_gap_pct: float = MAIN_GAP_CAP * 100,
     min_daily_bars: int = 20,
+    stamp_tax_rate: float = STAMP_TAX,
+    transfer_fee_pct: float = 0.0,
+    tick_size: float = 0.001,
 ) -> dict:
     """根据“测试窗之前”的日线构建一套固定主网格。
 
@@ -161,7 +173,13 @@ def build_grid(
         raise ValueError("网格区间计算异常，请检查日线数据")
 
     ref_amount = max(capital / 20.0, anchor * LOT_SIZE)
-    rt_pct = round_trip_cost_pct(ref_amount, fee_pct, min_fee)
+    rt_pct = round_trip_cost_pct(
+        ref_amount,
+        fee_pct,
+        min_fee,
+        stamp_tax_rate=stamp_tax_rate,
+        transfer_fee_pct=transfer_fee_pct,
+    )
     min_gap = (
         spread_pct / 100.0
         + 2.0 * slippage_pct / 100.0
@@ -175,7 +193,7 @@ def build_grid(
     if gap <= 0:
         raise ValueError("网格间距计算失败（<=0）")
 
-    levels = _make_levels(lower, upper, gap)
+    levels = _make_levels(lower, upper, gap, tick_size=tick_size)
     buy_count = len(levels) - 1
     per_grid_budget = capital / buy_count if buy_count > 0 else 0.0
     shares = (
@@ -196,7 +214,7 @@ def build_grid(
             required_gap = (upper / lower) ** (1.0 / max_buy_levels) - 1
             if required_gap > gap:
                 gap = max(required_gap, min_gap)
-                levels = _make_levels(lower, upper, gap)
+                levels = _make_levels(lower, upper, gap, tick_size=tick_size)
                 buy_count = len(levels) - 1
                 per_grid_budget = capital / buy_count if buy_count > 0 else 0.0
                 shares = (
@@ -249,4 +267,7 @@ def build_grid(
         "min_fee": float(min_fee),
         "spread_pct": float(spread_pct),
         "slippage_pct": float(slippage_pct),
+        "stamp_tax_rate": float(stamp_tax_rate),
+        "transfer_fee_pct": float(transfer_fee_pct),
+        "tick_size": float(tick_size),
     }

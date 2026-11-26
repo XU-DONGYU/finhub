@@ -430,3 +430,26 @@ def test_fmt_helpers():
     assert rules._name_is_st("*st测试") and rules._name_is_st("退市")
     assert not rules._name_is_st("贵州茅台")
     assert math.isfinite(rules.clamp(5, 0, 1))
+
+
+def test_plan_tick_alignment_and_lot_affordability():
+    # 股票 0.01 元 tick 对齐 & 高价股一手资金不足提示
+    high_px = _stock_item(close=200.0, p20=180.1234, p80=220.5678, atr_pct=0.02)
+    items = rules.evaluate_pool("stock", [high_px])
+    it = items[0]
+    plan = it["plan"]
+    assert plan["tick_size"] == 0.01
+    assert plan["lower"] == round(plan["lower"], 2)
+    assert plan["upper"] == round(plan["upper"], 2)
+    assert plan["lot_size"] == 100
+    assert plan["lot_affordable"] is False
+    assert plan["shares_per_grid"] == 0
+    assert any("不足 1 手" in f for f in it["flags"])
+
+    # ETF 0.001 元 tick 对齐
+    etf_it = _stock_item(asset="etf", code="510300", name="沪深300ETF",
+                         close=3.856, p20=3.5123, p80=4.1234, avg_amount=2.0e8)
+    etf_res = rules.evaluate_pool("etf", [etf_it])[0]
+    assert etf_res["plan"]["tick_size"] == 0.001
+    assert etf_res["plan"]["lot_affordable"] is True
+    assert etf_res["plan"]["shares_per_grid"] >= 100

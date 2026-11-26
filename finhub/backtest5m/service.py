@@ -418,6 +418,37 @@ def _flatten(grouped: dict[str, list[dict]], days: list[str]) -> list[dict]:
     return [bar for day in days for bar in grouped.get(day, [])]
 
 
+def _instrument_trade_rules(code: str) -> dict[str, Any]:
+    """按标的代码推断真实 A 股交易规则（印花税、过户费、最小变动价位）。"""
+    raw = str(code or "").strip().lower()
+    if "." in raw:
+        exch, digits = raw.split(".", 1)
+    else:
+        exch, digits = "", raw
+    digits = "".join(ch for ch in digits if ch.isdigit())
+    if digits.startswith(("51", "52", "56", "58", "15", "16")):
+        return {
+            "asset": "etf",
+            "stamp_tax_rate": 0.0,
+            "transfer_fee_pct": 0.0,
+            "tick_size": 0.001,
+        }
+    if digits.startswith(("11", "12")):
+        return {
+            "asset": "cb",
+            "stamp_tax_rate": 0.0,
+            "transfer_fee_pct": 0.0,
+            "tick_size": 0.001,
+        }
+    is_sh = exch == "sh" or digits.startswith("6")
+    return {
+        "asset": "stock",
+        "stamp_tax_rate": engine.STAMP_TAX,
+        "transfer_fee_pct": 0.001 if is_sh else 0.0,
+        "tick_size": 0.01,
+    }
+
+
 def _build_grid_for(
     daily_context: list[dict],
     *,
@@ -426,6 +457,9 @@ def _build_grid_for(
     fee: float,
     min_fee: float,
     slippage: float,
+    stamp_tax_rate: float = engine.STAMP_TAX,
+    transfer_fee_pct: float = 0.0,
+    tick_size: float = 0.001,
 ) -> dict:
     if len(daily_context) < DAILY_CONTEXT_MIN:
         raise InsufficientDataError(
@@ -439,6 +473,9 @@ def _build_grid_for(
         fee_pct=fee,
         min_fee=min_fee,
         slippage_pct=slippage,
+        stamp_tax_rate=stamp_tax_rate,
+        transfer_fee_pct=transfer_fee_pct,
+        tick_size=tick_size,
     )
 
 
@@ -575,6 +612,7 @@ def run_single(
             f"请让日线缓存向前多覆盖至少 {DAILY_CONTEXT_MIN} 个交易日。"
         )
 
+    trade_rules = _instrument_trade_rules(normalized)
     grid_dict = _build_grid_for(
         daily_context,
         capital=config["capital"],
@@ -582,6 +620,9 @@ def run_single(
         fee=config["fee"],
         min_fee=config["min_fee"],
         slippage=config["slippage_pct"],
+        stamp_tax_rate=trade_rules["stamp_tax_rate"],
+        transfer_fee_pct=trade_rules["transfer_fee_pct"],
+        tick_size=trade_rules["tick_size"],
     )
     if grid_dict["shares_per_grid"] <= 0:
         raise BacktestError(
@@ -599,6 +640,8 @@ def run_single(
         slippage_pct=config["slippage_pct"],
         max_positions=config["max_positions"],
         price_limit_pct=config["price_limit_pct"],
+        stamp_tax_rate=trade_rules["stamp_tax_rate"],
+        transfer_fee_pct=trade_rules["transfer_fee_pct"],
     )
     summary = metrics.compute_metrics(backtest, config["capital"])
     summary.update(
@@ -765,9 +808,15 @@ def _blind_test(
     locked_k: float,
     locked_stop: float,
     config: dict,
+    trade_rules: dict[str, Any] | None = None,
 ) -> dict | None:
     if not blind_days:
         return None
+    trade_rules = trade_rules or {
+        "stamp_tax_rate": engine.STAMP_TAX,
+        "transfer_fee_pct": 0.0,
+        "tick_size": 0.001,
+    }
     daily_context = _daily_before(daily, blind_days[0])
     if len(daily_context) < DAILY_CONTEXT_MIN:
         return None
@@ -779,6 +828,9 @@ def _blind_test(
             fee=config["fee"],
             min_fee=config["min_fee"],
             slippage=config["slippage_pct"],
+            stamp_tax_rate=trade_rules["stamp_tax_rate"],
+            transfer_fee_pct=trade_rules["transfer_fee_pct"],
+            tick_size=trade_rules["tick_size"],
         )
     except (BacktestError, ValueError):
         return None
@@ -794,6 +846,8 @@ def _blind_test(
         slippage_pct=config["slippage_pct"],
         max_positions=config["max_positions"],
         price_limit_pct=config["price_limit_pct"],
+        stamp_tax_rate=trade_rules["stamp_tax_rate"],
+        transfer_fee_pct=trade_rules["transfer_fee_pct"],
     )
     return {
         "start": blind_days[0],
@@ -819,6 +873,7 @@ def run_plateau(
     normalized, bars_5m, daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
+    trade_rules = _instrument_trade_rules(normalized)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
     total_days = len(days)
@@ -882,6 +937,9 @@ def run_plateau(
                     fee=config["fee"],
                     min_fee=config["min_fee"],
                     slippage=config["slippage_pct"],
+                    stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                    transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                    tick_size=trade_rules["tick_size"],
                 )
             except (BacktestError, ValueError):
                 return None
@@ -915,6 +973,8 @@ def run_plateau(
                     slippage_pct=config["slippage_pct"],
                     max_positions=config["max_positions"],
                     price_limit_pct=config["price_limit_pct"],
+                    stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                    transfer_fee_pct=trade_rules["transfer_fee_pct"],
                 )
                 fold_metrics[key] = metrics.compute_metrics(
                     found, config["capital"]
@@ -965,6 +1025,8 @@ def run_plateau(
                         slippage_pct=config["slippage_pct"],
                         max_positions=config["max_positions"],
                         price_limit_pct=config["price_limit_pct"],
+                        stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                        transfer_fee_pct=trade_rules["transfer_fee_pct"],
                     )
                     fold_metric = metrics.compute_metrics(backtest, config["capital"])
                     fold_metrics[(k, stop)] = fold_metric
@@ -999,6 +1061,9 @@ def run_plateau(
                 fee=config["fee"],
                 min_fee=config["min_fee"],
                 slippage=config["slippage_pct"],
+                stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                tick_size=trade_rules["tick_size"],
             )
         except (BacktestError, ValueError) as exc:
             skipped_folds.append(
@@ -1020,6 +1085,8 @@ def run_plateau(
             slippage_pct=config["slippage_pct"],
             max_positions=config["max_positions"],
             price_limit_pct=config["price_limit_pct"],
+            stamp_tax_rate=trade_rules["stamp_tax_rate"],
+            transfer_fee_pct=trade_rules["transfer_fee_pct"],
         )
         oos_metric = metrics.compute_metrics(oos_backtest, config["capital"])
         folds.append(
@@ -1120,6 +1187,7 @@ def run_plateau(
         locked_k=locked_k,
         locked_stop=locked_stop,
         config=config,
+        trade_rules=trade_rules,
     )
     locked_cell = next(
         (
@@ -1264,6 +1332,7 @@ def run_optimize(
     normalized, bars_5m, daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
+    trade_rules = _instrument_trade_rules(normalized)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
     total_days = len(days)
@@ -1309,6 +1378,9 @@ def run_optimize(
                 fee=config["fee"],
                 min_fee=config["min_fee"],
                 slippage=config["slippage_pct"],
+                stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                tick_size=trade_rules["tick_size"],
             )
             grid_cache[float(k)] = grid_dict
         if grid_dict["shares_per_grid"] <= 0:
@@ -1325,6 +1397,8 @@ def run_optimize(
             slippage_pct=config["slippage_pct"],
             max_positions=config["max_positions"],
             price_limit_pct=config["price_limit_pct"],
+            stamp_tax_rate=trade_rules["stamp_tax_rate"],
+            transfer_fee_pct=trade_rules["transfer_fee_pct"],
         )
         found = metrics.compute_metrics(backtest, config["capital"])
         metric_cache[key] = found
@@ -1362,6 +1436,9 @@ def run_optimize(
         fee=config["fee"],
         min_fee=config["min_fee"],
         slippage=config["slippage_pct"],
+        stamp_tax_rate=trade_rules["stamp_tax_rate"],
+        transfer_fee_pct=trade_rules["transfer_fee_pct"],
+        tick_size=trade_rules["tick_size"],
     )
     if oos_grid["shares_per_grid"] <= 0:
         raise BacktestError("样本外网格每格资金不足一手，请增大总资金或换低价标的")
@@ -1374,6 +1451,8 @@ def run_optimize(
         slippage_pct=config["slippage_pct"],
         max_positions=config["max_positions"],
         price_limit_pct=config["price_limit_pct"],
+        stamp_tax_rate=trade_rules["stamp_tax_rate"],
+        transfer_fee_pct=trade_rules["transfer_fee_pct"],
     )
     oos_metrics = metrics.compute_metrics(oos_backtest, config["capital"])
 
