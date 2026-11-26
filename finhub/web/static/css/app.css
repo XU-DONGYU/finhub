@@ -4521,6 +4521,52 @@ button {
   gap: 6px;
 }
 
+.grid-top-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.grid-panel-card,
+.grid-stock-card {
+  margin-bottom: 0;
+}
+
+.grid-stock-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.grid-stock-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.grid-stock-title h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.grid-stock-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+@media (max-width: 960px) {
+  .grid-top-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 .bt-embedded .page-head,
 .bt-embedded .bt-shared-field {
   display: none;

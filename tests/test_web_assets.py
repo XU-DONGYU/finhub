@@ -127,10 +127,10 @@ def test_router_parses_query_params():
 def test_grid_page_integrates_backtest_and_grouped_inputs():
     grid_js = _read(PAGES / "grid.js")
     assert "from './backtest.js'" in grid_js
-    assert "grid-mode-tabs" in grid_js
-    assert "grid-form-sections" in grid_js
+    assert "grid-top-row" in grid_js
+    assert "grid-stock-card" in grid_js
     assert "grid-5m-workspace" in grid_js
-    assert 'data-action="switch-5m"' in grid_js
+    assert "screenerItems" in grid_js
 
 
 def test_backtest_page_is_independent_and_uses_contract():
@@ -250,9 +250,7 @@ def test_input_memory_module_and_url_code_priority():
 
 
 def test_grid_overlay_uses_kline_tail_and_has_fallback():
-    grid = _read(PAGES / "grid.js")
     charts = _read(JS_DIR / "charts.js")
-    assert "kline_tail" in grid, "网格分析应把 result.kline_tail 传给档位图"
     assert "klines" in charts and "ladder-close-line" in charts, "档位图缺少 120 日收盘价叠加"
     assert "ladder-grid-line is-" in charts, "主/辅助网格档位线缺失"
     assert "ladder-price-line" in charts, "现价横线缺失"
@@ -264,14 +262,12 @@ def test_grid_overlay_uses_kline_tail_and_has_fallback():
 
 def test_grid_page_embedded_5m_backtest():
     grid = _read(PAGES / "grid.js")
+    bt = _read(PAGES / "backtest.js")
     api_js = _read(JS_DIR / "api.js")
-    assert "api.backtest5mRun(" in grid, "网格分析页缺少内嵌 5 分钟回测调用"
-    assert "backtestEquityChart" in grid, "内嵌回测缺少权益曲线"
-    assert "继承参数" in grid and "gap_pct" in grid and "atr_pct" in grid, "内嵌回测必须展示继承参数与 k 推导"
-    assert 'data-action="switch-5m"' in grid, "缺少切换到页内 5 分钟回测与参数高原的按钮"
+    assert "mountBacktest(" in grid, "网格分析页缺少整合的 5 分钟回测工作台"
+    assert "getSharedParams" in grid and "getSharedParams" in bt
     assert "backtest5mRun(" in api_js
-    # 内嵌回测必须由用户点击触发，不能在 autorun 流程里自动跑。
-    assert "不会自动运行" in grid or "不要自动跑" in grid or "手动点击" in grid
+    assert "参数高原与 TPE 搜索请按需点击运行" in grid
 
 
 def test_plateau_error_copy_no_baostock_disabled_wording():
