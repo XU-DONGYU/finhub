@@ -52,6 +52,8 @@ def _normalize_timestamp(raw: str, trading_day: str) -> str:
 class _BaoStockSession:
     def __init__(self) -> None:
         self._bs: Any = None
+        self._prev_timeout: float | None = None
+        self._timeout_changed = False
 
     def __enter__(self) -> Any:
         try:
@@ -60,17 +62,29 @@ class _BaoStockSession:
             raise RuntimeError(
                 "baostock 未安装，请先安装项目依赖后再使用 5 分钟数据"
             ) from exc
-        # BaoStock 底层使用裸 socket；设置超时，避免网络异常时请求无限挂起。
+        # BaoStock 底层使用裸 socket；仅在会话期间临时设置超时并在退出时恢复。
+        self._prev_timeout = socket.getdefaulttimeout()
         socket.setdefaulttimeout(BAOSTOCK_SOCKET_TIMEOUT)
-        result = bs.login()
-        if result.error_code != "0":
-            raise RuntimeError(f"BaoStock 登录失败：{result.error_msg}")
+        self._timeout_changed = True
+        try:
+            result = bs.login()
+            if result.error_code != "0":
+                raise RuntimeError(f"BaoStock 登录失败：{result.error_msg}")
+        except Exception:
+            socket.setdefaulttimeout(self._prev_timeout)
+            self._timeout_changed = False
+            raise
         self._bs = bs
         return bs
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        if self._bs is not None:
-            self._bs.logout()
+        try:
+            if self._bs is not None:
+                self._bs.logout()
+        finally:
+            if self._timeout_changed:
+                socket.setdefaulttimeout(self._prev_timeout)
+                self._timeout_changed = False
 
 
 _LOGIN_LOCK = threading.Lock()

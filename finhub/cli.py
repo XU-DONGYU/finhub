@@ -38,6 +38,11 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--host", default=None)
     p_serve.add_argument("--port", type=int, default=None)
 
+    p_notify = sub.add_parser("weekly-notify")
+    p_notify.add_argument("--webhook", default=None)
+    p_notify.add_argument("--top-n", type=int, default=5)
+    p_notify.add_argument("--dry-run", action="store_true")
+
     args = parser.parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -103,6 +108,17 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run("finhub.api.app:app", host=args.host or settings.host,
                     port=args.port or settings.port, log_level=settings.log_level.lower())
         return 0
+    if args.cmd == "weekly-notify":
+        import os
+        from .services import notify
+        digest = notify.build_weekly_digest(repos, top_n=args.top_n)
+        webhook = args.webhook or os.environ.get("FINHUB_NOTIFY_WEBHOOK", "")
+        if args.dry_run or not webhook:
+            print(notify.format_digest_markdown(digest))
+            return 0
+        res = notify.send_webhook(webhook, digest)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
     return 2
 
 
