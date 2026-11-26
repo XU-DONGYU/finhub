@@ -331,15 +331,9 @@ export function mount(root, ctx) {
       ? lower * (1 - current.stop_loss_pct / 100)
       : null;
 
-    if (!state.result && !state.bt5mLatest) {
-      summaryEl.innerHTML =
-        '<header class="card-head"><div class="card-head-main">' +
-        '  <h2 class="card-title">④ 网格方案总结看板</h2>' +
-        '  <p class="card-sub">汇总上下限、价格中轴、网格密度（K / 格距 / 格数）、底仓格数与资金需求</p>' +
-        '</div></header>' +
-        '<div class="card-body"><p class="muted">请先在上方点击「获取标的 &amp; 更新信息」或运行下方 5 分钟回测/寻优，总结看板将自动生成。</p></div>';
-      return;
-    }
+    const subtitle = (!state.result && !state.bt5mLatest)
+      ? '单网格每次固定 1 手 · 获取标的或运行 5 分钟回测后自动填入数值'
+      : (quote.name || current.code) + ' · ' + kSource + ' · 单网格每次 1 手';
 
     let expectedAnnualPct = null;
     let expectedTotalPct = null;
@@ -388,7 +382,7 @@ export function mount(root, ctx) {
     summaryEl.innerHTML =
       '<header class="card-head"><div class="card-head-main">' +
       '  <h2 class="card-title">④ 网格方案总结看板</h2>' +
-      '  <p class="card-sub">' + esc((quote.name || current.code) + ' · ' + kSource + ' · 单网格每次 1 手') + '</p>' +
+      '  <p class="card-sub">' + esc(subtitle) + '</p>' +
       '</div></header>' +
       '<div class="card-body">' + kpiGrid(kpis) + '</div>';
   }
