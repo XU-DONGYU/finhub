@@ -8,7 +8,7 @@ import threading
 from ...core.plateau import InsufficientPlateauDataError
 from ...db.repositories import Repos
 from ...errors import ConflictError, DataUnavailableError, ValidationError
-from ...parsing.symbols import normalize_code
+from ...parsing.symbols import infer_asset, normalize_code
 from ...services import analysis, market
 from ...services import plateau as plateau_service
 from ...sources.intraday import IntradayRepository, NoDataError
@@ -22,7 +22,7 @@ _PLATEAU_LOCK = threading.Lock()
 
 @router.post("/grid/analyze")
 def analyze(req: GridAnalyzeRequest, repos: Repos = Depends(get_repos)) -> dict:
-    normalize_code(req.code, "stock")
+    normalize_code(req.code, infer_asset(req.code))
     data = analysis.analyze(
         req.code, repos=repos, capital=req.capital, fee_pct=req.fee_pct,
         min_fee=req.min_fee, main_ratio=req.main_ratio,
@@ -33,7 +33,7 @@ def analyze(req: GridAnalyzeRequest, repos: Repos = Depends(get_repos)) -> dict:
 
 @router.post("/grid/sweep")
 def sweep(req: SweepRequest, repos: Repos = Depends(get_repos)) -> dict:
-    normalize_code(req.code, "stock")
+    normalize_code(req.code, infer_asset(req.code))
     data = analysis.sweep(
         req.code, repos=repos, capital=req.capital, fee_pct=req.fee_pct,
         min_fee=req.min_fee, history_days=req.history_days, calib_days=req.calib_days,
@@ -46,7 +46,7 @@ def sweep(req: SweepRequest, repos: Repos = Depends(get_repos)) -> dict:
 @router.post("/grid/plateau")
 def plateau(req: PlateauRequest, repos: Repos = Depends(get_repos)) -> dict:
     """ATR 归一化参数高原（实验）：5 分钟 K 线做 0/1 触线撮合，k 扫描找高原。"""
-    normalize_code(req.code, "stock")
+    normalize_code(req.code, infer_asset(req.code))
     if not _PLATEAU_LOCK.acquire(blocking=False):
         raise ConflictError("已有参数高原计算在运行，请等待当前请求完成")
     try:

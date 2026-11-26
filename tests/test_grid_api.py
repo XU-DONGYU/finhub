@@ -125,3 +125,38 @@ def test_grid_analyze_rereads_bar_daily_after_persist(client, monkeypatch):
     assert data["metric_sources"]["as_of"] == db_bars[-1]["date"]
     assert data["volatility"]["vol_ann_pct"] == pytest.approx(
         metrics_canonical.vol_ann_pct(closes), rel=1e-12)
+
+
+def test_grid_analyze_supports_etf_codes(client, monkeypatch):
+    """输入 510300 / 159915 等 ETF 代码时，应自动识别为 etf 并正常返回分析结果。"""
+    from finhub.api.deps import get_repos
+    from finhub.parsing.symbols import infer_asset
+    from finhub.services import market
+    from finhub.sources import intraday
+
+    assert infer_asset("510300") == "etf"
+    assert infer_asset("159915") == "etf"
+    assert infer_asset("118061") == "cb"
+    assert infer_asset("600000") == "stock"
+    assert intraday.normalize_baostock_code("510300") == "sh.510300"
+    assert intraday.normalize_baostock_code("159915") == "sz.159915"
+
+    repos = get_repos()
+    iid = repos.instrument.upsert("etf", "510300", "沪深300ETF", exchange="SH")
+    db_bars = [
+        {"date": f"2024-{1 + i // 28:02d}-{1 + i % 28:02d}",
+         "open": 3.8, "high": 3.9, "low": 3.7, "close": 3.8 + (i % 5 - 2) * 0.02,
+         "volume": 1e7, "amount": 5e8}
+        for i in range(60)
+    ]
+    repos.bar.upsert_many(iid, db_bars, source="test")
+    monkeypatch.setattr(market, "fetch_quote", lambda code, asset="stock", *_a, **_k: {
+        "code": code, "name": "沪深300ETF", "exchange": "SH", "price": 3.85,
+        "change_pct": 0.5, "source": "tencent", "ts": "2026-11-26 15:00:00",
+    })
+
+    r = client.post("/api/v1/grid/analyze", json={"code": "510300", "capital": 100000})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["quote"]["code"] == "510300"
+    assert data["quote"]["name"] == "沪深300ETF"

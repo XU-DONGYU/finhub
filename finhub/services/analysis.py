@@ -7,6 +7,7 @@ import statistics
 from ..core import grid_engine
 from ..db.repositories import Repos
 from ..errors import ValidationError
+from ..parsing.symbols import infer_asset, normalize_code
 from . import market
 
 # 网格分析指标/回测输入窗口：与筛选页共用 bar_daily 的前复权日 K。
@@ -23,15 +24,27 @@ def _price_source(quote: dict) -> str:
     return PRICE_SOURCE_ALIASES.get(raw, raw)
 
 
+def _resolve_asset_and_code(code: str, repos: Repos | None) -> tuple[str, str]:
+    asset = infer_asset(code)
+    norm_code, _exch = normalize_code(code, asset)
+    if repos is not None:
+        if repos.instrument.get_id(asset, norm_code):
+            return asset, norm_code
+        for cand in ("etf", "stock", "cb"):
+            if cand != asset and repos.instrument.get_id(cand, norm_code):
+                return cand, norm_code
+    return asset, norm_code
+
+
 def _analysis_bars(code: str, live_bars: list[dict], repos: Repos | None,
-                   days: int) -> tuple[list[dict], str]:
+                   days: int, *, asset: str = "stock") -> tuple[list[dict], str]:
     """优先使用落库后的 qfq 日 K，保证网格分析与筛选同源；无 DB 时才用实时 bars。
 
     ``market.fetch_bars(..., prefer_live=True)`` 会先把实时 bars 写进 ``bar_daily``，
     因此这里重读即可拿到与筛选完全相同的 qfq 序列（含成交额等实时源缺失字段）。
     """
     if repos is not None:
-        instrument_id = repos.instrument.get_id("stock", code)
+        instrument_id = repos.instrument.get_id(asset, code)
         if instrument_id:
             rows = repos.bar.load(instrument_id, days, adjust="qfq")
             if len(rows) >= 30:
@@ -44,14 +57,15 @@ def _analysis_bars(code: str, live_bars: list[dict], repos: Repos | None,
 def analyze(code: str, *, repos: Repos, capital: float = 100_000, fee_pct: float = 0.025,
             min_fee: float = 5.0, main_ratio: float = 0.7, init_position: float = 0.0,
             stop_loss_pct: float = 5.0) -> dict:
-    quote = market.fetch_quote(code, "stock", repos)
+    asset, norm_code = _resolve_asset_and_code(code, repos)
+    quote = market.fetch_quote(norm_code, asset, repos)
     # 指标与回测必须与筛选使用同一份落库 qfq 日 K；不要用实时 bars 覆盖历史 qfq。
     # 只有 DB 不足 30 根时才回退到实时源，并在回退时写入 DB 供后续复用。
-    bars, bars_source = _analysis_bars(code, [], repos, ANALYSIS_BARS)
+    bars, bars_source = _analysis_bars(norm_code, [], repos, ANALYSIS_BARS, asset=asset)
     if len(bars) < 30:
-        live_bars = market.fetch_bars(code, ANALYSIS_BARS, "stock", repos=repos,
+        live_bars = market.fetch_bars(norm_code, ANALYSIS_BARS, asset, repos=repos,
                                       prefer_live=True)
-        bars, bars_source = _analysis_bars(code, live_bars, repos, ANALYSIS_BARS)
+        bars, bars_source = _analysis_bars(norm_code, live_bars, repos, ANALYSIS_BARS, asset=asset)
     if len(bars) < 30:
         raise ValidationError(f"{quote.get('name') or code} 历史 K 线不足 30 个交易日，不适合做网格分析")
     data = grid_engine.analyze_grid(
@@ -88,13 +102,14 @@ def sweep(code: str, *, repos: Repos, capital: float = 100_000, fee_pct: float =
     gap_scales = gap_scales or [0.8, 0.9, 1.0, 1.1, 1.2]
     stop_losses = stop_losses or [0.0, 3.0, 5.0, 8.0]
     init_positions = init_positions or [0.0]
-    quote = market.fetch_quote(code, "stock", repos)
+    asset, norm_code = _resolve_asset_and_code(code, repos)
+    quote = market.fetch_quote(norm_code, asset, repos)
     # 与单票分析相同：优先使用落库 qfq，避免扫描时反复覆盖历史 qfq。
-    bars, _bars_source = _analysis_bars(code, [], repos, history_days)
+    bars, _bars_source = _analysis_bars(norm_code, [], repos, history_days, asset=asset)
     if len(bars) < calib_days + test_days:
-        live_bars = market.fetch_bars(code, history_days, "stock", repos=repos,
+        live_bars = market.fetch_bars(norm_code, history_days, asset, repos=repos,
                                       prefer_live=True)
-        bars, _bars_source = _analysis_bars(code, live_bars, repos, history_days)
+        bars, _bars_source = _analysis_bars(norm_code, live_bars, repos, history_days, asset=asset)
     if len(bars) < calib_days + test_days:
         raise ValidationError(f"历史数据不足：需要 {calib_days + test_days} 条，实际 {len(bars)} 条")
 

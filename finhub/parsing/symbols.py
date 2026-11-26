@@ -17,6 +17,22 @@ _THS_RE = re.compile(r"^(\d{6})\.(SH|SZ|BJ)$", re.I)
 _US_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 
 
+def infer_asset(raw: str) -> str:
+    """根据代码前缀推断资产类别（etf / cb / stock / us_etf）。"""
+    value = (raw or "").strip()
+    m = _THS_RE.fullmatch(value) or _CODE_RE.fullmatch(value)
+    if m:
+        digits = m.group(1) if _THS_RE.fullmatch(value) else m.group(2)
+        if digits.startswith(("51", "52", "56", "58", "15", "16")):
+            return "etf"
+        if digits.startswith(("11", "12")):
+            return "cb"
+        return "stock"
+    if _US_RE.fullmatch(value.upper()):
+        return "us_etf"
+    return "stock"
+
+
 def infer_exchange(code: str, asset: str = "stock") -> str:
     if asset == "us_etf":
         return "US"

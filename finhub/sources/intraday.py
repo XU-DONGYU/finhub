@@ -11,7 +11,7 @@ import requests
 
 from ..config import get_settings
 from ..errors import ValidationError
-from ..parsing.symbols import normalize_code
+from ..parsing.symbols import infer_asset, normalize_code
 
 TENCENT_MKLINE = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"
 EASTMONEY_KLINE = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
@@ -33,9 +33,9 @@ class IntradayDataProvider(Protocol):
 
 
 def normalize_baostock_code(code: str) -> str:
-    digits, exchange = normalize_code(code, "stock")
+    digits, exchange = normalize_code(code, infer_asset(code))
     if exchange not in {"SH", "SZ"}:
-        raise ValueError(f"BaoStock 当前只支持沪深股票，收到：{code}")
+        raise ValueError(f"BaoStock 当前只支持沪深证券，收到：{code}")
     return f"{exchange.lower()}.{digits}"
 
 
