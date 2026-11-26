@@ -395,19 +395,15 @@ export function mount(root, ctx) {
 
   function renderStockInfo() {
     if (!stockInfoEl) return;
-    if (state.resultLoading) {
-      stockInfoEl.innerHTML = '<span class="muted">正在从接口拉取标的基础信息与筛选指标…</span>';
-      return;
-    }
     if (state.resultError) {
-      stockInfoEl.innerHTML = inlineNotice('获取标的信息失败：' + esc(state.resultError.message || String(state.resultError)), 'warn');
+      stockInfoEl.innerHTML = inlineNotice('获取标的信息失败：' + esc(state.resultError.message || String(state.resultError)), 'warn') +
+        buildScreenerMetricsView(null, null, state.lastPayload || readForm());
       return;
     }
-    if (!state.result && !state.screenRow) {
-      stockInfoEl.innerHTML = '<span class="muted">输入代码并点击「获取标的 &amp; 更新信息」，展示网格筛选表头全部核心指标（波动率、ATR%、半衰期、ADF、Hurst、ADX、成交额等）。</span>';
-      return;
-    }
-    stockInfoEl.innerHTML = buildScreenerMetricsView(state.result, state.screenRow, state.lastPayload || readForm());
+    const html = buildScreenerMetricsView(state.result, state.screenRow, state.lastPayload || readForm());
+    stockInfoEl.innerHTML = state.resultLoading
+      ? '<div class="grid-loading-bar muted">正在更新指标…</div>' + html
+      : html;
   }
 
   async function fetchStockInfo(payload) {
@@ -489,6 +485,7 @@ export function mount(root, ctx) {
 
   form.addEventListener('input', renderSummaryBoard);
   form.addEventListener('change', renderSummaryBoard);
+  renderStockInfo();
   renderSummaryBoard();
 
   form.addEventListener('submit', (event) => {
