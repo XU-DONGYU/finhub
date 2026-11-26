@@ -303,18 +303,42 @@ def _sub_scores_stock(m: dict[str, Any], pool: dict[str, dict[int, float]]) -> d
     )
     adx_score = clamp((30.0 - adx) / 20.0, 0.0, 1.0) if adx is not None else 0.5
     slope_score = clamp(1.0 - abs(slope) / 0.10, 0.0, 1.0) if slope is not None else 0.5
+    close, p20, p80 = m.get("close"), m.get("p20"), m.get("p80")
+    if (
+        close is not None and p20 is not None and p80 is not None
+        and math.isfinite(close) and math.isfinite(p20) and math.isfinite(p80)
+        and p80 > p20
+    ):
+        pos_ratio = (close - p20) / (p80 - p20)
+        if pos_ratio <= 0.65:
+            # 处于箱体中下沿（含略低于 P20 的左侧低吸区）：不惩罚，低于 P20 过多再温和衰减
+            pos_score = clamp(1.0 - max(-0.5 - pos_ratio, 0.0), 0.3, 1.0)
+        elif pos_ratio <= 1.0:
+            pos_score = clamp(1.0 - (pos_ratio - 0.65) / 0.35 * 0.4, 0.6, 1.0)
+        else:
+            # 高于 P80：追高风险随偏离度线性衰减
+            pos_score = clamp(0.6 - (pos_ratio - 1.0) * 1.2, 0.0, 0.6)
+    else:
+        pos_score = 0.5
     stability = mean_score(
         adx_score,
         slope_score,
         range_score(ch_width, 0.15, 0.50),
         clamp((cross or 0) / 10.0, 0.0, 1.0),
+        pos_score,
     )
     amount_rank = _rank_of(pool, "avg_amount", sid) if amount is not None else 0.5
+    is_etf = m.get("asset") in ("etf", "us_etf")
     if turnover is not None:
-        turnover_score = clamp(1.0 - abs(turnover - 0.03) / 0.07, 0.0, 1.0)
+        ideal_turnover = 0.015 if is_etf else 0.03
+        turnover_score = clamp(1.0 - abs(turnover - ideal_turnover) / 0.07, 0.0, 1.0)
     else:
         turnover_score = 0.6
-    liquidity = 0.7 * amount_rank + 0.3 * turnover_score
+    liquidity = (
+        0.85 * amount_rank + 0.15 * turnover_score
+        if is_etf
+        else 0.7 * amount_rank + 0.3 * turnover_score
+    )
     return {
         "mean_reversion": mean_reversion,
         "volatility": volatility,

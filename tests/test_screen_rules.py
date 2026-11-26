@@ -453,3 +453,11 @@ def test_plan_tick_alignment_and_lot_affordability():
     assert etf_res["plan"]["tick_size"] == 0.001
     assert etf_res["plan"]["lot_affordable"] is True
     assert etf_res["plan"]["shares_per_grid"] >= 100
+
+
+def test_price_position_favors_mid_low_box_over_chasing_high():
+    low_pos = _stock_item(symbol_id=10, code="600001", close=10.0, p20=9.6, p80=11.2)
+    high_pos = _stock_item(symbol_id=11, code="600002", close=12.2, p20=9.6, p80=11.2)
+    res = rules.evaluate_pool("stock", [low_pos, high_pos])
+    assert res[0]["score_detail"]["stability"] > res[1]["score_detail"]["stability"]
+    assert res[0]["score"] > res[1]["score"]
