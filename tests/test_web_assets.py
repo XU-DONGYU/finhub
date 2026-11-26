@@ -14,6 +14,7 @@ CSS = WEB / "static" / "css" / "app.css"
 JS_DIR = WEB / "static" / "js"
 PAGES = JS_DIR / "pages"
 ROUTES = ["overview", "screener", "grid", "backtest", "track", "overlap", "ops"]
+NAV_ROUTES = ["overview", "screener", "grid", "track", "overlap", "ops"]
 PAGE_FILES = [PAGES / f"{name}.js" for name in ROUTES]
 
 
@@ -92,7 +93,7 @@ def test_all_routes_registered_and_linked():
     for route in ROUTES:
         assert re.search(rf"^\s{{2}}{route}:\s*\{{", main, re.MULTILINE), f"main.js 未注册路由 {route}"
     html = _read(INDEX)
-    for route in ROUTES:
+    for route in NAV_ROUTES:
         assert f'href="#/{route}"' in html, f"index.html 导航缺少 #/{route}"
 
 
@@ -121,6 +122,15 @@ def test_router_parses_query_params():
     assert "URLSearchParams" in router, "router.js 需要用 URLSearchParams 解析 #/grid?code=..."
     assert "params:" in router and "params," in router, "ctx 需要暴露 params"
     assert "backtest: '5分钟回测'" in router, "ROUTE_TITLES 缺少 backtest 标题"
+
+
+def test_grid_page_integrates_backtest_and_grouped_inputs():
+    grid_js = _read(PAGES / "grid.js")
+    assert "from './backtest.js'" in grid_js
+    assert "grid-mode-tabs" in grid_js
+    assert "grid-form-sections" in grid_js
+    assert "grid-5m-workspace" in grid_js
+    assert 'data-action="switch-5m"' in grid_js
 
 
 def test_backtest_page_is_independent_and_uses_contract():
@@ -258,7 +268,7 @@ def test_grid_page_embedded_5m_backtest():
     assert "api.backtest5mRun(" in grid, "网格分析页缺少内嵌 5 分钟回测调用"
     assert "backtestEquityChart" in grid, "内嵌回测缺少权益曲线"
     assert "继承参数" in grid and "gap_pct" in grid and "atr_pct" in grid, "内嵌回测必须展示继承参数与 k 推导"
-    assert "打开完整参数高原" in grid and "backtest?code=" in grid, "缺少打开独立参数高原的链接"
+    assert 'data-action="switch-5m"' in grid, "缺少切换到页内 5 分钟回测与参数高原的按钮"
     assert "backtest5mRun(" in api_js
     # 内嵌回测必须由用户点击触发，不能在 autorun 流程里自动跑。
     assert "不会自动运行" in grid or "不要自动跑" in grid or "手动点击" in grid

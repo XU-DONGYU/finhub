@@ -17,7 +17,10 @@ const routes = {
   overview: { title: '总览', mount: overviewPage.mount },
   screener: { title: '网格筛选', mount: screenerPage.mount },
   grid: { title: '网格分析', mount: gridPage.mount },
-  backtest: { title: '5分钟回测', mount: backtestPage.mount },
+  backtest: {
+    title: '网格分析 · 5分钟回测',
+    mount: (outlet, ctx) => gridPage.mount(outlet, { ...ctx, params: { ...(ctx.params || {}), mode: '5m' } }),
+  },
   track: { title: '主力追踪', mount: trackPage.mount },
   overlap: { title: 'ETF 重叠', mount: overlapPage.mount },
   ops: { title: '数据与任务', mount: opsPage.mount },

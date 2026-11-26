@@ -15,6 +15,7 @@ import {
 import { gridLadder, equityChart, backtestEquityChart } from '../charts.js';
 import { renderPlateau } from '../plateau.js';
 import { installMemory, saveValue } from '../memory.js';
+import { mount as mountBacktest } from './backtest.js';
 
 const PLATEAU_DEFAULTS = {
   mode: 'dynamic',
@@ -519,7 +520,11 @@ export function mount(root, ctx) {
   const safeCode = /^[A-Za-z0-9._-]{2,12}$/.test(requestedCode) ? requestedCode : '';
   const autorunRequested = String(params.autorun || '') === '1' || params.autorun === true;
 
+  const requestedMode = String(params.mode || '').toLowerCase() === '5m' ? '5m' : 'analysis';
+
   const state = {
+    mode: requestedMode,
+    btMounted: null,
     result: null,
     resultError: null,
     resultLoading: false,
@@ -542,32 +547,64 @@ export function mount(root, ctx) {
 
   root.innerHTML =
     '<div class="page-head">' +
-    '  <div><h1 class="page-title">网格分析</h1>' +
-    '  <p class="page-sub">输入代码与资金，获取中轴、波动率、区间、间距、档位与回测；ATR 归一化参数高原用于寻找稳健的 k 区间。</p></div>' +
+    '  <div><h1 class="page-title">网格分析与 5 分钟回测</h1>' +
+    '  <p class="page-sub">统一工作台：先通过日线网格分析确定区间、格距与档位，再无缝切换至 5 分钟高精度回测、参数高原与 TPE 寻优。</p></div>' +
     '</div>' +
-    '<div id="grid-autorun-note"></div>' +
-    '<section class="card form-card">' +
-    '  <form id="grid-form" class="form-grid" autocomplete="off" novalidate>' +
-    '    <div class="field field-code"><label class="field-label" for="g-code">代码</label>' +
-    '      <input id="g-code" name="code" class="input" type="text" placeholder="如 600000 / 000001" maxlength="12" value="600000" required></div>' +
-    '    <div class="field"><label class="field-label" for="g-capital">总资金（元）</label>' +
-    '      <input id="g-capital" name="capital" class="input" type="number" min="1000" max="100000000" step="1000" value="100000"></div>' +
-    '    <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
-    '      <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
-    '    <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
-    '      <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
-    '    <div class="field"><label class="field-label" for="g-ratio">主网格资金占比</label>' +
-    '      <input id="g-ratio" name="main_ratio" class="input" type="number" min="0.5" max="1" step="0.05" value="0.7"></div>' +
-    '    <div class="field"><label class="field-label" for="g-init">初始底仓（%）</label>' +
-    '      <input id="g-init" name="init_position" class="input" type="number" min="0" max="100" step="5" value="0"></div>' +
-    '    <div class="field"><label class="field-label" for="g-stop">破网止损（%）</label>' +
-    '      <input id="g-stop" name="stop_loss_pct" class="input" type="number" min="0" max="50" step="1" value="5"></div>' +
-    '    <div class="field field-actions"><button type="submit" class="btn btn-primary" id="g-submit">开始分析</button></div>' +
-    '  </form>' +
-    '  <p class="form-hint">数据源为后端配置的行情链路（本地日 K 优先）；指标窗口与回测假设由后端决定。0 底仓表示中性启动。</p>' +
-    '</section>' +
-    '<div id="grid-result"></div>' +
-    '<div id="grid-plateau"></div>';
+    '<div class="grid-mode-tabs" role="tablist" aria-label="网格研究模式">' +
+    '  <button type="button" class="grid-mode-tab' + (state.mode === 'analysis' ? ' is-active' : '') + '" role="tab" aria-selected="' + (state.mode === 'analysis' ? 'true' : 'false') + '" data-grid-mode="analysis">日线网格分析 &amp; 区间设计</button>' +
+    '  <button type="button" class="grid-mode-tab' + (state.mode === '5m' ? ' is-active' : '') + '" role="tab" aria-selected="' + (state.mode === '5m' ? 'true' : 'false') + '" data-grid-mode="5m">5 分钟高精度回测 &amp; 参数寻优</button>' +
+    '</div>' +
+    '<div id="grid-analysis-pane"' + (state.mode === 'analysis' ? '' : ' hidden') + '>' +
+    '  <div id="grid-autorun-note"></div>' +
+    '  <section class="card form-card grid-form-card">' +
+    '    <form id="grid-form" class="grid-form-layout" autocomplete="off" novalidate>' +
+    '      <div class="grid-form-sections">' +
+    '        <fieldset class="grid-input-group">' +
+    '          <legend class="grid-group-title">标的配置与资金</legend>' +
+    '          <div class="grid-group-fields grid-group-fields-2">' +
+    '            <div class="field field-code"><label class="field-label" for="g-code">标的代码</label>' +
+    '              <input id="g-code" name="code" class="input" type="text" placeholder="如 600000 / 510300" maxlength="12" value="600000" required></div>' +
+    '            <div class="field"><label class="field-label" for="g-capital">总资金（元）</label>' +
+    '              <input id="g-capital" name="capital" class="input" type="number" min="1000" max="100000000" step="1000" value="100000"></div>' +
+    '          </div>' +
+    '        </fieldset>' +
+    '        <fieldset class="grid-input-group">' +
+    '          <legend class="grid-group-title">交易成本</legend>' +
+    '          <div class="grid-group-fields grid-group-fields-2">' +
+    '            <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
+    '              <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
+    '            <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
+    '              <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
+    '          </div>' +
+    '        </fieldset>' +
+    '        <fieldset class="grid-input-group">' +
+    '          <legend class="grid-group-title">网格与风控</legend>' +
+    '          <div class="grid-group-fields grid-group-fields-3">' +
+    '            <div class="field"><label class="field-label" for="g-ratio">主网格资金占比</label>' +
+    '              <input id="g-ratio" name="main_ratio" class="input" type="number" min="0.5" max="1" step="0.05" value="0.7"></div>' +
+    '            <div class="field"><label class="field-label" for="g-init">初始底仓（%）</label>' +
+    '              <input id="g-init" name="init_position" class="input" type="number" min="0" max="100" step="5" value="0"></div>' +
+    '            <div class="field"><label class="field-label" for="g-stop">破网止损（%）</label>' +
+    '              <input id="g-stop" name="stop_loss_pct" class="input" type="number" min="0" max="50" step="1" value="5"></div>' +
+    '          </div>' +
+    '        </fieldset>' +
+    '      </div>' +
+    '      <div class="grid-form-footer">' +
+    '        <p class="form-hint">数据源为后端配置的行情链路（本地日 K 优先）；0 底仓表示中性启动。</p>' +
+    '        <div class="grid-form-actions">' +
+    '          <button type="button" class="btn" data-action="switch-5m">切换到 5 分钟回测 →</button>' +
+    '          <button type="submit" class="btn btn-primary" id="g-submit">开始分析</button>' +
+    '        </div>' +
+    '      </div>' +
+    '    </form>' +
+    '  </section>' +
+    '  <div id="grid-result"></div>' +
+    '  <div id="grid-plateau"></div>' +
+    '</div>' +
+    '<div id="grid-5m-workspace"' + (state.mode === '5m' ? '' : ' hidden') + '></div>';
+
+  const analysisPane = root.querySelector('#grid-analysis-pane');
+  const btWorkspace = root.querySelector('#grid-5m-workspace');
 
   const form = root.querySelector('#grid-form');
   const resultEl = root.querySelector('#grid-result');
@@ -699,8 +736,8 @@ export function mount(root, ctx) {
     const buttonLabel = state.bt5m.loading ? '回测中…' : '运行 5 分钟回测';
     const button = '<button type="button" class="btn btn-primary" data-action="bt5m-run"' +
       (state.bt5m.loading ? ' disabled' : '') + '>' + esc(buttonLabel) + '</button>';
-    const link = '<a class="btn" href="#/backtest?code=' + encodeURIComponent(p.code) +
-      '" title="打开独立 5 分钟回测页，运行完整参数高原">打开完整参数高原 →</a>';
+    const link = '<button type="button" class="btn" data-action="switch-5m" ' +
+      'title="切换到页内 5 分钟回测与参数高原工作台">打开完整 5 分钟回测 &amp; 参数高原 →</button>';
     slot.innerHTML = sectionCard({
       title: '5分钟回测（继承上方参数）',
       subtitle: 'k 由主网格 gap% ÷ ATR% 推导；参数全部继承上方分析，不会自动运行',
@@ -963,9 +1000,49 @@ export function mount(root, ctx) {
   form.addEventListener('input', updateBt5mFormNote);
   form.addEventListener('change', updateBt5mFormNote);
 
+  function ensureBacktestMounted() {
+    if (!btWorkspace) return;
+    const current = readForm();
+    const syncCode = (current.code || safeCode || '').trim();
+    if (!state.btMounted) {
+      state.btMounted = mountBacktest(btWorkspace, {
+        ...ctx,
+        params: { ...(ctx && ctx.params ? ctx.params : {}), ...(syncCode ? { code: syncCode } : {}) },
+      });
+    } else if (syncCode) {
+      const btCodeInput = btWorkspace.querySelector('#bt-code, select[name="code"], input[name="code"]');
+      if (btCodeInput && btCodeInput.value !== syncCode) {
+        btCodeInput.value = syncCode;
+        btCodeInput.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+  }
+
+  function switchMode(mode) {
+    const next = mode === '5m' ? '5m' : 'analysis';
+    state.mode = next;
+    root.querySelectorAll('.grid-mode-tab[data-grid-mode]').forEach((btn) => {
+      const active = btn.getAttribute('data-grid-mode') === next;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    if (analysisPane) analysisPane.hidden = next !== 'analysis';
+    if (btWorkspace) btWorkspace.hidden = next !== '5m';
+    if (next === '5m') ensureBacktestMounted();
+  }
+
   root.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+    const modeTab = target.closest('[data-grid-mode]');
+    if (modeTab) {
+      switchMode(modeTab.getAttribute('data-grid-mode'));
+      return;
+    }
+    if (target.closest('[data-action="switch-5m"]')) {
+      switchMode('5m');
+      return;
+    }
     if (target.closest('[data-action="bt5m-run"]')) {
       runBt5m();
       return;
@@ -981,6 +1058,9 @@ export function mount(root, ctx) {
 
   resetResult();
   renderPlateauPanel();
+  if (state.mode === '5m') {
+    ensureBacktestMounted();
+  }
 
   // #/grid?code=002541&autorun=1：自动填代码 + 自动分析一次；5 分钟回测与参数高原都需手动触发。
   if (autorunRequested) {
@@ -1005,6 +1085,10 @@ export function mount(root, ctx) {
   return {
     destroy() {
       routeMemory.destroy();
+      if (state.btMounted && typeof state.btMounted.destroy === 'function') {
+        state.btMounted.destroy();
+        state.btMounted = null;
+      }
       // 路由 signal 负责中止请求。
     },
   };
