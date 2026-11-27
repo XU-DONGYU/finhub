@@ -82,7 +82,12 @@ class Database:
         with self.read() as conn:
             for t in tables:
                 try:
-                    out[t] = int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+                    # O(1) B-tree rightmost lookup: tables >50k rows skip full-table COUNT(*) scan.
+                    max_id = int(conn.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {t}").fetchone()[0])
+                    if max_id <= 50_000:
+                        out[t] = int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+                    else:
+                        out[t] = max_id
                 except sqlite3.Error:
                     out[t] = 0
         return out

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import threading
 import time
 
@@ -79,7 +80,7 @@ def source_list(repos: Repos) -> list[dict]:
 
 
 _CACHE_LOCK = threading.Lock()
-_COUNTS_TTL_SECONDS = 30.0
+_COUNTS_TTL_SECONDS = 300.0
 _COUNTS_CACHE: dict[str, tuple[float, dict[str, int]]] = {}
 _INTRADAY_CACHE: dict[str, tuple[int, int, dict]] = {}
 
@@ -108,11 +109,22 @@ def intraday_cache_status(settings: Settings | None = None, *, refresh: bool = F
         return {"exists": False, "path": str(path), "size_mb": 0.0, "codes_5m": 0}
     stat = path.stat()
     key = str(path)
+    stats_file = path.with_name(path.name + ".stats.json")
     if not refresh:
         with _CACHE_LOCK:
             hit = _INTRADAY_CACHE.get(key)
             if hit and hit[0] == stat.st_mtime_ns and hit[1] == stat.st_size:
                 return dict(hit[2])
+        try:
+            if stats_file.exists():
+                saved = json.loads(stats_file.read_text(encoding="utf-8"))
+                if saved.get("mtime_ns") == stat.st_mtime_ns and saved.get("size") == stat.st_size:
+                    payload = dict(saved["data"])
+                    with _CACHE_LOCK:
+                        _INTRADAY_CACHE[key] = (stat.st_mtime_ns, stat.st_size, dict(payload))
+                    return payload
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     size_mb = round(stat.st_size / (1024 * 1024), 2)
     codes_5m = 0
     bars_5m = 0
@@ -145,6 +157,13 @@ def intraday_cache_status(settings: Settings | None = None, *, refresh: bool = F
     }
     with _CACHE_LOCK:
         _INTRADAY_CACHE[key] = (stat.st_mtime_ns, stat.st_size, dict(result))
+    try:
+        stats_file.write_text(
+            json.dumps({"mtime_ns": stat.st_mtime_ns, "size": stat.st_size, "data": result}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
     return result
 
 
