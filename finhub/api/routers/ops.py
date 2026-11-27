@@ -17,10 +17,10 @@ router = APIRouter(tags=["ops"])
 
 
 @router.get("/ops/status")
-def status(repos: Repos = Depends(get_repos), db: Database = Depends(get_db),
+def status(refresh: bool = Query(False), repos: Repos = Depends(get_repos), db: Database = Depends(get_db),
            settings: Settings = Depends(get_settings_dep)) -> dict:
     job_service.cleanup_stale_running_jobs(repos)
-    return envelope(ops_service.status(repos, db, settings=settings))
+    return envelope(ops_service.status(repos, db, settings=settings, refresh=refresh))
 
 
 @router.get("/ops/sources")
@@ -30,6 +30,7 @@ def sources(repos: Repos = Depends(get_repos)) -> dict:
 
 @router.get("/ops/jobs")
 def jobs(limit: int = 20, repos: Repos = Depends(get_repos)) -> dict:
+    job_service.cleanup_stale_running_jobs(repos)
     return envelope({"jobs": repos.ops.jobs(max(1, min(limit, 100)))})
 
 

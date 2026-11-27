@@ -285,8 +285,12 @@ export const api = {
     return get('overlap/members', params, options);
   },
 
-  opsStatus(options) {
-    return get('ops/status', null, { timeoutMs: 60000, ...options });
+  opsStatus(options, query) {
+    return get('ops/status', query || null, { timeoutMs: 60000, ...options });
+  },
+
+  opsJobs(limit = 20, options) {
+    return get('ops/jobs', { limit }, { timeoutMs: 15000, ...options });
   },
 
   triggerJob(name, options) {

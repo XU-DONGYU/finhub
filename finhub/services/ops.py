@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import threading
+import time
 
 from ..api.deps import get_registry
 from ..config import Settings, get_settings
@@ -60,7 +62,27 @@ def source_list(repos: Repos) -> list[dict]:
     return out
 
 
-def intraday_cache_status(settings: Settings | None = None) -> dict:
+_CACHE_LOCK = threading.Lock()
+_COUNTS_TTL_SECONDS = 30.0
+_COUNTS_CACHE: dict[str, tuple[float, dict[str, int]]] = {}
+_INTRADAY_CACHE: dict[str, tuple[int, int, dict]] = {}
+
+
+def _cached_counts(db, *, refresh: bool = False) -> dict[str, int]:
+    key = str(getattr(db, "path", "default"))
+    now = time.monotonic()
+    if not refresh:
+        with _CACHE_LOCK:
+            hit = _COUNTS_CACHE.get(key)
+            if hit and (now - hit[0]) < _COUNTS_TTL_SECONDS:
+                return dict(hit[1])
+    counts = db.counts()
+    with _CACHE_LOCK:
+        _COUNTS_CACHE[key] = (time.monotonic(), dict(counts))
+    return counts
+
+
+def intraday_cache_status(settings: Settings | None = None, *, refresh: bool = False) -> dict:
     """读取 5 分钟回测缓存库（intraday.sqlite3）体量与覆盖概况。"""
     import sqlite3
 
@@ -68,7 +90,14 @@ def intraday_cache_status(settings: Settings | None = None) -> dict:
     path = cfg.intraday_cache_path
     if not path.exists():
         return {"exists": False, "path": str(path), "size_mb": 0.0, "codes_5m": 0}
-    size_mb = round(path.stat().st_size / (1024 * 1024), 2)
+    stat = path.stat()
+    key = str(path)
+    if not refresh:
+        with _CACHE_LOCK:
+            hit = _INTRADAY_CACHE.get(key)
+            if hit and hit[0] == stat.st_mtime_ns and hit[1] == stat.st_size:
+                return dict(hit[2])
+    size_mb = round(stat.st_size / (1024 * 1024), 2)
     codes_5m = 0
     bars_5m = 0
     min_day = None
@@ -89,7 +118,7 @@ def intraday_cache_status(settings: Settings | None = None) -> dict:
             conn.close()
     except sqlite3.Error:
         pass
-    return {
+    result = {
         "exists": True,
         "path": str(path),
         "size_mb": size_mb,
@@ -98,10 +127,13 @@ def intraday_cache_status(settings: Settings | None = None) -> dict:
         "start_day": min_day,
         "end_day": max_day,
     }
+    with _CACHE_LOCK:
+        _INTRADAY_CACHE[key] = (stat.st_mtime_ns, stat.st_size, dict(result))
+    return result
 
 
-def status(repos: Repos, db, settings: Settings | None = None) -> dict:
-    counts = db.counts()
+def status(repos: Repos, db, settings: Settings | None = None, *, refresh: bool = False) -> dict:
+    counts = _cached_counts(db, refresh=refresh)
     jobs = repos.ops.jobs(20)
     assets = {a: repos.screen.state(a) for a in screen_config.ASSETS}
     stale = []
@@ -123,7 +155,7 @@ def status(repos: Repos, db, settings: Settings | None = None) -> dict:
         "server_time": now_iso(),
         "db_ok": True,
         "db_size_mb": db.size_mb(),
-        "intraday_cache": intraday_cache_status(settings),
+        "intraday_cache": intraday_cache_status(settings, refresh=refresh),
         "sources": source_list(repos),
         "jobs": jobs,
         "counts": counts,

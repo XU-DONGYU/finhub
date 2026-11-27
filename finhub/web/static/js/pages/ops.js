@@ -533,6 +533,39 @@ export function mount(root, ctx) {
     }
   }
 
+  function refreshOpenRunningLog() {
+    if (state.activeLog && state.activeLog.job_id != null && !state.logLoading) {
+      const currentJob = arr(state.status && state.status.jobs).find((j) => j && String(j.id) === String(state.activeLog.job_id));
+      if (currentJob && ['running', 'queued'].includes(String(currentJob.status).toLowerCase())) {
+        loadJobLog(state.activeLog.job_id);
+      }
+    }
+  }
+
+  async function pollJobs() {
+    if (ctx.signal.aborted) return;
+    try {
+      const { data } = await api.opsJobs(20, { signal: ctx.signal });
+      if (ctx.signal.aborted) return;
+      const nextJobs = arr(data && data.jobs);
+      if (state.status) {
+        state.status.jobs = nextJobs;
+        renderSummary();
+        renderJobs();
+      }
+      refreshOpenRunningLog();
+      const stillActive = nextJobs.some((job) => job && ['running', 'queued'].includes(String(job.status).toLowerCase()));
+      if (stillActive) {
+        schedulePollIfNeeded();
+      } else {
+        loadStatus(true, true);
+      }
+    } catch (error) {
+      if (isAbortError(error)) return;
+      schedulePollIfNeeded();
+    }
+  }
+
   function schedulePollIfNeeded() {
     if (state.pollTimer) {
       clearTimeout(state.pollTimer);
@@ -541,11 +574,11 @@ export function mount(root, ctx) {
     const jobs = state.status ? arr(state.status.jobs) : [];
     const hasActive = jobs.some((job) => job && ['running', 'queued'].includes(String(job.status).toLowerCase()));
     if (hasActive && !ctx.signal.aborted) {
-      state.pollTimer = setTimeout(() => loadStatus(true), 3000);
+      state.pollTimer = setTimeout(pollJobs, 3000);
     }
   }
 
-  async function loadStatus(silent = false) {
+  async function loadStatus(silent = false, forceRefresh = false) {
     const seq = ++state.seq;
     state.statusLoading = true;
     state.statusError = null;
@@ -560,7 +593,8 @@ export function mount(root, ctx) {
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const { data, meta } = await api.opsStatus({ signal: ctx.signal, timeoutMs: 60000 });
+        const query = forceRefresh ? { refresh: 1 } : null;
+        const { data, meta } = await api.opsStatus({ signal: ctx.signal, timeoutMs: 60000 }, query);
         if (seq !== state.seq) return;
         state.status = isObj(data) ? data : {};
         state.meta = meta;
@@ -595,19 +629,14 @@ export function mount(root, ctx) {
     state.statusLoading = false;
     renderAll();
     schedulePollIfNeeded();
-    if (state.activeLog && state.activeLog.job_id != null && !state.logLoading) {
-      const currentJob = arr(state.status && state.status.jobs).find((j) => j && String(j.id) === String(state.activeLog.job_id));
-      if (currentJob && ['running', 'queued'].includes(String(currentJob.status).toLowerCase())) {
-        loadJobLog(state.activeLog.job_id);
-      }
-    }
+    refreshOpenRunningLog();
   }
 
   root.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
     if (target.closest('[data-action="refresh"]')) {
-      loadStatus();
+      loadStatus(false, true);
       return;
     }
     const logBtn = target.closest('[data-action="job-log"]');
