@@ -11,7 +11,6 @@ from typing import Any, Protocol
 import requests
 
 from ..config import get_settings
-from ..errors import ValidationError
 from ..parsing.symbols import infer_asset, normalize_code
 
 TENCENT_MKLINE = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"

@@ -8,7 +8,6 @@ import { setServiceStatus, setGlobalDates, setStaleFlag, toast } from './ui.js';
 import * as overviewPage from './pages/overview.js';
 import * as screenerPage from './pages/screener.js';
 import * as gridPage from './pages/grid.js';
-import * as backtestPage from './pages/backtest.js';
 import * as trackPage from './pages/track.js';
 import * as overlapPage from './pages/overlap.js';
 import * as opsPage from './pages/ops.js';

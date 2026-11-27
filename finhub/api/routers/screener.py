@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from ...core import screen_config
 from ...db.repositories import Repos
-from ...errors import NotFoundError, ValidationError
+from ...errors import ValidationError
 from ...services import screening
 from ..deps import get_repos
 from ..helpers import envelope, paginate

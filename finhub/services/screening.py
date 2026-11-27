@@ -7,7 +7,7 @@ import time
 from typing import Iterable
 
 from ..core import indicators_stats, metrics_canonical, screen_config, screen_rules
-from ..db.repositories import Repos, loads, now_iso
+from ..db.repositories import Repos, now_iso
 from ..errors import DataUnavailableError, NotFoundError
 
 log = logging.getLogger(__name__)

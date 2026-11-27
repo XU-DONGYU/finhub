@@ -1,15 +1,13 @@
 """主力追踪用例：ETF 申赎物化 + 指数重叠物化 + 龙虎榜。"""
 from __future__ import annotations
 
-import datetime as dt
 import logging
 from typing import Any
 
 from ..api.deps import get_registry
 from ..core import etf_flow, main_force, overlap
-from ..db.repositories import Repos, dumps, loads, now_iso
+from ..db.repositories import Repos, now_iso
 from ..errors import DataUnavailableError, NotFoundError
-from ..parsing.symbols import infer_exchange
 
 log = logging.getLogger(__name__)
 
@@ -104,10 +102,6 @@ def rebuild_overlap(repos: Repos) -> dict:
     if len(codes) < 2:
         raise DataUnavailableError("指数权重不足，无法计算重叠")
     pairs = overlap.compute_pairs(snaps, codes, weight_date=weight_date)
-    matrices = {
-        "smin": overlap.compute_matrix(snaps, pairs, codes),
-        "count": overlap.compute_matrix(snaps, pairs, codes),
-    }
     # count/jac 矩阵在 compute_matrix 内同时返回，拆成独立 mode 便于前端切换
     matrix = overlap.compute_matrix(snaps, pairs, codes)
     matrices = {

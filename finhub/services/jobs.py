@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from ..config import Settings
-from ..db.repositories import Repos, now_iso
+from ..db.repositories import Repos
 from ..errors import ConflictError, ValidationError
 from . import screening, sync as sync_service, tracking
 

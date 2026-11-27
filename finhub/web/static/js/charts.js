@@ -934,64 +934,6 @@ export function backtestEquityChart({ equity = [], capital, digits = 2 } = {}) {
   return { html, mount };
 }
 
-/* ------------------------------------------------------------------ 分组柱状图 */
-
-/**
- * 横向分组柱状图（正负发散）。
- * @param {{items:{label:string,value:number,sub?:string}[], unit?:string, height?:number}} options
- */
-export function groupBars({ items = [], unit = '亿元', height } = {}) {
-  const rows = arrayOf(items)
-    .filter((item) => isNum(item.value))
-    .sort((a, b) => b.value - a.value);
-  if (!rows.length) return emptyChart('当前口径下没有可展示的分组数据');
-
-  const W = 760;
-  const rowH = 34;
-  const H = height || Math.max(180, rows.length * rowH + 46);
-  const L = 152;
-  const R = 84;
-  const T = 16;
-  const B = 30;
-  const plotW = W - L - R;
-  const maxAbs = Math.max(...rows.map((item) => Math.abs(item.value)), 1);
-  const zeroX = L + plotW / 2;
-  const xOf = (value) => zeroX + (value / maxAbs) * (plotW / 2) * 0.9;
-  const valueX = W - R + 10;
-
-  const rowsHtml = rows.map((item, index) => {
-    const y = T + index * rowH + 8;
-    const x = xOf(item.value);
-    const left = Math.min(zeroX, x);
-    const width = Math.max(1.5, Math.abs(x - zeroX));
-    const tone = item.value >= 0 ? 'up' : 'down';
-    const label = item.label + (item.sub ? ' · ' + item.sub : '');
-    return '<g class="flow-bar-group">' +
-      '<title>' + esc(item.label + '：' + item.value.toFixed(2) + unit) + '</title>' +
-      '<text class="flow-label" x="' + (L - 10) + '" y="' + (y + 11) + '" text-anchor="end">' + esc(label) + '</text>' +
-      '<rect class="flow-bar is-' + tone + '" x="' + left.toFixed(1) + '" y="' + y + '" width="' + width.toFixed(1) +
-      '" height="16" rx="2"></rect>' +
-      '<text class="flow-value is-' + tone + '" x="' + valueX + '" y="' + (y + 11) + '" text-anchor="start">' +
-      (item.value > 0 ? '+' : '') + item.value.toFixed(2) + '</text>' +
-      '</g>';
-  }).join('');
-
-  const tickValues = [maxAbs, maxAbs / 2, 0, -maxAbs / 2, -maxAbs];
-  const ticks = tickValues.map((value) => {
-    const x = xOf(value);
-    return '<line class="chart-grid" x1="' + x.toFixed(1) + '" x2="' + x.toFixed(1) + '" y1="' + T + '" y2="' + (H - B) + '"></line>' +
-      '<text class="chart-axis-text" x="' + x.toFixed(1) + '" y="' + (H - 10) + '" text-anchor="middle">' + value.toFixed(1) + '</text>';
-  }).join('');
-
-  return {
-    html: '<div class="chart-wrap flow-chart">' +
-      '<svg class="chart-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="分组净申赎柱状图（单位：' + esc(unit) + '）">' +
-      ticks + '<line class="flow-zero" x1="' + zeroX.toFixed(1) + '" x2="' + zeroX.toFixed(1) + '" y1="' + T + '" y2="' + (H - B) + '"></line>' +
-      rowsHtml +
-      '</svg></div>',
-  };
-}
-
 /* ------------------------------------------------------------------ 热力图 */
 
 function bucketOf(value, min, max) {
@@ -1096,48 +1038,6 @@ export function heatmap({
       (yTitle ? '<text class="chart-axis-title" x="' + (left - 10) + '" y="' + (top - 16) + '" text-anchor="end">' + esc(yTitle) + '</text>' : '') +
       '</svg>' + legend + '</div>',
   };
-}
-
-/* ------------------------------------------------------------------ 韦恩图 */
-
-/**
- * 两个集合的韦恩示意。counts 均可缺失，缺失时以等大圆表示。
- */
-export function vennDiagram({ aLabel, bLabel, inter, onlyA, onlyB, aText, bText, interText } = {}) {
-  const aCount = isNum(onlyA) ? onlyA : 0;
-  const bCount = isNum(onlyB) ? onlyB : 0;
-  const iCount = isNum(inter) ? inter : 0;
-  const sizeA = aCount + iCount;
-  const sizeB = bCount + iCount;
-  const maxSize = Math.max(sizeA, sizeB, 1);
-  const radiusA = 62 + 46 * Math.sqrt(sizeA / maxSize || 0);
-  const radiusB = 62 + 46 * Math.sqrt(sizeB / maxSize || 0);
-  const W = 640;
-  const H = 320;
-  const cxA = 248;
-  const cxB = 392;
-  const cy = 158;
-  const labelA = aText || aLabel || 'A';
-  const labelB = bText || bLabel || 'B';
-  const leftValue = isNum(onlyA) ? onlyA.toLocaleString('zh-CN') : '—';
-  const rightValue = isNum(onlyB) ? onlyB.toLocaleString('zh-CN') : '—';
-  const interValue = isNum(inter) ? inter.toLocaleString('zh-CN') : (interText || '—');
-
-  const html = '<div class="chart-wrap venn-chart">' +
-    '<svg class="chart-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc('集合重叠：' + labelA + ' 与 ' + labelB) + '">' +
-    '<circle class="venn-circle is-a" cx="' + cxA + '" cy="' + cy + '" r="' + radiusA.toFixed(1) + '"></circle>' +
-    '<circle class="venn-circle is-b" cx="' + cxB + '" cy="' + cy + '" r="' + radiusB.toFixed(1) + '"></circle>' +
-    '<text class="venn-name is-a" x="' + (cxA - 76) + '" y="' + (cy - 104) + '" text-anchor="middle">' + esc(labelA) + '</text>' +
-    '<text class="venn-name is-b" x="' + (cxB + 76) + '" y="' + (cy - 104) + '" text-anchor="middle">' + esc(labelB) + '</text>' +
-    '<text class="venn-count" x="' + (cxA - 64) + '" y="' + (cy + 6) + '" text-anchor="middle">' + esc(leftValue) + '</text>' +
-    '<text class="venn-count" x="' + (cxB + 64) + '" y="' + (cy + 6) + '" text-anchor="middle">' + esc(rightValue) + '</text>' +
-    '<text class="venn-count inter" x="' + ((cxA + cxB) / 2) + '" y="' + (cy + 6) + '" text-anchor="middle">' + esc(interValue) + '</text>' +
-    '<text class="venn-sub" x="' + (cxA - 64) + '" y="' + (cy + 26) + '" text-anchor="middle">仅 ' + esc(aLabel || 'A') + '</text>' +
-    '<text class="venn-sub" x="' + (cxB + 64) + '" y="' + (cy + 26) + '" text-anchor="middle">仅 ' + esc(bLabel || 'B') + '</text>' +
-    '<text class="venn-sub" x="' + ((cxA + cxB) / 2) + '" y="' + (cy + 26) + '" text-anchor="middle">交集</text>' +
-    '</svg></div>';
-
-  return { html };
 }
 
 /* ------------------------------------------------------------------ 重叠集合比例条与板块分布图 */
