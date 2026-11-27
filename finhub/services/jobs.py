@@ -152,8 +152,6 @@ def run_job(job_id: int, name: str, *, repos: Repos, db, settings: Settings) -> 
             result = screening.run_screen(repos, trigger=f"job:{job_id}")
             result["live_bars"] = live
         elif name == "track":
-            sync_service.sync_ashare(db, settings.legacy_ashare_db,
-                                     settings.legacy_ashare_www, repos)
             result = tracking.rebuild_all(repos)
         elif name == "dragon":
             result = tracking.dragon_tiger_sync(repos)
@@ -163,9 +161,7 @@ def run_job(job_id: int, name: str, *, repos: Repos, db, settings: Settings) -> 
             db.backup(dest)
             result = {"backup": str(dest)}
         elif name == "all":
-            result = sync_service.sync_all(
-                db, repos,
-                ashare_db=settings.legacy_ashare_db, ashare_www=settings.legacy_ashare_www)
+            result = sync_service.sync_all(db, repos)
         else:  # pragma: no cover
             result = {"ok": False}
         repos.ops.finish_job(job_id, "success", stats=result)

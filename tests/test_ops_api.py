@@ -141,13 +141,17 @@ def test_notify_preview_and_send(ops_client, monkeypatch):
     assert called["url"] == "https://example.invalid/hook"
 
 
-def test_ops_status_filters_legacy_screener_source(ops_client):
+def test_ops_status_filters_legacy_sources(ops_client):
     client, repos, _settings = ops_client
     repos.ops.set_source("legacy:screener", "旧筛选器日K", kind="legacy", data_date="2026-10-01", ok=True)
+    repos.ops.set_source("sse_share", "上海证券交易所 ETF 份额", kind="official", data_date="2026-10-01", ok=True)
+    repos.ops.set_source("csi_weight", "中证指数月末权重", kind="official", data_date="2026-10-01", ok=True)
     repos.ops.set_source("tencent:bars:etf", "腾讯日K etf", kind="market", data_date="2026-11-26", ok=True)
 
     r = client.get("/api/v1/ops/status")
     assert r.status_code == 200
     ids = [s["id"] for s in r.json()["data"]["sources"]]
     assert "legacy:screener" not in ids
+    assert "sse_share" not in ids
+    assert "csi_weight" not in ids
     assert "tencent:bars:etf" in ids

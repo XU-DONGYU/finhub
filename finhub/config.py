@@ -48,11 +48,6 @@ class Settings:
     backup_dir: Path = Path("data/backup")
     web_root: Path = Path("finhub/web")
 
-    # 过渡期旧库路径（同步管线读取；不暴露给前端）
-    legacy_screener_db: str = "/srv/grid-screener/data/grid_screener.db"
-    legacy_ashare_db: str = "/srv/ashare/state/ashare.db"
-    legacy_ashare_www: str = "/srv/ashare/www/ashare/data"
-
     request_timeout: float = 12.0
     quote_cache_ttl: int = 30
     kline_cache_ttl: int = 300
@@ -101,10 +96,6 @@ class Settings:
             db_path=Path(_env("FINHUB_DB", str(data_dir / "finhub.db"))).resolve(),
             backup_dir=Path(_env("FINHUB_BACKUP_DIR", str(data_dir / "backup"))).resolve(),
             web_root=Path(_env("FINHUB_WEB_ROOT", str(base / "finhub" / "web"))).resolve(),
-            legacy_screener_db=_env("FINHUB_LEGACY_SCREENER_DB",
-                                    "/srv/grid-screener/data/grid_screener.db"),
-            legacy_ashare_db=_env("FINHUB_LEGACY_ASHARE_DB", "/srv/ashare/state/ashare.db"),
-            legacy_ashare_www=_env("FINHUB_LEGACY_ASHARE_WWW", "/srv/ashare/www/ashare/data"),
             request_timeout=_env_float("FINHUB_REQUEST_TIMEOUT", 12.0),
             quote_cache_ttl=_env_int("FINHUB_QUOTE_TTL", 30),
             kline_cache_ttl=_env_int("FINHUB_KLINE_TTL", 300),

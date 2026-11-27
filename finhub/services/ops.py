@@ -39,6 +39,17 @@ def health(repos: Repos, db) -> dict:
     }
 
 
+_LEGACY_SOURCE_IDS = frozenset({
+    "legacy:screener",
+    "sse_share",
+    "szse_share",
+    "fund_nav",
+    "csi_weight",
+    "cni_weight",
+    "csi_cons",
+})
+
+
 def source_list(repos: Repos) -> list[dict]:
     stored = {s["source_id"]: s for s in repos.ops.sources()}
     try:
@@ -47,7 +58,7 @@ def source_list(repos: Repos) -> list[dict]:
         live = {}
     out = []
     for sid in sorted(set(stored) | set(live)):
-        if sid == "legacy:screener":
+        if sid in _LEGACY_SOURCE_IDS:
             continue
         base = stored.get(sid, {})
         state = live.get(sid, {})
