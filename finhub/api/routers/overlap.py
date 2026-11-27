@@ -43,8 +43,9 @@ def members(a: str = Query(..., min_length=6, max_length=6),
             belong: str = Query("both"), page: int = Query(1, ge=1),
             page_size: int = Query(50, ge=10, le=200),
             weight_date: str | None = Query(None),
+            q: str | None = Query(None, max_length=32),
             repos: Repos = Depends(get_repos)) -> dict:
     if belong not in ("both", "a", "b", "all"):
         raise ValidationError("belong 必须是 both / a / b / all")
-    data = tracking.overlap_members(repos, a, b, belong, page, page_size, weight_date)
+    data = tracking.overlap_members(repos, a, b, belong, page, page_size, weight_date, q=q)
     return envelope(data, as_of=data.get("weight_date"))

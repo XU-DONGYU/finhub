@@ -273,12 +273,16 @@ export const api = {
     return get('overlap/indices', null, options);
   },
 
-  overlapPairs(a, b, options) {
-    return get('overlap/pairs', { a, b }, options);
+  overlapPairs(a, b, options, weightDate) {
+    const params = { a, b };
+    if (weightDate) params.weight_date = weightDate;
+    return get('overlap/pairs', params, options);
   },
 
-  overlapMatrix(mode, options) {
-    return get('overlap/matrix', { mode }, options);
+  overlapMatrix(mode, options, weightDate) {
+    const params = { mode };
+    if (weightDate) params.weight_date = weightDate;
+    return get('overlap/matrix', params, options);
   },
 
   overlapMembers(params, options) {

@@ -1139,3 +1139,132 @@ export function vennDiagram({ aLabel, bLabel, inter, onlyA, onlyB, aText, bText,
 
   return { html };
 }
+
+/* ------------------------------------------------------------------ 重叠集合比例条与板块分布图 */
+
+/**
+ * 紧凑型水平集合比例条（仅 A / 交集 / 仅 B），用于替代占地过大的韦恩图。
+ */
+export function overlapSetBar({ aName = 'A', bName = 'B', onlyA = 0, inter = 0, onlyB = 0 } = {}) {
+  const a = isNum(onlyA) ? Math.max(0, onlyA) : 0;
+  const i = isNum(inter) ? Math.max(0, inter) : 0;
+  const b = isNum(onlyB) ? Math.max(0, onlyB) : 0;
+  const total = a + i + b;
+  if (!total) {
+    return { html: '<div class="ov-setbar-empty muted">暂无集合构成数据</div>' };
+  }
+  const pctA = (a / total) * 100;
+  const pctI = (i / total) * 100;
+  const pctB = (b / total) * 100;
+  const fmt = (n) => n.toLocaleString('zh-CN');
+  const fmtPct = (p) => p.toFixed(1) + '%';
+
+  const html =
+    '<div class="ov-setbar" role="img" aria-label="' +
+    esc('集合比例：仅 ' + aName + ' ' + fmt(a) + ' 只，交集 ' + fmt(i) + ' 只，仅 ' + bName + ' ' + fmt(b) + ' 只') + '">' +
+    '  <div class="ov-setbar-track">' +
+    (a > 0 ? '<div class="ov-setbar-seg is-a" style="width:' + pctA.toFixed(2) + '%" title="仅 ' + esc(aName) + '：' + fmt(a) + ' 只 (' + fmtPct(pctA) + ')"></div>' : '') +
+    (i > 0 ? '<div class="ov-setbar-seg is-inter" style="width:' + pctI.toFixed(2) + '%" title="交集：' + fmt(i) + ' 只 (' + fmtPct(pctI) + ')"></div>' : '') +
+    (b > 0 ? '<div class="ov-setbar-seg is-b" style="width:' + pctB.toFixed(2) + '%" title="仅 ' + esc(bName) + '：' + fmt(b) + ' 只 (' + fmtPct(pctB) + ')"></div>' : '') +
+    '  </div>' +
+    '  <div class="ov-setbar-legend">' +
+    '    <span class="ov-leg-item"><i class="ov-dot is-a"></i>仅 ' + esc(aName) + ' <b>' + fmt(a) + '</b> <span class="muted">(' + fmtPct(pctA) + ')</span></span>' +
+    '    <span class="ov-leg-item"><i class="ov-dot is-inter"></i>交集 <b>' + fmt(i) + '</b> <span class="muted">(' + fmtPct(pctI) + ')</span></span>' +
+    '    <span class="ov-leg-item"><i class="ov-dot is-b"></i>仅 ' + esc(bName) + ' <b>' + fmt(b) + '</b> <span class="muted">(' + fmtPct(pctB) + ')</span></span>' +
+    '  </div>' +
+    '</div>';
+
+  return { html };
+}
+
+/**
+ * 成分板块分布堆叠条形图（按沪市主板/深市主板/创业板/科创板/北交所等展示仅A/交集/仅B数量）。
+ */
+export function boardCompareChart({ items = [], aName = 'A', bName = 'B' } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) {
+    return { html: '<div class="muted">暂无板块分布数据</div>' };
+  }
+  const maxTotal = Math.max(...list.map((d) => (d.only_a || 0) + (d.inter || 0) + (d.only_b || 0)), 1);
+  const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
+
+  const rowsHtml = list.map((d) => {
+    const a = Number(d.only_a || 0);
+    const i = Number(d.inter || 0);
+    const b = Number(d.only_b || 0);
+    const sum = a + i + b;
+    const wA = (a / maxTotal) * 100;
+    const wI = (i / maxTotal) * 100;
+    const wB = (b / maxTotal) * 100;
+    const tip = `${d.board}：交集 ${fmt(i)} 只 · 仅${aName} ${fmt(a)} 只 · 仅${bName} ${fmt(b)} 只`;
+    return (
+      '<div class="ov-board-row" title="' + esc(tip) + '">' +
+      '  <div class="ov-board-name">' + esc(d.board) + '</div>' +
+      '  <div class="ov-board-track">' +
+      (a > 0 ? '<div class="ov-board-seg is-a" style="width:' + wA.toFixed(2) + '%">' + (wA > 7 ? '<span>' + fmt(a) + '</span>' : '') + '</div>' : '') +
+      (i > 0 ? '<div class="ov-board-seg is-inter" style="width:' + wI.toFixed(2) + '%">' + (wI > 7 ? '<span>' + fmt(i) + '</span>' : '') + '</div>' : '') +
+      (b > 0 ? '<div class="ov-board-seg is-b" style="width:' + wB.toFixed(2) + '%">' + (wB > 7 ? '<span>' + fmt(b) + '</span>' : '') + '</div>' : '') +
+      '  </div>' +
+      '  <div class="ov-board-vals mono">' +
+      '    <span class="is-inter">' + fmt(i) + '</span>' +
+      '    <span class="muted"> / ' + fmt(sum) + '</span>' +
+      '  </div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const html =
+    '<div class="ov-board-chart">' +
+    '  <div class="ov-board-legend">' +
+    '    <span class="ov-leg-item"><i class="ov-dot is-a"></i>仅 ' + esc(aName) + '</span>' +
+    '    <span class="ov-leg-item"><i class="ov-dot is-inter"></i>交集</span>' +
+    '    <span class="ov-leg-item"><i class="ov-dot is-b"></i>仅 ' + esc(bName) + '</span>' +
+    '    <span class="ov-board-unit muted">右侧数值：交集 / 板块并集</span>' +
+    '  </div>' +
+    '  <div class="ov-board-rows">' + rowsHtml + '</div>' +
+    '</div>';
+
+  return { html };
+}
+
+/**
+ * 行业权重对比条形图（当后端返回 ind_dist 时展示 Top 行业在 A 与 B 中的权重对比）。
+ */
+export function industryCompareChart({ items = [], aName = 'A', bName = 'B', limit = 12 } = {}) {
+  const list = (Array.isArray(items) ? items : [])
+    .filter((d) => isNum(d.a) || isNum(d.b))
+    .slice()
+    .sort((x, y) => Math.max(y.a || 0, y.b || 0) - Math.max(x.a || 0, x.b || 0))
+    .slice(0, limit);
+  if (!list.length) {
+    return { html: '<div class="muted">暂无行业分布数据</div>' };
+  }
+  const maxW = Math.max(...list.map((d) => Math.max(d.a || 0, d.b || 0)), 0.01);
+  const pctStr = (v) => (isNum(v) ? (v * 100).toFixed(1) + '%' : '—');
+
+  const rowsHtml = list.map((d) => {
+    const wa = isNum(d.a) ? (d.a / maxW) * 100 : 0;
+    const wb = isNum(d.b) ? (d.b / maxW) * 100 : 0;
+    return (
+      '<div class="ov-ind-row">' +
+      '  <div class="ov-board-name">' + esc(d.ind) + '</div>' +
+      '  <div class="ov-ind-bars">' +
+      '    <div class="ov-ind-bar-wrap"><div class="ov-ind-bar is-a" style="width:' + wa.toFixed(2) + '%"></div><span class="mono">' + pctStr(d.a) + '</span></div>' +
+      '    <div class="ov-ind-bar-wrap"><div class="ov-ind-bar is-b" style="width:' + wb.toFixed(2) + '%"></div><span class="mono">' + pctStr(d.b) + '</span></div>' +
+      '  </div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const html =
+    '<div class="ov-board-chart">' +
+    '  <div class="ov-board-legend">' +
+    '    <span class="ov-leg-item"><i class="ov-dot is-a"></i>' + esc(aName) + '</span>' +
+    '    <span class="ov-leg-item"><i class="ov-dot is-b"></i>' + esc(bName) + '</span>' +
+    '    <span class="ov-board-unit muted">权重占比对比（Top ' + list.length + '）</span>' +
+    '  </div>' +
+    '  <div class="ov-board-rows">' + rowsHtml + '</div>' +
+    '</div>';
+
+  return { html };
+}

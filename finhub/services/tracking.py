@@ -222,7 +222,36 @@ def overlap_indices(repos: Repos) -> dict:
     for code in ("000001", *MATRIX_CODES):
         rows.append({"code": code, "name": INDEX_NAMES.get(code, code),
                      "in_matrix": code in MATRIX_CODES})
-    return {"weight_date": weight_date, "indices": rows}
+    return {"weight_date": weight_date, "dates": dates, "indices": rows}
+
+
+def _board_of(code: str) -> str:
+    if code.startswith("68"):
+        return "科创板"
+    if code.startswith("30"):
+        return "创业板"
+    if code.startswith(("60", "688")):
+        return "沪市主板"
+    if code.startswith("00"):
+        return "深市主板"
+    return "北交所/其他"
+
+
+def _board_dist(repos: Repos, weight_date: str, a: str, b: str) -> list[dict]:
+    raw = repos.track.load_weights(weight_date)
+    sa, sb = raw.get(a), raw.get(b)
+    if not sa or not sb:
+        return []
+    A, B = set(sa["weights"]), set(sb["weights"])
+    order = ["沪市主板", "深市主板", "创业板", "科创板", "北交所/其他"]
+    counts = {k: {"board": k, "inter": 0, "only_a": 0, "only_b": 0} for k in order}
+    for c in A & B:
+        counts[_board_of(c)]["inter"] += 1
+    for c in A - B:
+        counts[_board_of(c)]["only_a"] += 1
+    for c in B - A:
+        counts[_board_of(c)]["only_b"] += 1
+    return [counts[k] for k in order if (counts[k]["inter"] + counts[k]["only_a"] + counts[k]["only_b"]) > 0]
 
 
 def overlap_pair(repos: Repos, a: str, b: str, weight_date: str | None = None) -> dict:
@@ -237,6 +266,7 @@ def overlap_pair(repos: Repos, a: str, b: str, weight_date: str | None = None) -
     pair["metrics"] = {k: pair.get(k) for k in (
         "inter", "only_a", "only_b", "cov_a_b", "cov_b_a", "jaccard",
         "sigma_min", "cw_a_b", "cw_b_a", "mv_a_b", "mv_b_a")}
+    pair["board_dist"] = _board_dist(repos, target, a, b)
     pair["narrative"] = overlap.narrative(pair, INDEX_NAMES)
     return pair
 
@@ -257,7 +287,8 @@ def overlap_matrix(repos: Repos, mode: str = "smin", weight_date: str | None = N
 
 def overlap_members(repos: Repos, a: str, b: str, belong: str = "both",
                     page: int = 1, page_size: int = 50,
-                    weight_date: str | None = None) -> dict:
+                    weight_date: str | None = None,
+                    q: str | None = None) -> dict:
     dates = repos.track.overlap_dates()
     target = weight_date or (dates[0] if dates else None)
     if not target:
@@ -275,6 +306,13 @@ def overlap_members(repos: Repos, a: str, b: str, belong: str = "both",
         codes = sorted(A | B)
     else:
         codes = sorted(A & B)
+    kw = (q or "").strip().lower()
+    if kw:
+        codes = [
+            c for c in codes
+            if kw in c.lower()
+            or kw in (sa["names"].get(c) or sb["names"].get(c) or "").lower()
+        ]
     total = len(codes)
     start = max(0, (page - 1) * page_size)
     page_codes = codes[start:start + page_size]

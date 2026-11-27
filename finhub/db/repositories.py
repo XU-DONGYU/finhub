@@ -722,9 +722,15 @@ class TrackRepository:
                 if row:
                     d = dict(row)
                     d["a"], d["b"] = d["b"], d["a"]
-                    for k in ("cov_a_b", "cov_b_a"):
-                        d["cov_a_b"], d["cov_b_a"] = d["cov_b_a"], d["cov_a_b"]
-                    d["ind_dist"] = loads(d.get("ind_dist"), [])
+                    d["only_a"], d["only_b"] = d.get("only_b"), d.get("only_a")
+                    d["cov_a_b"], d["cov_b_a"] = d.get("cov_b_a"), d.get("cov_a_b")
+                    d["cw_a_b"], d["cw_b_a"] = d.get("cw_b_a"), d.get("cw_a_b")
+                    d["mv_a_b"], d["mv_b_a"] = d.get("mv_b_a"), d.get("mv_a_b")
+                    ind_dist = loads(d.get("ind_dist"), [])
+                    d["ind_dist"] = [
+                        {**item, "a": item.get("b"), "b": item.get("a")}
+                        for item in ind_dist
+                    ] if isinstance(ind_dist, list) else []
                     return d
             out = dict(row) if row else None
             if out:

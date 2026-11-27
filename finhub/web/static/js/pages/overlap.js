@@ -1,17 +1,18 @@
 /**
- * #/overlap ETF 重叠：指数 A/B、口径切换（Σmin / 数量 / Jaccard）、韦恩图、
- * KPI、矩阵热力图、交集 / 仅 A / 仅 B 明细分页。
+ * #/overlap ETF 重叠：以图形化重叠矩阵为核心的主从分栏视图，
+ * 右侧展示 A/B 紧凑对比（核心指标、数量/权重双向覆盖、集合比例条、结论），
+ * 底部提供成分板块/行业分布图表与可折叠搜索查股明细。
  */
 
 import { api, isAbortError } from '../api.js';
 import {
-  esc, isNum, isObj, arr, obj, num, int, ratioPct, pct, dateFull, MISSING,
+  esc, isNum, isObj, arr, int, ratioPct, dateFull,
 } from '../format.js';
 import {
-  sectionCard, stateLoading, stateEmpty, stateError, kpiGrid, dataTable, pager, badge,
+  sectionCard, stateLoading, stateEmpty, stateError, dataTable, pager, badge,
   setGlobalDates, sourceFoot, inlineNotice, INDEX_NAMES,
 } from '../ui.js';
-import { vennDiagram, heatmap } from '../charts.js';
+import { heatmap, overlapSetBar, boardCompareChart, industryCompareChart } from '../charts.js';
 import { memoryFor } from '../memory.js';
 
 const MODES = [
@@ -42,7 +43,7 @@ function codeName(code) {
 }
 
 function normalizeIndices(data) {
-  if (!isObj(data)) return { weight_date: null, indices: [] };
+  if (!isObj(data)) return { weight_date: null, dates: [], indices: [] };
   const list = arr(data.indices).map((item) => {
     if (typeof item === 'string') return { code: item, name: codeName(item) };
     return {
@@ -51,7 +52,9 @@ function normalizeIndices(data) {
       in_matrix: item.in_matrix !== false,
     };
   }).filter((item) => item.code);
-  return { weight_date: data.weight_date || null, indices: list };
+  const dates = arr(data.dates).filter(Boolean);
+  if (!dates.length && data.weight_date) dates.push(data.weight_date);
+  return { weight_date: data.weight_date || dates[0] || null, dates, indices: list };
 }
 
 function normalizeMatrix(data) {
@@ -85,24 +88,33 @@ function pairMetrics(pair) {
     covBA: get('cov_b_a'),
     jaccard: get('jaccard'),
     sigmaMin: get('sigma_min'),
-    sigmaMinAB: get('cw_a_b') != null ? get('cw_a_b') : get('sigma_min'),
     cwAB: get('cw_a_b'),
     cwBA: get('cw_b_a'),
     suppressed: source.suppressed || metrics.suppressed || null,
     narrative: source.narrative || '',
     indDist: arr(source.ind_dist || metrics.ind_dist),
+    boardDist: arr(source.board_dist),
   };
-}
-
-function modeValue(pairMetricsValue, mode) {
-  const m = pairMetricsValue;
-  if (mode === 'count') return m.covAB;
-  if (mode === 'jac') return m.jaccard;
-  return m.sigmaMin;
 }
 
 function modeLabel(mode) {
   return MODES.find((item) => item.key === mode) || MODES[0];
+}
+
+function covBarRow(label, ratio, tone) {
+  const valid = isNum(ratio);
+  const w = valid ? Math.max(0, Math.min(100, ratio * 100)) : 0;
+  return (
+    '<div class="ov-cov-item">' +
+    '  <div class="ov-cov-head">' +
+    '    <span class="ov-cov-label">' + esc(label) + '</span>' +
+    '    <b class="ov-cov-val mono">' + (valid ? ratioPct(ratio, 1) : '—') + '</b>' +
+    '  </div>' +
+    '  <div class="ov-cov-track">' +
+    '    <div class="ov-cov-fill ' + tone + '" style="width:' + w.toFixed(1) + '%"></div>' +
+    '  </div>' +
+    '</div>'
+  );
 }
 
 export function mount(root, ctx) {
@@ -111,12 +123,14 @@ export function mount(root, ctx) {
   const savedBelong = store.text('belong', 'both');
   const state = {
     indices: [],
+    dates: [],
     weightDate: null,
     indicesError: null,
     indicesLoading: true,
     a: store.text('a', '000300'),
     b: store.text('b', '000510'),
     mode: MODES.some((item) => item.key === savedMode) ? savedMode : 'smin',
+    breakdownTab: 'board',
     matrix: null,
     matrixError: null,
     matrixLoading: true,
@@ -126,42 +140,49 @@ export function mount(root, ctx) {
     pairLoading: true,
     pairSeq: 0,
     members: {
+      expanded: false,
       belong: BELONGS.some((item) => item.key === savedBelong) ? savedBelong : 'both',
+      q: '',
       page: 1,
-      pageSize: 50,
+      pageSize: 15,
       data: null,
       error: null,
-      loading: true,
+      loading: false,
       seq: 0,
     },
   };
 
+  let searchTimer = null;
+
   root.innerHTML =
     '<div class="page-head">' +
     '  <div><h1 class="page-title">ETF 重叠</h1>' +
-    '  <p class="page-sub">按月末指数权重比较成分重叠；Σmin 表示两只指数逐股权重取小后的合计，更接近真实敞口重合度。</p></div>' +
+    '  <p class="page-sub">以重叠矩阵为主视图快速定位指数相关性；点击任意矩阵单元格即可联动右侧指标与板块分布。</p></div>' +
     '</div>' +
-    '<section class="card filter-card">' +
-    '  <div class="filters">' +
-    '    <div class="field"><label class="field-label" for="ov-a">指数 A</label><select id="ov-a" class="select"></select></div>' +
-    '    <div class="field field-swap"><button type="button" class="btn btn-icon" data-action="swap" title="交换 A / B" aria-label="交换 A / B">⇄</button></div>' +
-    '    <div class="field"><label class="field-label" for="ov-b">指数 B</label><select id="ov-b" class="select"></select></div>' +
-    '    <div class="field field-grow"><span class="field-label">重叠口径</span><div id="ov-modes" class="segmented"></div></div>' +
-    '    <div class="field field-actions"><span class="field-label">权重日期</span><b id="ov-weight-date" class="inline-strong">—</b></div>' +
+    '<section class="card filter-card ov-toolbar-card">' +
+    '  <div class="ov-toolbar">' +
+    '    <div class="ov-toolbar-pair">' +
+    '      <div class="field"><label class="field-label" for="ov-a">指数 A</label><select id="ov-a" class="select"></select></div>' +
+    '      <div class="field field-swap"><button type="button" class="btn btn-icon" data-action="swap" title="交换 A / B" aria-label="交换 A / B">⇄</button></div>' +
+    '      <div class="field"><label class="field-label" for="ov-b">指数 B</label><select id="ov-b" class="select"></select></div>' +
+    '    </div>' +
+    '    <div class="ov-toolbar-meta">' +
+    '      <div class="field"><span class="field-label">重叠口径</span><div id="ov-modes" class="segmented"></div></div>' +
+    '      <div class="field"><label class="field-label" for="ov-date">权重日期</label><div id="ov-weight-date-wrap"></div></div>' +
+    '    </div>' +
     '  </div>' +
     '</section>' +
-    '<div id="ov-kpis"></div>' +
-    '<div class="ov-analytics">' +
-    '  <div id="ov-venn"></div>' +
-    '  <div id="ov-matrix"></div>' +
+    '<div class="ov-workspace">' +
+    '  <div id="ov-matrix" class="ov-slot"></div>' +
+    '  <div id="ov-detail" class="ov-slot"></div>' +
     '</div>' +
-    '<div id="ov-narrative"></div>' +
+    '<div id="ov-breakdown"></div>' +
     '<div id="ov-members"></div>';
 
   const aSelect = root.querySelector('#ov-a');
   const bSelect = root.querySelector('#ov-b');
   const modesEl = root.querySelector('#ov-modes');
-  const weightDateEl = root.querySelector('#ov-weight-date');
+  const dateWrap = root.querySelector('#ov-weight-date-wrap');
 
   function indexOptions() {
     if (state.matrix && state.matrix.codes.length) {
@@ -186,7 +207,17 @@ export function mount(root, ctx) {
       bSelect.innerHTML = html;
       bSelect.value = state.b;
     }
-    if (weightDateEl) weightDateEl.textContent = state.weightDate ? dateFull(state.weightDate) : '—';
+    if (dateWrap) {
+      if (state.dates.length > 1) {
+        dateWrap.innerHTML = '<select id="ov-date" class="select select-compact">' +
+          state.dates.map((d) => (
+            '<option value="' + esc(d) + '"' + (d === state.weightDate ? ' selected' : '') + '>' + esc(dateFull(d)) + '</option>'
+          )).join('') + '</select>';
+      } else {
+        dateWrap.innerHTML = '<b id="ov-weight-date" class="inline-strong">' +
+          (state.weightDate ? esc(dateFull(state.weightDate)) : '—') + '</b>';
+      }
+    }
     if (modesEl) {
       modesEl.innerHTML = MODES.map((mode) => (
         '<button type="button" class="seg-btn' + (mode.key === state.mode ? ' is-active' : '') +
@@ -194,112 +225,6 @@ export function mount(root, ctx) {
         esc(mode.label) + '</button>'
       )).join('');
     }
-  }
-
-  function renderKpis() {
-    const el = root.querySelector('#ov-kpis');
-    if (!el) return;
-    if (state.pairError && !state.pair) {
-      el.innerHTML = sectionCard({ title: '重叠指标', body: stateError(state.pairError, 'pair', '重叠指标加载失败') });
-      return;
-    }
-    if (state.pairLoading && !state.pair) {
-      el.innerHTML = sectionCard({ title: '重叠指标', body: stateLoading('正在计算重叠…', 'cards') });
-      return;
-    }
-    if (!state.pair) {
-      el.innerHTML = sectionCard({ title: '重叠指标', body: stateEmpty('暂无重叠数据', '请先同步指数月末权重。') });
-      return;
-    }
-    const m = pairMetrics(state.pair);
-    const matrices = state.matrix;
-    const cards = [
-      {
-        label: '交集成分',
-        value: m.inter == null ? '—' : int(m.inter),
-        unit: m.inter == null ? '' : '只',
-        sub: '两只指数共同持有的股票数',
-      },
-      {
-        label: 'A 覆盖率',
-        value: m.covAB == null ? '—' : ratioPct(m.covAB, 1),
-        sub: '交集 / A 成分数',
-      },
-      {
-        label: 'B 覆盖率',
-        value: m.covBA == null ? '—' : ratioPct(m.covBA, 1),
-        sub: '交集 / B 成分数',
-      },
-      {
-        label: 'Jaccard',
-        value: m.jaccard == null ? '—' : ratioPct(m.jaccard, 1),
-        sub: '交集 / 并集',
-        tone: state.mode === 'jac' ? 'active' : '',
-      },
-      {
-        label: 'Σmin 权重重叠',
-        value: m.sigmaMin == null ? '—' : ratioPct(m.sigmaMin, 1),
-        sub: '逐股权重取小后合计',
-        tone: state.mode === 'smin' ? 'active' : '',
-      },
-    ];
-    if (matrices && matrices.weight_date) {
-      cards.push({ label: '矩阵样本', value: matrices.codes.length, unit: '只', sub: '最新月末权重快照' });
-    }
-    el.innerHTML = sectionCard({
-      title: '重叠指标',
-      subtitle: '权重口径为月末快照；覆盖率与 Jaccard 基于成分数量',
-      body: kpiGrid(cards),
-    });
-  }
-
-  function renderVenn() {
-    const el = root.querySelector('#ov-venn');
-    if (!el) return;
-    if (state.pairError && !state.pair) {
-      el.innerHTML = sectionCard({ title: '集合关系', body: stateError(state.pairError, 'pair', '韦恩图加载失败') });
-      return;
-    }
-    if (state.pairLoading && !state.pair) {
-      el.innerHTML = sectionCard({ title: '集合关系', body: stateLoading('正在加载集合关系…', 'chart') });
-      return;
-    }
-    if (!state.pair) {
-      el.innerHTML = sectionCard({ title: '集合关系', body: stateEmpty('暂无集合数据') });
-      return;
-    }
-    const m = pairMetrics(state.pair);
-    if (m.inter == null && m.onlyA == null && m.onlyB == null) {
-      el.innerHTML = sectionCard({
-        title: '集合关系',
-        subtitle: '当前口径不返回成分数量',
-        body: stateEmpty('缺少成分数量', '后端未返回 inter / only_a / only_b，无法绘制韦恩图。'),
-      });
-      return;
-    }
-    const chart = vennDiagram({
-      aLabel: 'A',
-      bLabel: 'B',
-      aText: state.a + ' ' + codeName(state.a),
-      bText: state.b + ' ' + codeName(state.b),
-      inter: m.inter,
-      onlyA: m.onlyA,
-      onlyB: m.onlyB,
-    });
-    el.innerHTML = sectionCard({
-      title: '集合关系',
-      subtitle: (state.a + ' ' + codeName(state.a) + '  vs ' + state.b + ' ' + codeName(state.b)),
-      body: chart.html +
-        (m.suppressed ? inlineNotice('小样本抑制：' + esc(m.suppressed), 'warn') : ''),
-      foot: state.pair && state.pair.status && state.pair.status !== 'ok'
-        ? '<span class="is-warn">状态：' + esc(state.pair.status) + '</span>'
-        : '',
-    });
-  }
-
-  function matrixValuesForMode() {
-    if (!state.matrix) return null;
-    return state.matrix.values;
   }
 
   function renderMatrix() {
@@ -323,7 +248,7 @@ export function mount(root, ctx) {
     const chart = heatmap({
       xLabels: codes.map((item) => item.code),
       yLabels: codes.map((item) => item.name || item.code),
-      cells: matrixValuesForMode(),
+      cells: state.matrix.values,
       valueFormat: (value) => (isNum(value) ? ratioPct(value, 0) : '—'),
       ariaLabel: '指数重叠矩阵',
       minValue: 0,
@@ -340,7 +265,7 @@ export function mount(root, ctx) {
     });
     el.innerHTML = sectionCard({
       title: '重叠矩阵 · ' + modeLabel(state.mode).label,
-      subtitle: '点击单元格切换 A / B；对角线为自身（100%）',
+      subtitle: '点击任意非对角线单元格切换 A / B（' + codes.length + ' 只样本指数）',
       body: chart.html,
       foot: state.weightDate ? '权重日期 ' + esc(dateFull(state.weightDate)) : '',
     });
@@ -355,29 +280,138 @@ export function mount(root, ctx) {
         store.save('b', state.b);
         state.pair = null;
         renderControls();
-        renderKpis();
-        renderVenn();
         renderMatrix();
-        renderNarrative();
+        renderDetail();
+        renderBreakdown();
         loadPair();
         resetMembers();
       });
     });
   }
 
-  function renderNarrative() {
-    const el = root.querySelector('#ov-narrative');
+  function renderDetail() {
+    const el = root.querySelector('#ov-detail');
     if (!el) return;
-    const m = state.pair ? pairMetrics(state.pair) : null;
-    if (!m || (!m.narrative && !m.suppressed)) {
+    const nameA = codeName(state.a);
+    const nameB = codeName(state.b);
+    const title = `${nameA} vs ${nameB}`;
+    const sub = `${state.a} / ${state.b}`;
+
+    if (state.pairError && !state.pair) {
+      el.innerHTML = sectionCard({ title, subtitle: sub, body: stateError(state.pairError, 'pair', '重叠对比加载失败') });
+      return;
+    }
+    if (state.pairLoading && !state.pair) {
+      el.innerHTML = sectionCard({ title, subtitle: sub, body: stateLoading('正在计算重叠…', 'cards') });
+      return;
+    }
+    if (!state.pair) {
+      el.innerHTML = sectionCard({ title, subtitle: sub, body: stateEmpty('暂无重叠数据', '请先同步指数月末权重。') });
+      return;
+    }
+
+    const m = pairMetrics(state.pair);
+    const unionCount = (isNum(m.inter) && isNum(m.onlyA) && isNum(m.onlyB))
+      ? (m.inter + m.onlyA + m.onlyB)
+      : null;
+
+    const kpisHtml =
+      '<div class="ov-detail-kpis">' +
+      '  <div class="ov-kpi' + (state.mode === 'smin' ? ' is-active' : '') + '">' +
+      '    <span class="ov-kpi-label">Σmin 权重重叠</span>' +
+      '    <b class="ov-kpi-val mono">' + (m.sigmaMin == null ? '—' : ratioPct(m.sigmaMin, 1)) + '</b>' +
+      '    <span class="ov-kpi-sub">逐股权重取小合计</span>' +
+      '  </div>' +
+      '  <div class="ov-kpi' + (state.mode === 'count' ? ' is-active' : '') + '">' +
+      '    <span class="ov-kpi-label">交集成分</span>' +
+      '    <b class="ov-kpi-val mono">' + (m.inter == null ? '—' : int(m.inter) + ' 只') + '</b>' +
+      '    <span class="ov-kpi-sub">' + (unionCount == null ? '共同持有' : '并集 ' + int(unionCount) + ' 只') + '</span>' +
+      '  </div>' +
+      '  <div class="ov-kpi' + (state.mode === 'jac' ? ' is-active' : '') + '">' +
+      '    <span class="ov-kpi-label">Jaccard 相似度</span>' +
+      '    <b class="ov-kpi-val mono">' + (m.jaccard == null ? '—' : ratioPct(m.jaccard, 1)) + '</b>' +
+      '    <span class="ov-kpi-sub">交集 / 并集</span>' +
+      '  </div>' +
+      '</div>';
+
+    const covHtml =
+      '<div class="ov-cov-section">' +
+      '  <div class="ov-cov-group">' +
+      '    <div class="ov-cov-group-title">数量覆盖率（共同股数 / 各自成分数）</div>' +
+      covBarRow(`${nameA} 被覆盖`, m.covAB, 'is-a') +
+      covBarRow(`${nameB} 被覆盖`, m.covBA, 'is-b') +
+      '  </div>' +
+      '  <div class="ov-cov-group">' +
+      '    <div class="ov-cov-group-title">权重覆盖率 C<sub>w</sub>（共同股在各自指数中的权重占比）</div>' +
+      covBarRow(`占 ${nameA} 权重`, m.cwAB, 'is-a') +
+      covBarRow(`占 ${nameB} 权重`, m.cwBA, 'is-b') +
+      '  </div>' +
+      '</div>';
+
+    const setBar = overlapSetBar({
+      aName: nameA,
+      bName: nameB,
+      onlyA: m.onlyA,
+      inter: m.inter,
+      onlyB: m.onlyB,
+    });
+
+    const narrativeHtml = m.narrative
+      ? '<p class="ov-detail-narrative">' + esc(m.narrative) + '</p>'
+      : '';
+    const suppressHtml = m.suppressed
+      ? inlineNotice('小样本抑制：' + esc(m.suppressed), 'warn')
+      : '';
+
+    el.innerHTML = sectionCard({
+      title,
+      subtitle: sub + (state.pair.status && state.pair.status !== 'ok' ? ' · ' + state.pair.status : ''),
+      body: kpisHtml + covHtml + setBar.html + narrativeHtml + suppressHtml,
+      foot: state.weightDate ? sourceFoot({ as_of: state.weightDate }) : '',
+    });
+  }
+
+  function renderBreakdown() {
+    const el = root.querySelector('#ov-breakdown');
+    if (!el) return;
+    if (state.pairLoading && !state.pair) {
+      el.innerHTML = sectionCard({ title: '成分结构分布', body: stateLoading('正在统计成分分布…', 'chart') });
+      return;
+    }
+    if (!state.pair) {
       el.innerHTML = '';
       return;
     }
+    const m = pairMetrics(state.pair);
+    const hasBoard = m.boardDist.length > 0;
+    const hasInd = m.indDist.length > 0;
+    if (!hasBoard && !hasInd) {
+      el.innerHTML = '';
+      return;
+    }
+    if (state.breakdownTab === 'ind' && !hasInd) state.breakdownTab = 'board';
+    if (state.breakdownTab === 'board' && !hasBoard && hasInd) state.breakdownTab = 'ind';
+
+    const nameA = codeName(state.a);
+    const nameB = codeName(state.b);
+    const actions = (hasBoard && hasInd)
+      ? '<div class="chips">' +
+        '<button type="button" class="chip' + (state.breakdownTab === 'board' ? ' is-active' : '') + '" data-bview="board">板块分布</button>' +
+        '<button type="button" class="chip' + (state.breakdownTab === 'ind' ? ' is-active' : '') + '" data-bview="ind">行业权重</button>' +
+        '</div>'
+      : '';
+
+    const chart = state.breakdownTab === 'ind'
+      ? industryCompareChart({ items: m.indDist, aName: nameA, bName: nameB })
+      : boardCompareChart({ items: m.boardDist, aName: nameA, bName: nameB });
+
     el.innerHTML = sectionCard({
-      title: '解读',
-      body: (m.narrative ? '<p class="narrative">' + esc(m.narrative) + '</p>' : '') +
-        (m.suppressed ? inlineNotice('数据被抑制：' + esc(m.suppressed), 'warn') : ''),
-      className: 'narrative-card',
+      title: state.breakdownTab === 'ind' ? '行业权重分布对比' : '成分板块分布对比',
+      subtitle: state.breakdownTab === 'ind'
+        ? `${nameA} 与 ${nameB} 各行业权重占比`
+        : `${nameA} 与 ${nameB} 在各交易板块的仅 A / 交集 / 仅 B 数量分布`,
+      actions,
+      body: chart.html,
     });
   }
 
@@ -385,19 +419,44 @@ export function mount(root, ctx) {
     const el = root.querySelector('#ov-members');
     if (!el) return;
     const members = state.members;
-    const tabsHtml = '<div class="chips" id="ov-member-tabs">' + BELONGS.map((item) => (
-      '<button type="button" class="chip' + (item.key === members.belong ? ' is-active' : '') +
-      '" data-belong="' + item.key + '" aria-pressed="' + (item.key === members.belong ? 'true' : 'false') + '">' +
-      esc(item.label) + '</button>'
-    )).join('') + '</div>';
+    const m = state.pair ? pairMetrics(state.pair) : null;
+    const summaryText = m && isNum(m.inter)
+      ? `交集 ${int(m.inter)} 只 · 仅 A ${int(m.onlyA)} 只 · 仅 B ${int(m.onlyB)} 只`
+      : '仅展示代码、名称与是否属于 A/B，逐股权重不对外返回';
 
-    let body = '';
+    const toggleBtn = '<button type="button" class="btn btn-sm" data-action="toggle-members">' +
+      (members.expanded ? '收起明细' : '展开查股明细') + '</button>';
+
+    if (!members.expanded) {
+      el.innerHTML = sectionCard({
+        title: '成分明细',
+        subtitle: summaryText,
+        actions: toggleBtn,
+        body: '',
+        className: 'ov-members-collapsed',
+      });
+      return;
+    }
+
+    const controlsHtml =
+      '<div class="ov-members-bar">' +
+      '  <div class="chips" id="ov-member-tabs">' + BELONGS.map((item) => (
+        '<button type="button" class="chip' + (item.key === members.belong ? ' is-active' : '') +
+        '" data-belong="' + item.key + '" aria-pressed="' + (item.key === members.belong ? 'true' : 'false') + '">' +
+        esc(item.label) + '</button>'
+      )).join('') + '</div>' +
+      '  <div class="ov-members-search">' +
+      '    <input type="search" id="ov-member-search" class="input input-sm" placeholder="搜索代码或名称…" value="' + esc(members.q) + '" />' +
+      '  </div>' +
+      '</div>';
+
+    let body = controlsHtml;
     if (members.error) {
-      body = stateError(members.error, 'members', '成分明细加载失败');
+      body += stateError(members.error, 'members', '成分明细加载失败');
     } else if (members.loading && !members.data) {
-      body = stateLoading('正在加载成分明细…', 'table');
+      body += stateLoading('正在加载成分明细…', 'table');
     } else if (!members.data) {
-      body = stateEmpty('暂无成分明细');
+      body += stateEmpty('暂无成分明细');
     } else {
       const columns = [
         { key: 'code', label: '代码', render: (row) => '<span class="mono">' + esc(row.code || row.ticker || '') + '</span>' },
@@ -405,8 +464,8 @@ export function mount(root, ctx) {
         { key: 'in_a', label: '在 A', align: 'center', render: (row) => (row.in_a == null ? '—' : row.in_a ? badge('是', 'good') : '<span class="muted">否</span>') },
         { key: 'in_b', label: '在 B', align: 'center', render: (row) => (row.in_b == null ? '—' : row.in_b ? badge('是', 'good') : '<span class="muted">否</span>') },
       ];
-      body = dataTable(columns, arr(members.data.items), {
-        emptyHtml: stateEmpty('该分类下没有成分', '尝试切换交集 / 仅 A / 仅 B。'),
+      body += dataTable(columns, arr(members.data.items), {
+        emptyHtml: stateEmpty('没有匹配的成分股', members.q ? '尝试清空搜索关键词或切换分类。' : '尝试切换交集 / 仅 A / 仅 B。'),
       }) + pager({
         page: members.data.page || members.page,
         totalPages: members.data.total_pages,
@@ -420,11 +479,24 @@ export function mount(root, ctx) {
       title: '成分明细',
       subtitle: members.data
         ? '共 ' + int(members.data.total) + ' 只 · 权重口径 ' + (state.weightDate ? dateFull(state.weightDate) : '—')
-        : '仅展示代码、名称与是否属于 A/B，逐股权重不对外返回',
-      actions: tabsHtml,
+        : summaryText,
+      actions: toggleBtn,
       body,
       foot: members.data ? sourceFoot({ as_of: state.weightDate }) : '',
     });
+
+    const searchInput = el.querySelector('#ov-member-search');
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        const val = searchInput.value;
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          members.q = val.trim();
+          members.page = 1;
+          loadMembers();
+        }, 240);
+      });
+    }
 
     el.querySelectorAll('[data-belong]').forEach((button) => {
       button.addEventListener('click', () => {
@@ -453,7 +525,8 @@ export function mount(root, ctx) {
       const { data } = await api.overlapIndices({ signal: ctx.signal });
       const normalized = normalizeIndices(data);
       if (normalized.indices.length) state.indices = normalized.indices;
-      if (normalized.weight_date) {
+      if (normalized.dates.length) state.dates = normalized.dates;
+      if (!state.weightDate && normalized.weight_date) {
         state.weightDate = normalized.weight_date;
         setGlobalDates({ overlap: normalized.weight_date });
       }
@@ -473,11 +546,11 @@ export function mount(root, ctx) {
     state.matrixError = null;
     if (!state.matrix) renderMatrix();
     try {
-      const { data } = await api.overlapMatrix(state.mode, { signal: ctx.signal });
+      const { data } = await api.overlapMatrix(state.mode, { signal: ctx.signal }, state.weightDate);
       if (seq !== state.matrixSeq) return;
       const matrix = normalizeMatrix(data);
       state.matrix = matrix;
-      if (matrix.weight_date) {
+      if (matrix.weight_date && !state.weightDate) {
         state.weightDate = matrix.weight_date;
         setGlobalDates({ overlap: matrix.weight_date });
       }
@@ -496,7 +569,7 @@ export function mount(root, ctx) {
         state.matrixLoading = false;
         renderControls();
         renderMatrix();
-        renderKpis();
+        renderDetail();
       }
     }
   }
@@ -506,14 +579,14 @@ export function mount(root, ctx) {
     state.pairLoading = true;
     state.pairError = null;
     if (!state.pair) {
-      renderKpis();
-      renderVenn();
+      renderDetail();
+      renderBreakdown();
     }
     try {
-      const { data } = await api.overlapPairs(state.a, state.b, { signal: ctx.signal });
+      const { data } = await api.overlapPairs(state.a, state.b, { signal: ctx.signal }, state.weightDate);
       if (seq !== state.pairSeq) return;
       state.pair = isObj(data) ? data : {};
-      if (state.pair.weight_date) {
+      if (state.pair.weight_date && !state.weightDate) {
         state.weightDate = state.pair.weight_date;
         setGlobalDates({ overlap: state.pair.weight_date });
       }
@@ -525,26 +598,31 @@ export function mount(root, ctx) {
       if (seq === state.pairSeq) {
         state.pairLoading = false;
         renderControls();
-        renderKpis();
-        renderVenn();
-        renderNarrative();
+        renderDetail();
+        renderBreakdown();
+        renderMembers();
       }
     }
   }
 
   async function loadMembers() {
+    if (!state.members.expanded) return;
     const seq = ++state.members.seq;
     const members = state.members;
     members.loading = true;
     members.error = null;
+    renderMembers();
     try {
-      const { data } = await api.overlapMembers({
+      const params = {
         a: state.a,
         b: state.b,
         belong: members.belong,
         page: members.page,
         page_size: members.pageSize,
-      }, { signal: ctx.signal });
+      };
+      if (state.weightDate) params.weight_date = state.weightDate;
+      if (members.q) params.q = members.q;
+      const { data } = await api.overlapMembers(params, { signal: ctx.signal });
       if (seq !== members.seq) return;
       members.data = isObj(data) ? data : null;
       members.error = null;
@@ -565,7 +643,7 @@ export function mount(root, ctx) {
     state.members.data = null;
     state.members.error = null;
     renderMembers();
-    loadMembers();
+    if (state.members.expanded) loadMembers();
   }
 
   function updatePair() {
@@ -577,10 +655,9 @@ export function mount(root, ctx) {
     store.save('b', state.b);
     state.pair = null;
     renderControls();
-    renderKpis();
-    renderVenn();
     renderMatrix();
-    renderNarrative();
+    renderDetail();
+    renderBreakdown();
     resetMembers();
     loadPair();
   }
@@ -597,8 +674,17 @@ export function mount(root, ctx) {
       state.matrix = null;
       state.matrixLoading = true;
       renderControls();
-      renderKpis();
+      renderDetail();
       loadMatrix();
+      return;
+    }
+    const bviewButton = target.closest('[data-bview]');
+    if (bviewButton) {
+      const view = bviewButton.getAttribute('data-bview');
+      if (view && view !== state.breakdownTab) {
+        state.breakdownTab = view;
+        renderBreakdown();
+      }
       return;
     }
     if (target.closest('[data-action="swap"]')) {
@@ -606,6 +692,14 @@ export function mount(root, ctx) {
       state.a = state.b;
       state.b = a;
       updatePair();
+      return;
+    }
+    if (target.closest('[data-action="toggle-members"]')) {
+      state.members.expanded = !state.members.expanded;
+      renderMembers();
+      if (state.members.expanded && !state.members.data) {
+        loadMembers();
+      }
       return;
     }
     const retry = target.closest('[data-retry]');
@@ -625,16 +719,33 @@ export function mount(root, ctx) {
     state.b = bSelect.value;
     updatePair();
   });
+  dateWrap.addEventListener('change', (event) => {
+    const sel = event.target instanceof HTMLSelectElement ? event.target : null;
+    if (!sel || sel.id !== 'ov-date') return;
+    state.weightDate = sel.value || null;
+    if (state.weightDate) setGlobalDates({ overlap: state.weightDate });
+    state.matrix = null;
+    state.pair = null;
+    renderControls();
+    renderMatrix();
+    renderDetail();
+    renderBreakdown();
+    resetMembers();
+    loadMatrix();
+    loadPair();
+  });
 
   renderControls();
-  renderKpis();
-  renderVenn();
   renderMatrix();
+  renderDetail();
   renderMembers();
   loadIndices();
   loadMatrix();
   loadPair();
-  loadMembers();
 
-  return { destroy() { /* 路由 signal 负责中止请求 */ } };
+  return {
+    destroy() {
+      if (searchTimer) clearTimeout(searchTimer);
+    },
+  };
 }

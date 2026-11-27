@@ -201,3 +201,69 @@ def test_narrative():
                                              {"x1": 0.4, "x2": 0.3, "y1": 0.3})}), "A", "B")
     small_text = narrative(small, {"A": "甲指数", "B": "乙指数"})
     assert "小样本" in small_text
+
+
+def test_repo_pair_reverse_swap_and_tracking_helpers(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINHUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FINHUB_HOME", str(tmp_path))
+    from finhub.config import get_settings
+    get_settings.cache_clear()
+    from finhub.api.deps import get_db, get_repos
+    from finhub.services import tracking
+
+    db = get_db()
+    db.init()
+    repos = get_repos()
+
+    repos.track.replace_index_weights(
+        "000300", "2026-10-30",
+        [("600000", "浦发银行", None, 0.4, None),
+         ("000001", "平安银行", None, 0.3, None),
+         ("300750", "宁德时代", None, 0.3, None)],
+    )
+    repos.track.replace_index_weights(
+        "000510", "2026-10-30",
+        [("600000", "浦发银行", None, 0.2, None),
+         ("000001", "平安银行", None, 0.2, None),
+         ("688981", "中芯国际", None, 0.4, None),
+         ("000002", "万科A", None, 0.2, None)],
+    )
+    pairs = [{
+        "a": "000300",
+        "b": "000510",
+        "status": "ok",
+        "inter": 2,
+        "only_a": 1,
+        "only_b": 2,
+        "cov_a_b": 0.6667,
+        "cov_b_a": 0.5,
+        "jaccard": 0.4,
+        "sigma_min": 0.4,
+        "cw_a_b": 0.7,
+        "cw_b_a": 0.4,
+        "mv_a_b": 0.71,
+        "mv_b_a": 0.41,
+        "suppressed": None,
+        "ind_dist": [{"ind": "金融", "a": 0.7, "b": 0.4}],
+    }]
+    repos.track.save_overlap(
+        "2026-10-30",
+        pairs,
+        {"smin": {"codes": ["000300", "000510"], "values": [[1.0, 0.4], [0.4, 1.0]]}},
+    )
+
+    # 正向与反向读取应完整交换 A/B 相关指标
+    rev = tracking.overlap_pair(repos, "000510", "000300")
+    assert rev["a"] == "000510" and rev["b"] == "000300"
+    assert rev["metrics"]["only_a"] == 2 and rev["metrics"]["only_b"] == 1
+    assert rev["metrics"]["cov_a_b"] == 0.5 and rev["metrics"]["cov_b_a"] == 0.6667
+    assert rev["metrics"]["cw_a_b"] == 0.4 and rev["metrics"]["cw_b_a"] == 0.7
+    assert rev["ind_dist"] == [{"ind": "金融", "a": 0.4, "b": 0.7}]
+    assert any(row["board"] == "科创板" and row["only_a"] == 1 for row in rev["board_dist"])
+
+    idx = tracking.overlap_indices(repos)
+    assert idx["dates"] == ["2026-10-30"]
+
+    filtered = tracking.overlap_members(repos, "000300", "000510", belong="all", q="宁德")
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["code"] == "300750"
