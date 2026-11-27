@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 from ..api.deps import get_registry
+from ..config import Settings, get_settings
 from ..core import screen_config
 from ..db.repositories import Repos, now_iso
 from . import market, screening, tracking
@@ -59,7 +60,47 @@ def source_list(repos: Repos) -> list[dict]:
     return out
 
 
-def status(repos: Repos, db) -> dict:
+def intraday_cache_status(settings: Settings | None = None) -> dict:
+    """读取 5 分钟回测缓存库（intraday.sqlite3）体量与覆盖概况。"""
+    import sqlite3
+
+    cfg = settings or get_settings()
+    path = cfg.intraday_cache_path
+    if not path.exists():
+        return {"exists": False, "path": str(path), "size_mb": 0.0, "codes_5m": 0}
+    size_mb = round(path.stat().st_size / (1024 * 1024), 2)
+    codes_5m = 0
+    bars_5m = 0
+    min_day = None
+    max_day = None
+    try:
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT code), COUNT(*), MIN(trading_day), MAX(trading_day) "
+                "FROM bars WHERE frequency='5'"
+            ).fetchone()
+            if row:
+                codes_5m = int(row[0] or 0)
+                bars_5m = int(row[1] or 0)
+                min_day = row[2]
+                max_day = row[3]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    return {
+        "exists": True,
+        "path": str(path),
+        "size_mb": size_mb,
+        "codes_5m": codes_5m,
+        "bars_5m": bars_5m,
+        "start_day": min_day,
+        "end_day": max_day,
+    }
+
+
+def status(repos: Repos, db, settings: Settings | None = None) -> dict:
     counts = db.counts()
     jobs = repos.ops.jobs(20)
     assets = {a: repos.screen.state(a) for a in screen_config.ASSETS}
@@ -82,6 +123,7 @@ def status(repos: Repos, db) -> dict:
         "server_time": now_iso(),
         "db_ok": True,
         "db_size_mb": db.size_mb(),
+        "intraday_cache": intraday_cache_status(settings),
         "sources": source_list(repos),
         "jobs": jobs,
         "counts": counts,

@@ -293,6 +293,22 @@ export const api = {
     return post('ops/jobs/' + encodeURIComponent(name), {}, { timeoutMs: 30000, ...options });
   },
 
+  opsJobLog(jobId, tail = 200, options) {
+    return get('ops/jobs/' + encodeURIComponent(jobId) + '/log', { tail }, { timeoutMs: 15000, ...options });
+  },
+
+  opsResetJob(jobId, options) {
+    return post('ops/jobs/' + encodeURIComponent(jobId) + '/reset', {}, { timeoutMs: 15000, ...options });
+  },
+
+  opsNotifyPreview(topN = 5, options) {
+    return get('ops/notify/preview', { top_n: topN }, { timeoutMs: 30000, ...options });
+  },
+
+  opsNotifySend(payload = {}, options) {
+    return post('ops/notify/send', payload, { timeoutMs: 30000, ...options });
+  },
+
   backup(options) {
     return post('ops/jobs/backup', {}, { timeoutMs: 60000, ...options });
   },

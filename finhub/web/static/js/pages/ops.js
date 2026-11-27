@@ -88,6 +88,22 @@ function jobColumns() {
     { key: 'finished', label: '结束', render: (row) => esc(row.finished) },
     { key: 'elapsed', label: '耗时', align: 'right', render: (row) => esc(row.elapsed) },
     { key: 'error', label: '错误', render: (row) => (row.error ? '<span class="error-text" title="' + esc(row.error) + '">' + esc(row.error) + '</span>' : '<span class="muted">—</span>') },
+    {
+      key: 'ops',
+      label: '操作',
+      align: 'right',
+      render: (row) => {
+        if (row.id == null) return '<span class="muted">—</span>';
+        const st = String(row.status || '').toLowerCase();
+        const isRunning = st === 'running' || st === 'queued';
+        return '<div class="ops-row-actions">' +
+          '<button type="button" class="btn btn-sm" data-action="job-log" data-job-id="' + esc(String(row.id)) + '">查看日志</button>' +
+          (isRunning
+            ? '<button type="button" class="btn btn-sm btn-warn" data-action="job-reset" data-job-id="' + esc(String(row.id)) + '">强制重置</button>'
+            : '') +
+          '</div>';
+      },
+    },
   ];
 }
 
@@ -125,6 +141,15 @@ export function mount(root, ctx) {
     actionResult: null,
     seq: 0,
     refreshTimer: null,
+    pollTimer: null,
+    activeLog: null,
+    logLoading: false,
+    logError: null,
+    notifyPreview: null,
+    notifyLoading: false,
+    notifyResult: null,
+    notifyError: null,
+    notifyUrl: '',
   };
 
   root.innerHTML =
@@ -141,6 +166,7 @@ export function mount(root, ctx) {
     '  <div id="ops-counts"></div>' +
     '</div>' +
     '<div id="ops-jobs"></div>' +
+    '<div id="ops-job-log"></div>' +
     '<div id="ops-actions"></div>';
 
   const summaryEl = root.querySelector('#ops-summary');
@@ -148,6 +174,7 @@ export function mount(root, ctx) {
   const sourcesEl = root.querySelector('#ops-sources');
   const countsEl = root.querySelector('#ops-counts');
   const jobsEl = root.querySelector('#ops-jobs');
+  const jobLogEl = root.querySelector('#ops-job-log');
   const actionsEl = root.querySelector('#ops-actions');
   const routeMemory = installMemory(root, { route: 'ops' });
 
@@ -169,6 +196,8 @@ export function mount(root, ctx) {
     const staleCount = sources.filter((source) => source && source.stale).length;
     const jobs = arr(data.jobs);
     const failedJobs = jobs.filter((job) => job && ['failed', 'error'].includes(String(job.status).toLowerCase())).length;
+    const runningJobs = jobs.filter((job) => job && ['running', 'queued'].includes(String(job.status).toLowerCase())).length;
+    const ic = isObj(data.intraday_cache) ? data.intraday_cache : {};
     summaryEl.innerHTML = sectionCard({
       title: '运行状态',
       subtitle: data.server_time ? '服务器时间 ' + stamp(data.server_time) : '',
@@ -180,8 +209,21 @@ export function mount(root, ctx) {
           tone: data.db_ok ? 'good' : 'bad',
           sub: isNum(data.db_size_mb) ? '大小 ' + data.db_size_mb.toFixed(1) + ' MB' : '',
         },
+        {
+          label: '5 分钟缓存',
+          value: ic.exists ? (isNum(ic.size_mb) ? ic.size_mb.toFixed(1) : '0.0') : '未生成',
+          unit: ic.exists ? 'MB' : '',
+          tone: ic.exists ? 'good' : '',
+          sub: ic.exists ? (int(ic.codes_5m || 0) + ' 只标的 · ' + int(ic.bars_5m || 0) + ' 根') : '运行 5m 回测时自动构建',
+        },
         { label: '数据源', value: sources.length, unit: '个', sub: staleCount ? staleCount + ' 个过期' : '全部新鲜', tone: staleCount ? 'warn' : 'good' },
-        { label: '最近任务', value: jobs.length, unit: '条', sub: failedJobs ? failedJobs + ' 条失败' : '无失败记录', tone: failedJobs ? 'warn' : '' },
+        {
+          label: '最近任务',
+          value: jobs.length,
+          unit: '条',
+          sub: runningJobs ? runningJobs + ' 条运行中（自动轮询）' : (failedJobs ? failedJobs + ' 条失败' : '无失败记录'),
+          tone: runningJobs ? 'info' : (failedJobs ? 'warn' : ''),
+        },
         {
           label: '过期资产',
           value: arr(data.stale_assets).length,
@@ -259,6 +301,35 @@ export function mount(root, ctx) {
     });
   }
 
+  function renderJobLog() {
+    if (!jobLogEl) return;
+    if (!state.activeLog && !state.logLoading && !state.logError) {
+      jobLogEl.innerHTML = '';
+      return;
+    }
+    const log = state.activeLog || {};
+    const jobId = log.job_id;
+    const lines = arr(log.lines);
+    const content = lines.join('\n');
+    const truncated = isNum(log.total_lines) && log.total_lines > lines.length;
+    jobLogEl.innerHTML = sectionCard({
+      title: '任务日志' + (jobId != null ? ' · #' + esc(String(jobId)) : ''),
+      subtitle: log.file_name ? log.file_name + (isNum(log.total_lines) ? ' · 共 ' + log.total_lines + ' 行' : '') : '读取末尾 200 行输出',
+      actions:
+        (jobId != null ? '<button type="button" class="btn btn-sm" data-action="job-log-refresh" data-job-id="' + esc(String(jobId)) + '">刷新日志</button>' : '') +
+        '<button type="button" class="btn btn-sm" data-action="job-log-close">关闭</button>',
+      body:
+        (state.logLoading && !state.activeLog ? stateLoading('正在读取日志…', 'lines') : '') +
+        (state.logError ? inlineNotice('读取日志失败：' + esc(state.logError.message || '未知错误'), 'error') : '') +
+        (state.activeLog
+          ? (log.exists === false
+            ? inlineNotice('日志文件尚未生成或已被清理。', 'info')
+            : '<pre class="ops-log-box">' + esc(content || '（日志为空）') + '</pre>' +
+              (truncated ? '<p class="metric-caption">仅展示末尾 ' + lines.length + ' 行。</p>' : ''))
+          : ''),
+    });
+  }
+
   function csrfBadgeHtml() {
     if (state.csrf) return '<span class="pass-badge is-ok"><i aria-hidden="true"></i>CSRF 已就绪</span>';
     if (state.csrfError) return '<span class="pass-badge is-fail"><i aria-hidden="true"></i>CSRF 获取失败</span>';
@@ -274,7 +345,7 @@ export function mount(root, ctx) {
     )).join('');
     actionsEl.innerHTML = sectionCard({
       title: '操作',
-      subtitle: 'POST /ops/jobs/{name} · 需要 X-CSRF-Token · 触发后请稍后刷新任务列表',
+      subtitle: 'POST /ops/jobs/{name} · 需要 X-CSRF-Token · 触发后将自动轮询状态',
       actions: csrfBadgeHtml() + '<button type="button" class="btn btn-sm" data-action="csrf"' + (state.csrf ? ' hidden' : '') + '>获取 Token</button>',
       body:
         '<div class="action-bar">' + buttons + '</div>' +
@@ -287,10 +358,29 @@ export function mount(root, ctx) {
           (state.actionResult.job_id != null ? ' · job #' + esc(String(state.actionResult.job_id)) : '') +
           (state.actionResult.pid != null ? ' · pid ' + esc(String(state.actionResult.pid)) : '') +
           (state.actionResult.log ? '<br><span class="muted">' + esc(state.actionResult.log) + '</span>' : '') +
-          '</div>' : ''),
+          '</div>' : '') +
+        '<div class="ops-notify-section">' +
+        '  <div class="ops-notify-head"><b>每周巡检推送</b><span class="muted">生成或发送周报到钉钉 / 飞书 / 企业微信 Webhook</span></div>' +
+        '  <div class="ops-notify-bar">' +
+        '    <input type="text" id="ops-notify-url" class="input ops-notify-input" placeholder="可选：临时 Webhook URL（留空则使用服务端 FINHUB_NOTIFY_WEBHOOK）" value="' + esc(state.notifyUrl || '') + '">' +
+        '    <button type="button" class="btn" data-action="notify-preview"' + (state.notifyLoading ? ' disabled' : '') + '>预览周报</button>' +
+        '    <button type="button" class="btn btn-primary" data-action="notify-send"' + (state.csrf && !state.notifyLoading ? '' : ' disabled') + '>发送周报</button>' +
+        '  </div>' +
+        (state.notifyError ? inlineNotice('周报操作失败：' + esc(state.notifyError.message || '未知错误'), 'error') : '') +
+        (state.notifyResult ? inlineNotice('周报已发送：' + (state.notifyResult.ok ? '成功' : '失败') + (state.notifyResult.status_code != null ? '（HTTP ' + esc(String(state.notifyResult.status_code)) + '）' : ''), state.notifyResult.ok ? 'info' : 'warn') : '') +
+        (state.notifyPreview && state.notifyPreview.text
+          ? '<pre class="ops-notify-preview" id="ops-notify-preview">' + esc(state.notifyPreview.text) + '</pre>'
+          : '') +
+        '</div>',
       foot: '写操作受限流保护；重复触发可能返回 429。',
     });
 
+    const urlInput = actionsEl.querySelector('#ops-notify-url');
+    if (urlInput) {
+      urlInput.addEventListener('input', () => {
+        state.notifyUrl = urlInput.value;
+      });
+    }
     actionsEl.querySelectorAll('[data-action="trigger"]').forEach((button) => {
       button.addEventListener('click', () => triggerJob(button.getAttribute('data-job'), button));
     });
@@ -356,7 +446,103 @@ export function mount(root, ctx) {
     renderSources();
     renderCounts();
     renderJobs();
+    renderJobLog();
     renderActions();
+  }
+
+  async function loadJobLog(jobId) {
+    state.logLoading = true;
+    state.logError = null;
+    if (!state.activeLog || String(state.activeLog.job_id) !== String(jobId)) {
+      state.activeLog = { job_id: jobId };
+    }
+    renderJobLog();
+    try {
+      const { data } = await api.opsJobLog(jobId, 200, { signal: ctx.signal });
+      state.activeLog = isObj(data) ? data : { job_id: jobId, exists: false };
+      state.logError = null;
+    } catch (error) {
+      if (isAbortError(error)) return;
+      state.logError = error;
+    } finally {
+      state.logLoading = false;
+      renderJobLog();
+    }
+  }
+
+  async function resetJob(jobId) {
+    if (!state.csrf) {
+      toast('缺少 CSRF Token，无法重置任务', 'warn');
+      return;
+    }
+    if (typeof window.confirm === 'function') {
+      const ok = window.confirm('确认强制重置任务 #' + jobId + '？如果后台进程已挂死，此操作会将其标记为 failed。');
+      if (!ok) return;
+    }
+    try {
+      await api.opsResetJob(jobId, { signal: ctx.signal });
+      toast('已强制重置任务 #' + jobId, 'success');
+      loadStatus(true);
+    } catch (error) {
+      if (isAbortError(error)) return;
+      toast('重置任务失败：' + (error.message || '未知错误'), 'error');
+    }
+  }
+
+  async function previewNotify() {
+    state.notifyLoading = true;
+    state.notifyError = null;
+    renderActions();
+    try {
+      const { data } = await api.opsNotifyPreview(5, { signal: ctx.signal });
+      state.notifyPreview = isObj(data) ? data : null;
+      state.notifyError = null;
+    } catch (error) {
+      if (isAbortError(error)) return;
+      state.notifyError = error;
+    } finally {
+      state.notifyLoading = false;
+      renderActions();
+    }
+  }
+
+  async function sendNotify() {
+    if (!state.csrf) {
+      toast('缺少 CSRF Token，无法发送周报', 'warn');
+      return;
+    }
+    state.notifyLoading = true;
+    state.notifyError = null;
+    state.notifyResult = null;
+    renderActions();
+    try {
+      const payload = { top_n: 5 };
+      if (state.notifyUrl && state.notifyUrl.trim()) {
+        payload.webhook_url = state.notifyUrl.trim();
+      }
+      const { data } = await api.opsNotifySend(payload, { signal: ctx.signal });
+      state.notifyResult = isObj(data) ? data : { ok: true };
+      toast('周报已发送', 'success');
+    } catch (error) {
+      if (isAbortError(error)) return;
+      state.notifyError = error;
+      toast('发送周报失败：' + (error.message || '未知错误'), 'error');
+    } finally {
+      state.notifyLoading = false;
+      renderActions();
+    }
+  }
+
+  function schedulePollIfNeeded() {
+    if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+    const jobs = state.status ? arr(state.status.jobs) : [];
+    const hasActive = jobs.some((job) => job && ['running', 'queued'].includes(String(job.status).toLowerCase()));
+    if (hasActive && !ctx.signal.aborted) {
+      state.pollTimer = setTimeout(() => loadStatus(true), 3000);
+    }
   }
 
   async function loadStatus(silent = false) {
@@ -408,6 +594,13 @@ export function mount(root, ctx) {
     if (seq !== state.seq) return;
     state.statusLoading = false;
     renderAll();
+    schedulePollIfNeeded();
+    if (state.activeLog && state.activeLog.job_id != null && !state.logLoading) {
+      const currentJob = arr(state.status && state.status.jobs).find((j) => j && String(j.id) === String(state.activeLog.job_id));
+      if (currentJob && ['running', 'queued'].includes(String(currentJob.status).toLowerCase())) {
+        loadJobLog(state.activeLog.job_id);
+      }
+    }
   }
 
   root.addEventListener('click', (event) => {
@@ -415,6 +608,35 @@ export function mount(root, ctx) {
     if (!target) return;
     if (target.closest('[data-action="refresh"]')) {
       loadStatus();
+      return;
+    }
+    const logBtn = target.closest('[data-action="job-log"]');
+    if (logBtn) {
+      loadJobLog(logBtn.getAttribute('data-job-id'));
+      return;
+    }
+    const logRefreshBtn = target.closest('[data-action="job-log-refresh"]');
+    if (logRefreshBtn) {
+      loadJobLog(logRefreshBtn.getAttribute('data-job-id'));
+      return;
+    }
+    if (target.closest('[data-action="job-log-close"]')) {
+      state.activeLog = null;
+      state.logError = null;
+      renderJobLog();
+      return;
+    }
+    const resetBtn = target.closest('[data-action="job-reset"]');
+    if (resetBtn) {
+      resetJob(resetBtn.getAttribute('data-job-id'));
+      return;
+    }
+    if (target.closest('[data-action="notify-preview"]')) {
+      previewNotify();
+      return;
+    }
+    if (target.closest('[data-action="notify-send"]')) {
+      sendNotify();
       return;
     }
     const retry = target.closest('[data-retry]');
@@ -432,6 +654,7 @@ export function mount(root, ctx) {
     destroy() {
       routeMemory.destroy();
       if (state.refreshTimer) clearTimeout(state.refreshTimer);
+      if (state.pollTimer) clearTimeout(state.pollTimer);
     },
   };
 }

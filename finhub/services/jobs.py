@@ -28,13 +28,87 @@ JOBS = {
 }
 
 
+STALE_JOB_MINUTES = 30
+
+
 def _project_root() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+def cleanup_stale_running_jobs(repos: Repos, max_age_minutes: int = STALE_JOB_MINUTES) -> int:
+    """将超时卡死的 running/queued 任务自动标记为 failed 并释放锁。"""
+    cleaned = 0
+    now = dt.datetime.now(dt.timezone.utc)
+    for job in repos.ops.running_jobs():
+        started = job.get("started_at")
+        if not started:
+            continue
+        try:
+            ts = dt.datetime.fromisoformat(str(started))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=dt.timezone.utc)
+            age_min = (now - ts).total_seconds() / 60.0
+        except (ValueError, TypeError):
+            continue
+        if age_min >= max_age_minutes:
+            jid = int(job["id"])
+            jname = str(job.get("job") or "")
+            repos.ops.finish_job(
+                jid,
+                "failed",
+                error=f"任务超时（超过 {max_age_minutes} 分钟未完成），已自动重置",
+            )
+            if jname:
+                repos.ops.release_lock(f"job:{jname}", "web")
+            cleaned += 1
+    return cleaned
+
+
+def force_reset_job(job_id: int, *, repos: Repos) -> dict:
+    """手动强制重置卡死的 running/queued 任务并释放锁。"""
+    jobs = repos.ops.jobs(100)
+    target = next((j for j in jobs if int(j["id"]) == int(job_id)), None)
+    if not target:
+        raise ValidationError(f"未找到任务 #{job_id}")
+    if target.get("status") not in ("running", "queued"):
+        raise ValidationError(f"任务 #{job_id} 当前状态为 {target.get('status')}，无需重置")
+    jname = str(target.get("job") or "")
+    repos.ops.finish_job(int(job_id), "failed", error="运维手动强制重置")
+    if jname:
+        repos.ops.release_lock(f"job:{jname}", "web")
+    return {"job_id": int(job_id), "job": jname, "status": "failed"}
+
+
+def read_job_log(job_id: int, *, settings: Settings, tail_lines: int = 200) -> dict:
+    """安全读取任务日志文件末尾内容（限制在 data_dir/logs 内）。"""
+    log_dir = (settings.data_dir / "logs").resolve()
+    if not log_dir.exists():
+        return {"job_id": int(job_id), "exists": False, "lines": [], "total_lines": 0}
+    matches = sorted(log_dir.glob(f"job-{int(job_id)}-*.log"))
+    if not matches:
+        return {"job_id": int(job_id), "exists": False, "lines": [], "total_lines": 0}
+    target = matches[0].resolve()
+    if target.parent != log_dir or not target.is_file():
+        return {"job_id": int(job_id), "exists": False, "lines": [], "total_lines": 0}
+    raw = target.read_bytes()
+    if len(raw) > 32 * 1024:
+        raw = raw[-(32 * 1024):]
+    text = raw.decode("utf-8", errors="replace")
+    all_lines = text.splitlines()
+    keep = max(1, min(int(tail_lines), 500))
+    return {
+        "job_id": int(job_id),
+        "exists": True,
+        "file_name": target.name,
+        "total_lines": len(all_lines),
+        "lines": all_lines[-keep:],
+    }
 
 
 def request_job(name: str, *, repos: Repos, settings: Settings, trigger: str = "web") -> dict:
     if name not in JOBS:
         raise ValidationError(f"未知任务：{name}")
+    cleanup_stale_running_jobs(repos)
     running = repos.ops.running_jobs()
     if running:
         raise ConflictError(f"已有任务在运行：{running[0]['job']} #{running[0]['id']}")
