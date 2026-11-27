@@ -4763,6 +4763,33 @@ button {
   vertical-align: middle;
 }
 
+.ops-subsources {
+  margin-top: 4px;
+  font-size: 11.5px;
+}
+
+.ops-subsources summary {
+  cursor: pointer;
+  color: var(--text-3);
+  user-select: none;
+}
+
+.ops-subsource-list {
+  margin-top: 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ops-subsource-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-2);
+}
+
 @media (max-width: 1024px) {
   .grid-form-sections {
     grid-template-columns: 1fr;

@@ -35,20 +35,54 @@ function sourcePriority(row) {
   return 3;
 }
 
+const SUB_SOURCE_LABELS = {
+  'tencent:bars:stock': '腾讯日K · A股',
+  'tencent:bars:etf': '腾讯日K · ETF',
+  'tencent:bars:cb': '腾讯日K · 可转债',
+};
+
 function sourceRows(sources) {
-  return arr(sources).map((source) => {
+  const list = arr(sources);
+  const childrenByParent = {};
+  const parents = [];
+  list.forEach((source) => {
+    const sid = String(source.id || '');
+    const colonIdx = sid.indexOf(':');
+    if (colonIdx > 0) {
+      const parentId = sid.slice(0, colonIdx);
+      if (!childrenByParent[parentId]) childrenByParent[parentId] = [];
+      childrenByParent[parentId].push(source);
+    } else {
+      parents.push(source);
+    }
+  });
+  return parents.map((source) => {
     const error = source.error || '';
     const disabled = !!error && isDisabledSourceError(error);
+    const children = (childrenByParent[source.id] || []).map((child) => ({
+      id: child.id,
+      name: SUB_SOURCE_LABELS[child.id] || child.name || child.id,
+      data_date: child.data_date ? dateFull(child.data_date) : MISSING,
+      last_ok_at: child.last_ok_at ? stamp(child.last_ok_at) : MISSING,
+      stale: !!child.stale,
+      error: child.error || '',
+    }));
+    let dataDate = source.data_date ? dateFull(source.data_date) : MISSING;
+    if (dataDate === MISSING && children.length) {
+      const dates = children.map((c) => c.data_date).filter((d) => d && d !== MISSING).sort();
+      if (dates.length) dataDate = dates[dates.length - 1];
+    }
     return {
       id: source.id,
       name: source.name || source.id || '未知来源',
       kind: source.kind || '',
-      data_date: source.data_date ? dateFull(source.data_date) : MISSING,
+      data_date: dataDate,
       last_ok_at: source.last_ok_at ? stamp(source.last_ok_at) : MISSING,
       latency: isNum(source.latency_ms) ? source.latency_ms + ' ms' : MISSING,
       stale: !!source.stale,
       error,
       disabled,
+      children,
     };
   }).sort((a, b) => {
     const diff = sourcePriority(a) - sourcePriority(b);
@@ -58,7 +92,25 @@ function sourceRows(sources) {
 
 function sourceColumns() {
   return [
-    { key: 'name', label: '数据源', render: (row) => '<span class="name-cell ops-source-name">' + esc(row.name) + '<small>' + esc(row.id) + '</small></span>' },
+    {
+      key: 'name',
+      label: '外部数据源',
+      render: (row) => {
+        const head = '<span class="name-cell ops-source-name">' + esc(row.name) + '<small>' + esc(row.id) + '</small></span>';
+        if (!row.children || !row.children.length) return head;
+        const items = row.children.map((c) => (
+          '<div class="ops-subsource-item">' +
+          '<span>' + esc(c.name) + '</span>' +
+          '<span class="mono muted">' + esc(c.data_date) + '</span>' +
+          '</div>'
+        )).join('');
+        return head +
+          '<details class="ops-subsources">' +
+          '<summary>子目录（' + row.children.length + ' 项）</summary>' +
+          '<div class="ops-subsource-list">' + items + '</div>' +
+          '</details>';
+      },
+    },
     { key: 'kind', label: '类型', align: 'center', render: (row) => badge(KIND_LABELS[row.kind] || row.kind || '—', 'idle') },
     { key: 'data_date', label: '数据日期', render: (row) => '<span class="mono">' + esc(row.data_date) + '</span>' },
     { key: 'last_ok_at', label: '最近成功', render: (row) => '<span class="mono muted">' + esc(row.last_ok_at) + '</span>' },

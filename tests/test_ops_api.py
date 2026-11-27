@@ -146,6 +146,8 @@ def test_ops_status_filters_legacy_sources(ops_client):
     repos.ops.set_source("legacy:screener", "旧筛选器日K", kind="legacy", data_date="2026-10-01", ok=True)
     repos.ops.set_source("sse_share", "上海证券交易所 ETF 份额", kind="official", data_date="2026-10-01", ok=True)
     repos.ops.set_source("csi_weight", "中证指数月末权重", kind="official", data_date="2026-10-01", ok=True)
+    repos.ops.set_source("finhub:flow", "ETF 申赎物化", kind="derived", data_date="2026-11-26", ok=True)
+    repos.ops.set_source("tencent:bars:us_etf", "腾讯日K us_etf", kind="market", data_date="2026-11-26", ok=True)
     repos.ops.set_source("tencent:bars:etf", "腾讯日K etf", kind="market", data_date="2026-11-26", ok=True)
 
     r = client.get("/api/v1/ops/status")
@@ -154,4 +156,6 @@ def test_ops_status_filters_legacy_sources(ops_client):
     assert "legacy:screener" not in ids
     assert "sse_share" not in ids
     assert "csi_weight" not in ids
+    assert "finhub:flow" not in ids
+    assert "tencent:bars:us_etf" not in ids
     assert "tencent:bars:etf" in ids

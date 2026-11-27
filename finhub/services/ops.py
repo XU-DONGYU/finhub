@@ -48,6 +48,7 @@ _LEGACY_SOURCE_IDS = frozenset({
     "csi_weight",
     "cni_weight",
     "csi_cons",
+    "tencent:bars:us_etf",
 })
 
 
@@ -64,6 +65,8 @@ def source_list(repos: Repos) -> list[dict]:
         base = stored.get(sid, {})
         state = live.get(sid, {})
         kind = base.get("kind") or state.get("kind")
+        if kind == "derived":
+            continue
         if kind == "legacy" and sid not in live:
             continue
         out.append({
