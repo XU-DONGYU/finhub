@@ -12,6 +12,14 @@ from ..helpers import envelope
 router = APIRouter(tags=["track"])
 
 
+@router.get("/track/main-force")
+def main_force(day: str | None = Query(None, alias="date"),
+               days: int = Query(60, ge=5, le=250),
+               repos: Repos = Depends(get_repos)) -> dict:
+    data = tracking.main_force_payload(repos, day, days)
+    return envelope(data, as_of=data.get("date"), source="etf_flow+fuyao")
+
+
 @router.get("/track/etf/flow")
 def etf_flow(day: str | None = Query(None, alias="date"),
              group: str | None = Query(None), repos: Repos = Depends(get_repos)) -> dict:

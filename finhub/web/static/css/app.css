@@ -3641,6 +3641,336 @@ button {
   line-height: 1.75;
 }
 
+/* 主力追踪驾驶舱 */
+
+.tf-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tf-method-card {
+  margin-bottom: 14px;
+}
+
+.tf-method-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tf-method-item {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-soft, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+  border-top: 3px solid var(--force-color, #1d4ed8);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tf-method-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tf-method-title {
+  font-size: 13px;
+  color: var(--text-1, #0f172a);
+}
+
+.tf-method-inst,
+.tf-method-desc {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2, #475569);
+}
+
+.tf-toolbar-card {
+  margin-bottom: 14px;
+}
+
+.tf-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.tf-toolbar-left,
+.tf-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+}
+
+.tf-active-pill {
+  font-size: 12.5px;
+  color: var(--text-2, #334155);
+}
+
+.tf-active-hint {
+  font-size: 12px;
+}
+
+.tf-force-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.tf-force-card {
+  text-align: left;
+  padding: 14px 15px;
+  border-radius: 12px;
+  background: var(--card-bg, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-left: 4px solid var(--force-color, #1d4ed8);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.tf-force-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+}
+
+.tf-force-card.is-selected {
+  border-color: var(--force-color, #1d4ed8);
+  box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.12);
+  background: rgba(248, 250, 252, 0.9);
+}
+
+.tf-force-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tf-force-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1, #0f172a);
+}
+
+.tf-force-inst {
+  font-size: 11.5px;
+  color: var(--text-3, #64748b);
+  margin-top: 2px;
+}
+
+.tf-force-mid {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tf-force-val {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.tf-force-val span {
+  font-size: 11.5px;
+  font-weight: 500;
+  margin-left: 3px;
+  color: var(--text-3, #64748b);
+}
+
+.tf-force-5d {
+  font-size: 11.5px;
+  color: var(--text-3, #64748b);
+}
+
+.tf-force-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-3, #64748b);
+  border-top: 1px dashed var(--border, #e2e8f0);
+  padding-top: 8px;
+}
+
+.tf-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 16px;
+  align-items: stretch;
+}
+
+.tf-workspace > .tf-slot > .card {
+  height: 100%;
+}
+
+.tf-trend-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tf-trend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 12px;
+}
+
+.tf-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2, #334155);
+}
+
+.tf-leg-line {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.tf-leg-dash {
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed #64748b;
+  display: inline-block;
+}
+
+.tf-leg-unit {
+  margin-left: auto;
+  font-size: 11.5px;
+}
+
+.tf-trend-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.tf-grid-line {
+  stroke: rgba(148, 163, 184, 0.2);
+  stroke-width: 1;
+}
+
+.tf-zero-line {
+  stroke: rgba(100, 116, 139, 0.45);
+  stroke-width: 1;
+}
+
+.tf-axis-text {
+  font-size: 10.5px;
+  fill: var(--text-3, #64748b);
+}
+
+.tf-clue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.tf-clue-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.tf-clue-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.tf-clue-force {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent, #1d4ed8);
+}
+
+.tf-clue-title {
+  font-size: 12.5px;
+  color: var(--text-1, #0f172a);
+}
+
+.tf-clue-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.tf-clue-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2, #475569);
+}
+
+.tf-clue-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tf-detail-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tf-detail-controls .input-sm {
+  min-width: 190px;
+  height: 32px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+
+.tf-reason-tag {
+  font-size: 11px;
+  margin-left: 4px;
+}
+
+@media (max-width: 1120px) {
+  .tf-method-grid,
+  .tf-force-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tf-workspace {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .tf-method-grid,
+  .tf-force-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* 运维页 */
 
 .ops-grid {

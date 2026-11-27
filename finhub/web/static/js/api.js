@@ -253,6 +253,10 @@ export const api = {
     return API_BASE + '/backtest5m/report/' + encodeURIComponent(String(fileName == null ? '' : fileName));
   },
 
+  trackMainForce(params, options) {
+    return get('track/main-force', params, options);
+  },
+
   etfFlow(params, options) {
     return get('track/etf/flow', params, options);
   },

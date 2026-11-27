@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from ..api.deps import get_registry
-from ..core import etf_flow, overlap
+from ..core import etf_flow, main_force, overlap
 from ..db.repositories import Repos, dumps, loads, now_iso
 from ..errors import DataUnavailableError, NotFoundError
 from ..parsing.symbols import infer_exchange
@@ -375,3 +375,181 @@ def track_overview(repos: Repos) -> dict:
     ov = repos.track.overlap_dates()
     out["overlap_date"] = ov[0] if ov else None
     return out
+
+
+def _index_returns_by_date(closes: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+    out: dict[str, dict[str, float]] = {}
+    for gid, series in closes.items():
+        prev_c: float | None = None
+        for d in sorted(series):
+            c = series[d]
+            if prev_c and prev_c > 0 and c is not None:
+                out.setdefault(d, {})[gid] = (float(c) - float(prev_c)) / float(prev_c)
+            prev_c = float(c) if c is not None else prev_c
+    return out
+
+
+def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> dict:
+    flow_dates = repos.track.flow_dates(260)
+    dt_dates = repos.track.dragon_tiger_dates()
+    all_dates = sorted(set(flow_dates) | set(dt_dates), reverse=True)
+    if not all_dates:
+        raise DataUnavailableError("暂无主力追踪数据")
+    target = day if day in all_dates else all_dates[0]
+
+    # 趋势窗口：截至 target 的最近 days 个交易日（按时间升序）
+    target_idx = all_dates.index(target)
+    series_dates = list(reversed(all_dates[target_idx:target_idx + max(5, days)]))
+
+    closes = repos.track.index_closes()
+    rets_by_date = _index_returns_by_date(closes)
+    hs300_close = closes.get("000300", {})
+
+    series_forces: dict[str, list[float]] = {d["id"]: [] for d in main_force.FORCE_DEFINITIONS}
+    bench_close: list[float | None] = []
+    bench_ret: list[float | None] = []
+
+    target_buckets: dict[str, dict[str, Any]] | None = None
+    target_etfs: list[dict[str, Any]] = []
+    target_dt: list[dict[str, Any]] = []
+    target_hm_items: list[dict[str, Any]] = []
+
+    for d in series_dates:
+        etf_rows = repos.track.flow_day(d)
+        dt_raw = repos.track.dragon_tiger(d, "all") or {}
+        dt_items = dt_raw.get("stock_items") or dt_raw.get("items") or []
+        buckets, tagged_etfs, tagged_dt = main_force.summarize_day(
+            etf_rows, dt_items, rets_by_date.get(d),
+        )
+        for fid in series_forces:
+            series_forces[fid].append(buckets[fid]["net_amount"])
+        bench_close.append(hs300_close.get(d))
+        r300 = rets_by_date.get(d, {}).get("000300")
+        bench_ret.append(round(r300, 6) if r300 is not None else None)
+        if d == target:
+            target_buckets = buckets
+            target_etfs = tagged_etfs
+            target_dt = tagged_dt
+            target_hm_items = dt_raw.get("hot_money_items") or dt_raw.get("hot_money") or []
+
+    if target_buckets is None:
+        etf_rows = repos.track.flow_day(target)
+        dt_raw = repos.track.dragon_tiger(target, "all") or {}
+        dt_items = dt_raw.get("stock_items") or dt_raw.get("items") or []
+        target_buckets, target_etfs, target_dt = main_force.summarize_day(
+            etf_rows, dt_items, rets_by_date.get(target),
+        )
+        target_hm_items = dt_raw.get("hot_money_items") or dt_raw.get("hot_money") or []
+
+    forces_summary: list[dict[str, Any]] = []
+    for defn in main_force.FORCE_DEFINITIONS:
+        fid = defn["id"]
+        b = dict(target_buckets[fid])
+        b["badge"] = defn["badge"]
+        b["institutions"] = defn["institutions"]
+        b["prev_5d_amount"] = round(sum(series_forces[fid][-5:]), 2)
+        forces_summary.append(b)
+
+    etf_items = []
+    for r in target_etfs:
+        gid = r.get("group_id") or "000300"
+        etf_items.append({
+            "code": r["code"],
+            "name": r["name"],
+            "group_id": gid,
+            "group_name": GROUP_NAMES.get(gid, gid),
+            "status": r.get("status"),
+            "delta_s": r.get("delta_s"),
+            "r": r.get("r"),
+            "nav": r.get("nav"),
+            "amount_est": r.get("amount_est"),
+            "z": r.get("z"),
+            "signal": "L1" if r.get("l1") else ("L2" if r.get("group_l2") else None),
+            "force_id": r["force_id"],
+            "force_name": r["force_name"],
+            "force_reason": r["force_reason"],
+        })
+
+    # 统一异动线索流：ETF 统计异常信号 + 当日龙虎榜大额机构/游资动向
+    clues: list[dict[str, Any]] = []
+    for s in repos.track.signals(30):
+        if not isinstance(s, dict):
+            continue
+        gid = str(s.get("group_id") or "000300")
+        fid = "national_team" if gid in main_force.NATIONAL_CORE_GROUPS else "institution"
+        clues.append({
+            "date": s.get("date"),
+            "source": "etf",
+            "force_id": fid,
+            "force_name": main_force.FORCE_BY_ID[fid]["short_name"],
+            "level": s.get("level") or "L1",
+            "direction": s.get("direction"),
+            "title": s.get("name") or s.get("group_name") or s.get("code") or gid,
+            "code": s.get("code") or gid,
+            "amount": s.get("amount_est"),
+            "text": s.get("text") or _signal_text(s),
+            "tags": [
+                f"z {s['z']:.1f}" if s.get("z") is not None else None,
+                f"r {s['r'] * 100:+.2f}%" if s.get("r") is not None else None,
+            ],
+        })
+
+    for row in sorted(target_dt, key=lambda x: abs(float(x.get("org_net_buy") or 0)), reverse=True)[:5]:
+        org_net = float(row.get("org_net_buy") or 0)
+        if abs(org_net) < 2e7:
+            continue
+        clues.append({
+            "date": target,
+            "source": "dragon",
+            "force_id": "institution",
+            "force_name": main_force.FORCE_BY_ID["institution"]["short_name"],
+            "level": "龙虎榜机构",
+            "direction": "in" if org_net > 0 else "out",
+            "title": f"{row.get('name', '')} {row.get('code', '')}".strip(),
+            "code": row.get("code"),
+            "amount": org_net,
+            "text": f"{target}，{row.get('name', '')} 机构专用席位净{'买入' if org_net > 0 else '卖出'} {abs(org_net) / 1e8:.2f} 亿元（{row.get('reason') or '龙虎榜'}）。",
+            "tags": [
+                f"涨跌 {float(row['change_pct']):+.2f}%" if row.get("change_pct") is not None else None,
+            ],
+        })
+
+    for row in sorted(target_dt, key=lambda x: abs(float(x.get("hot_money_net_buy") or 0)), reverse=True)[:5]:
+        hm_net = float(row.get("hot_money_net_buy") or 0)
+        if abs(hm_net) < 2e7:
+            continue
+        clues.append({
+            "date": target,
+            "source": "dragon",
+            "force_id": "hot_money",
+            "force_name": main_force.FORCE_BY_ID["hot_money"]["short_name"],
+            "level": "游资动向",
+            "direction": "in" if hm_net > 0 else "out",
+            "title": f"{row.get('name', '')} {row.get('code', '')}".strip(),
+            "code": row.get("code"),
+            "amount": hm_net,
+            "text": f"{target}，{row.get('name', '')} 活跃游资营业部净{'买入' if hm_net > 0 else '卖出'} {abs(hm_net) / 1e8:.2f} 亿元（{row.get('reason') or '龙虎榜'}）。",
+            "tags": [
+                f"涨跌 {float(row['change_pct']):+.2f}%" if row.get("change_pct") is not None else None,
+            ],
+        })
+
+    clues.sort(key=lambda c: (str(c.get("date") or ""), abs(float(c.get("amount") or 0))), reverse=True)
+    for c in clues:
+        c["tags"] = [t for t in c.get("tags", []) if t]
+
+    return {
+        "date": target,
+        "dates": all_dates,
+        "definitions": main_force.FORCE_DEFINITIONS,
+        "forces": forces_summary,
+        "series": {
+            "dates": series_dates,
+            "forces": series_forces,
+            "benchmark": {"code": "000300", "name": "沪深300", "close": bench_close, "ret": bench_ret},
+        },
+        "clues": clues,
+        "etf_items": etf_items,
+        "dragon_items": target_dt,
+        "hot_money_items": target_hm_items,
+    }

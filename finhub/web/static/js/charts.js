@@ -1268,3 +1268,192 @@ export function industryCompareChart({ items = [], aName = 'A', bName = 'B', lim
 
   return { html };
 }
+
+/* ------------------------------------------------------------------ 主力资金流向趋势图 */
+
+/**
+ * 四大主力资金累计流向趋势图（单选某类主力时叠加每日净流向柱状图；支持叠加沪深300指数走势）。
+ */
+export function mainForceTrendChart({
+  dates = [],
+  forces = {},
+  benchmark = null,
+  definitions = [],
+  selectedForce = 'all',
+  showBenchmark = true,
+} = {}) {
+  const n = Array.isArray(dates) ? dates.length : 0;
+  if (!n) {
+    return { html: '<div class="muted">暂无主力资金趋势数据</div>' };
+  }
+
+  const defs = (Array.isArray(definitions) && definitions.length ? definitions : [
+    { id: 'national_team', short_name: '国家队/汇金', color: '#dc2626' },
+    { id: 'bank_insurer', short_name: '银行/险资/社保', color: '#2563eb' },
+    { id: 'institution', short_name: '机构/公募', color: '#059669' },
+    { id: 'hot_money', short_name: '活跃游资', color: '#d97706' },
+  ]);
+
+  const activeDefs = selectedForce && selectedForce !== 'all'
+    ? defs.filter((d) => d.id === selectedForce)
+    : defs;
+
+  // 转换为亿元并计算累计流向
+  const cumSeries = {};
+  const dailySeries = {};
+  let minVal = 0;
+  let maxVal = 0;
+
+  activeDefs.forEach((d) => {
+    const raw = Array.isArray(forces[d.id]) ? forces[d.id] : [];
+    let acc = 0;
+    const cum = [];
+    const daily = [];
+    for (let i = 0; i < n; i += 1) {
+      const v = isNum(raw[i]) ? raw[i] / 1e8 : 0;
+      daily.push(v);
+      acc += v;
+      cum.push(acc);
+      if (acc < minVal) minVal = acc;
+      if (acc > maxVal) maxVal = acc;
+      if (activeDefs.length === 1) {
+        if (v < minVal) minVal = v;
+        if (v > maxVal) maxVal = v;
+      }
+    }
+    cumSeries[d.id] = cum;
+    dailySeries[d.id] = daily;
+  });
+
+  if (maxVal === minVal) {
+    maxVal += 10;
+    minVal -= 10;
+  } else {
+    const pad = (maxVal - minVal) * 0.1;
+    maxVal += pad;
+    minVal -= pad;
+  }
+
+  const W = 720;
+  const H = 290;
+  const padL = 56;
+  const padR = showBenchmark ? 48 : 18;
+  const padT = 18;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const xAt = (i) => (n <= 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
+  const yAt = (v) => padT + ((maxVal - v) / (maxVal - minVal)) * plotH;
+  const zeroY = yAt(0);
+
+  // 网格线与 Y 轴刻度
+  const gridLines = [];
+  for (let k = 0; k <= 4; k += 1) {
+    const v = minVal + ((maxVal - minVal) * k) / 4;
+    const y = yAt(v);
+    gridLines.push(
+      '<line class="tf-grid-line" x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '"></line>' +
+      '<text class="tf-axis-text" x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end">' + v.toFixed(0) + '</text>'
+    );
+  }
+
+  // 零轴
+  const zeroLine = (minVal < 0 && maxVal > 0)
+    ? '<line class="tf-zero-line" x1="' + padL + '" y1="' + zeroY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + zeroY.toFixed(1) + '"></line>'
+    : '';
+
+  // 单主力模式绘制每日净流向柱
+  let barsHtml = '';
+  if (activeDefs.length === 1) {
+    const d = activeDefs[0];
+    const daily = dailySeries[d.id] || [];
+    const barW = Math.max(2, Math.min(12, (plotW / Math.max(n, 1)) * 0.56));
+    barsHtml = daily.map((v, i) => {
+      const x = xAt(i) - barW / 2;
+      const y = v >= 0 ? yAt(v) : zeroY;
+      const h = Math.max(1, Math.abs(yAt(v) - zeroY));
+      const fill = v >= 0 ? '#ef4444' : '#16a34a';
+      return '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) +
+        '" height="' + h.toFixed(1) + '" fill="' + fill + '" fill-opacity="0.24" rx="1">' +
+        '<title>' + esc(dates[i]) + ' 当日：' + (v >= 0 ? '+' : '') + v.toFixed(2) + ' 亿元</title></rect>';
+    }).join('');
+  }
+
+  // 累计折线
+  const linesHtml = activeDefs.map((d) => {
+    const pts = (cumSeries[d.id] || []).map((v, i) => xAt(i).toFixed(1) + ',' + yAt(v).toFixed(1)).join(' ');
+    return '<polyline fill="none" stroke="' + esc(d.color || '#1d4ed8') + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + pts + '"></polyline>';
+  }).join('');
+
+  // 沪深300 归一化走势（从窗口首日起算涨跌幅 %）
+  let benchHtml = '';
+  let rightAxisHtml = '';
+  if (showBenchmark && benchmark && Array.isArray(benchmark.close)) {
+    const closes = benchmark.close;
+    const base = closes.find((c) => isNum(c) && c > 0);
+    if (base) {
+      const pcts = closes.map((c) => (isNum(c) && c > 0 ? ((c - base) / base) * 100 : null));
+      const validPcts = pcts.filter((v) => isNum(v));
+      if (validPcts.length >= 2) {
+        let bMin = Math.min(...validPcts, 0);
+        let bMax = Math.max(...validPcts, 0);
+        if (bMax === bMin) {
+          bMax += 2;
+          bMin -= 2;
+        } else {
+          const bPad = (bMax - bMin) * 0.12;
+          bMax += bPad;
+          bMin -= bPad;
+        }
+        const byAt = (v) => padT + ((bMax - v) / (bMax - bMin)) * plotH;
+        const pts = [];
+        pcts.forEach((v, i) => {
+          if (isNum(v)) pts.push(xAt(i).toFixed(1) + ',' + byAt(v).toFixed(1));
+        });
+        benchHtml = '<polyline fill="none" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" points="' + pts.join(' ') + '"></polyline>';
+        rightAxisHtml =
+          '<text class="tf-axis-text" x="' + (W - padR + 6) + '" y="' + (padT + 4) + '" text-anchor="start">' + bMax.toFixed(1) + '%</text>' +
+          '<text class="tf-axis-text" x="' + (W - padR + 6) + '" y="' + (padT + plotH) + '" text-anchor="start">' + bMin.toFixed(1) + '%</text>';
+      }
+    }
+  }
+
+  // X 轴日期刻度（最多 5 个）
+  const tickStep = Math.max(1, Math.floor((n - 1) / 4));
+  const xTicks = [];
+  for (let i = 0; i < n; i += tickStep) {
+    xTicks.push(i);
+  }
+  if (xTicks[xTicks.length - 1] !== n - 1) xTicks.push(n - 1);
+  const xTicksHtml = xTicks.map((i) => (
+    '<text class="tf-axis-text" x="' + xAt(i).toFixed(1) + '" y="' + (H - 10) + '" text-anchor="middle">' + esc(String(dates[i]).slice(5)) + '</text>'
+  )).join('');
+
+  const legendHtml =
+    '<div class="tf-trend-legend">' +
+    activeDefs.map((d) => {
+      const cum = cumSeries[d.id] || [];
+      const last = cum.length ? cum[cum.length - 1] : 0;
+      return '<span class="tf-leg-item"><i class="tf-leg-line" style="background:' + esc(d.color || '#1d4ed8') + '"></i>' +
+        esc(d.short_name || d.name) + ' <b class="mono">' + (last >= 0 ? '+' : '') + last.toFixed(1) + '亿</b></span>';
+    }).join('') +
+    (benchHtml ? '<span class="tf-leg-item"><i class="tf-leg-dash"></i>沪深300（右轴%）</span>' : '') +
+    '<span class="tf-leg-unit muted">单位：亿元（窗口累计）</span>' +
+    '</div>';
+
+  const html =
+    '<div class="tf-trend-wrap">' +
+    legendHtml +
+    '<svg class="chart-svg tf-trend-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="四大主力资金流向趋势图">' +
+    gridLines.join('') +
+    zeroLine +
+    barsHtml +
+    linesHtml +
+    benchHtml +
+    rightAxisHtml +
+    xTicksHtml +
+    '</svg>' +
+    '</div>';
+
+  return { html };
+}
