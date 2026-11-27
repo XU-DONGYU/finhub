@@ -22,44 +22,62 @@ const JOB_ACTIONS = [
 ];
 
 const ASSET_LABELS = { stock: 'A股', etf: 'ETF', cb: '可转债', us_etf: '美股ETF' };
+const KIND_LABELS = { market: '行情', track: '追踪', quote: '报价', universe: '标的池', news: '资讯', legacy: '兼容' };
+
+function isDisabledSourceError(err) {
+  return /未配置|禁用|disabled|missing.*key|no.*token/i.test(String(err || ''));
+}
+
+function sourcePriority(row) {
+  if (row.error && !row.disabled) return 0;
+  if (row.stale) return 1;
+  if (!row.disabled) return 2;
+  return 3;
+}
 
 function sourceRows(sources) {
-  return arr(sources).map((source) => ({
-    id: source.id,
-    name: source.name || source.id || '未知来源',
-    kind: source.kind || '—',
-    data_date: source.data_date ? dateFull(source.data_date) : MISSING,
-    last_ok_at: source.last_ok_at ? stamp(source.last_ok_at) : MISSING,
-    latency: isNum(source.latency_ms) ? source.latency_ms + ' ms' : MISSING,
-    stale: !!source.stale,
-    error: source.error || '',
-  }));
+  return arr(sources).map((source) => {
+    const error = source.error || '';
+    const disabled = !!error && isDisabledSourceError(error);
+    return {
+      id: source.id,
+      name: source.name || source.id || '未知来源',
+      kind: source.kind || '',
+      data_date: source.data_date ? dateFull(source.data_date) : MISSING,
+      last_ok_at: source.last_ok_at ? stamp(source.last_ok_at) : MISSING,
+      latency: isNum(source.latency_ms) ? source.latency_ms + ' ms' : MISSING,
+      stale: !!source.stale,
+      error,
+      disabled,
+    };
+  }).sort((a, b) => {
+    const diff = sourcePriority(a) - sourcePriority(b);
+    return diff !== 0 ? diff : String(a.id || '').localeCompare(String(b.id || ''));
+  });
 }
 
 function sourceColumns() {
   return [
-    { key: 'name', label: '数据源', render: (row) => '<span class="name-cell">' + esc(row.name) + '<small>' + esc(row.id) + '</small></span>' },
-    { key: 'kind', label: '类型', render: (row) => esc(row.kind) },
-    { key: 'data_date', label: '数据日期', render: (row) => esc(row.data_date) },
-    { key: 'last_ok_at', label: '最近成功', render: (row) => esc(row.last_ok_at) },
-    { key: 'latency', label: '延迟', align: 'right', render: (row) => esc(row.latency) },
+    { key: 'name', label: '数据源', render: (row) => '<span class="name-cell ops-source-name">' + esc(row.name) + '<small>' + esc(row.id) + '</small></span>' },
+    { key: 'kind', label: '类型', align: 'center', render: (row) => badge(KIND_LABELS[row.kind] || row.kind || '—', 'idle') },
+    { key: 'data_date', label: '数据日期', render: (row) => '<span class="mono">' + esc(row.data_date) + '</span>' },
+    { key: 'last_ok_at', label: '最近成功', render: (row) => '<span class="mono muted">' + esc(row.last_ok_at) + '</span>' },
+    { key: 'latency', label: '延迟', align: 'right', render: (row) => '<span class="mono">' + esc(row.latency) + '</span>' },
     {
       key: 'status',
       label: '状态',
       align: 'center',
       render: (row) => {
-        if (row.error) {
-          const disabled = /未配置|禁用|disabled/i.test(row.error);
-          return badge(disabled ? '禁用' : '异常', disabled ? 'warn' : 'bad');
-        }
+        if (row.disabled) return badge('未启用', 'idle');
+        if (row.error) return badge('异常', 'bad');
         return row.stale ? staleTag(true) : badge('正常', 'good');
       },
     },
     {
       key: 'error',
-      label: '错误',
+      label: '说明',
       render: (row) => (row.error
-        ? '<span class="error-text" title="' + esc(row.error) + '">' + esc(row.error) + '</span>'
+        ? '<span class="ops-source-err ' + (row.disabled ? 'muted' : 'error-text') + '" title="' + esc(row.error) + '">' + esc(row.error) + '</span>'
         : '<span class="muted">—</span>'),
     },
   ];
@@ -260,12 +278,20 @@ export function mount(root, ctx) {
       return;
     }
     const rows = sourceRows(state.status.sources);
+    const errCnt = rows.filter((r) => r.error && !r.disabled).length;
+    const staleCnt = rows.filter((r) => r.stale && !r.error).length;
+    const disCnt = rows.filter((r) => r.disabled).length;
+    const subtitleParts = ['共 ' + rows.length + ' 个'];
+    if (errCnt) subtitleParts.push('异常 ' + errCnt);
+    if (staleCnt) subtitleParts.push('过期 ' + staleCnt);
+    if (disCnt) subtitleParts.push('未启用 ' + disCnt);
+    if (!errCnt && !staleCnt) subtitleParts.push('启用源均正常');
     sourcesEl.innerHTML = sectionCard({
       title: '数据源状态',
-      subtitle: 'data_date 为数据日期；stale 表示落后于交易日历',
-      body: dataTable(sourceColumns(), rows, {
+      subtitle: subtitleParts.join(' · ') + '（异常与过期置顶）',
+      body: '<div class="ops-sources-table">' + dataTable(sourceColumns(), rows, {
         emptyHtml: stateEmpty('暂无数据源状态', '同步任务尚未运行，或后端未配置数据源。'),
-      }),
+      }) + '</div>',
     });
   }
 

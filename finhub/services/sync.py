@@ -30,75 +30,6 @@ def _ro(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
-def sync_legacy_bars(db: Database, screener_db: str | Path) -> dict:
-    path = Path(screener_db)
-    if not path.exists():
-        return {"skipped": f"not found: {path}"}
-    with db.read() as conn:
-        row = conn.execute("SELECT MAX(date) FROM bar_daily").fetchone()
-        last = row[0] if row and row[0] else "1900-01-01"
-    # 最近 30 天按旧库实际值回填：实时源只补新行、成交额为估算；
-    # 旧 screener 次日写入真实成交额后，这里用 REPLACE 覆盖估算值。
-    try:
-        since = (dt.date.fromisoformat(last) - dt.timedelta(days=30)).isoformat()
-    except ValueError:
-        since = "1900-01-01"
-    with db.read() as conn:
-        key_to_id = {(r["asset"], r["code"]): int(r["id"]) for r in conn.execute(
-            "SELECT id, asset, code FROM instrument")}
-    old = _ro(path)
-    rows = old.execute(
-        """SELECT s.asset, s.code, p.date, p.open, p.high, p.low, p.close, p.volume, p.amount
-           FROM prices p JOIN symbols s ON s.symbol_id=p.symbol_id
-           WHERE p.date >= ?""", (since,))
-    batch = []
-    count = 0
-    with db.write() as conn:
-        for r in rows:
-            iid = key_to_id.get((r["asset"], r["code"]))
-            if not iid:
-                continue
-            adjust = "none" if r["asset"] == "cb" else "qfq"
-            batch.append((iid, r["date"], r["open"], r["high"], r["low"], r["close"],
-                          r["volume"], r["amount"], adjust, "legacy:screener", now_iso()))
-            if len(batch) >= 20000:
-                conn.executemany(
-                    """INSERT INTO bar_daily(instrument_id, date, open, high, low,
-                           close, volume, amount, adjust, source, ingested_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                       ON CONFLICT(instrument_id, date, adjust) DO UPDATE SET
-                           open=excluded.open, high=excluded.high, low=excluded.low,
-                           close=excluded.close, volume=excluded.volume,
-                           amount=excluded.amount, source=excluded.source,
-                           ingested_at=excluded.ingested_at""", batch)
-                count += len(batch)
-                batch.clear()
-        if batch:
-            conn.executemany(
-                """INSERT INTO bar_daily(instrument_id, date, open, high, low,
-                       close, volume, amount, adjust, source, ingested_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(instrument_id, date, adjust) DO UPDATE SET
-                       open=excluded.open, high=excluded.high, low=excluded.low,
-                       close=excluded.close, volume=excluded.volume,
-                       amount=excluded.amount, source=excluded.source,
-                       ingested_at=excluded.ingested_at""", batch)
-            count += len(batch)
-    old.close()
-    log.info("synced legacy bars since %s: %s", since, count)
-    if count:
-        try:
-            with db.read() as conn:
-                newest = conn.execute("SELECT MAX(date) FROM bar_daily").fetchone()[0]
-            # 通过 ops 仓库记录数据源状态（避免 sync 直接写 SQL）
-            from ..db.repositories import OpsRepository
-            OpsRepository(db).set_source("legacy:screener", "旧筛选器日K", kind="legacy",
-                                         data_date=newest, ok=True)
-        except Exception:  # noqa: BLE001
-            pass
-    return {"since": since, "rows": count}
-
-
 def sync_live_bars(db: Database, repos: Repos, *,
                    assets: tuple[str, ...] = ("stock", "etf", "cb", "us_etf"),
                    days: int = 10, workers: int = 8) -> dict:
@@ -195,14 +126,10 @@ def sync_ashare(db: Database, ashare_db: str | Path, www_root: str | Path | None
     return result
 
 
-def sync_all(db: Database, repos: Repos, *, screener_db: str, ashare_db: str,
+def sync_all(db: Database, repos: Repos, *, screener_db: str | None = None, ashare_db: str,
              ashare_www: str | None, do_screen: bool = True, do_track: bool = True,
              do_dragon: bool = True) -> dict:
     out: dict = {}
-    try:
-        out["bars"] = sync_legacy_bars(db, screener_db)
-    except Exception as exc:  # noqa: BLE001
-        out["bars"] = {"error": str(exc)}
     try:
         out["ashare"] = sync_ashare(db, ashare_db, ashare_www, repos)
     except Exception as exc:  # noqa: BLE001

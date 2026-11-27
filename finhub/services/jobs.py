@@ -148,7 +148,6 @@ def run_job(job_id: int, name: str, *, repos: Repos, db, settings: Settings) -> 
         return {"ok": False, "error": "unknown job"}
     try:
         if name == "screen":
-            sync_service.sync_legacy_bars(db, settings.legacy_screener_db)
             live = sync_service.sync_live_bars(db, repos)
             result = screening.run_screen(repos, trigger=f"job:{job_id}")
             result["live_bars"] = live
@@ -165,7 +164,7 @@ def run_job(job_id: int, name: str, *, repos: Repos, db, settings: Settings) -> 
             result = {"backup": str(dest)}
         elif name == "all":
             result = sync_service.sync_all(
-                db, repos, screener_db=settings.legacy_screener_db,
+                db, repos,
                 ashare_db=settings.legacy_ashare_db, ashare_www=settings.legacy_ashare_www)
         else:  # pragma: no cover
             result = {"ok": False}

@@ -47,12 +47,17 @@ def source_list(repos: Repos) -> list[dict]:
         live = {}
     out = []
     for sid in sorted(set(stored) | set(live)):
+        if sid == "legacy:screener":
+            continue
         base = stored.get(sid, {})
         state = live.get(sid, {})
+        kind = base.get("kind") or state.get("kind")
+        if kind == "legacy" and sid not in live:
+            continue
         out.append({
             "id": sid,
             "name": base.get("name") or state.get("name") or sid,
-            "kind": base.get("kind") or state.get("kind"),
+            "kind": kind,
             "data_date": base.get("data_date") or state.get("data_date"),
             "last_ok_at": base.get("last_ok_at") or state.get("last_ok_at"),
             "stale": bool(base.get("stale", False)),

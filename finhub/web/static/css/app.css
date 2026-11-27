@@ -4737,6 +4737,32 @@ button {
   min-width: 220px;
 }
 
+.ops-sources-table table th,
+.ops-sources-table table td {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  vertical-align: middle;
+}
+
+.ops-source-name {
+  gap: 2px;
+  line-height: 1.25;
+}
+
+.ops-source-name small {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.ops-source-err {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
 @media (max-width: 1024px) {
   .grid-form-sections {
     grid-template-columns: 1fr;
