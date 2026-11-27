@@ -166,11 +166,13 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
 
 | 方法 | 路径 | 参数 |
 |---|---|---|
+| GET | `/track/main-force` | `date`、`days=60` |
 | GET | `/track/etf/flow` | `date`、`group` |
 | GET | `/track/etf/series` | `days=60` |
 | GET | `/track/etf/signals` | `limit=60` |
 | GET | `/track/dragon-tiger` | `date`、`board_type=all|org|hot_money` |
 
+`/track/main-force` 返回四大主力定义（`definitions`：`national_team` / `bank_insurer` / `institution` / `hot_money`）、当日流向汇总（`forces`）、累计趋势与沪深300基准（`series`）、统一线索流（`clues`）以及归因后的 `etf_items` / `dragon_items`。
 ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 个合格日的稳健 z；
 `signal=L1` 单只异动，`group_l2=true` 组异动。金额不是机构披露，只是推断线索。
 
@@ -178,10 +180,10 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 
 | 方法 | 路径 | 参数 |
 |---|---|---|
-| GET | `/overlap/indices` | — |
-| GET | `/overlap/pairs` | `a`、`b`（6 位指数代码） |
-| GET | `/overlap/matrix` | `mode=smin|count|jac` |
-| GET | `/overlap/members` | `a`、`b`、`belong=both|a|b|all`、`page`、`page_size` |
+| GET | `/overlap/indices` | —（含可用权重日期列表 `dates`） |
+| GET | `/overlap/pairs` | `a`、`b`（6 位指数代码）、`weight_date` |
+| GET | `/overlap/matrix` | `mode=smin|count|jac`、`weight_date` |
+| GET | `/overlap/members` | `a`、`b`、`belong=both|a|b|all`、`page`、`page_size`、`weight_date`、`q` |
 
 `sigma_min` = 权重重叠 Σmin；`cw_a_b` = A 的权重落在 B 成分里的比例；`cov_a_b` = 数量覆盖；
 `jaccard` = 名单相似度。小样本（1–2 只）会置 null 并标记 `suppressed="small_n"`；

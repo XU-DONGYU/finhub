@@ -34,7 +34,7 @@
 | **显示层** | `finhub/web/` | `index.html`、原生 ES Modules（`main.js`、`router.js`、`api.js`、`ui.js`、`charts.js`、`format.js`、`memory.js`、`plateau.js`）及 6 个业务页面（`overview.js`、`screener.js`、`grid.js`、`backtest.js`、`track.js`、`overlap.js`、`ops.js`） |
 | **接口层** | `finhub/api/` | `app.py`（CSP/CSRF/GZip/缓存中间件）、`schemas.py`（Pydantic 契约）、`deps.py`、`helpers.py`、`routers/`（`overview`/`screener`/`grid`/`backtest`/`track`/`overlap`/`ops`） |
 | **应用层** | `finhub/services/` | `sync.py`（增量同步）、`screening.py`（全市场筛选）、`analysis.py`（单票网格分析）、`market.py`（行情快照与日 K）、`tracking.py`（ETF 申赎/龙虎榜/重叠）、`plateau.py`、`jobs.py`、`ops.py`、`cache.py`、`notify.py`（每周巡检推送） |
-| **核心层** | `finhub/core/` | `indicators_stats.py`、`indicators_vol.py`、`metrics_canonical.py`、`grid_engine.py`、`backtest.py`、`screen_config.py`、`screen_rules.py`、`cb_engine.py`、`etf_flow.py`、`overlap.py`、`risk.py`、`plateau.py` |
+| **核心层** | `finhub/core/` | `indicators_stats.py`、`indicators_vol.py`、`metrics_canonical.py`、`grid_engine.py`、`backtest.py`、`screen_config.py`、`screen_rules.py`、`cb_engine.py`、`etf_flow.py`、`main_force.py`、`overlap.py`、`risk.py`、`plateau.py` |
 | **5m 独立子系统** | `finhub/backtest5m/` | `data.py`（只读 SQLite）、`grid.py`（区间与等比网格生成）、`engine.py`（事件驱动逐 bar 撮合）、`metrics.py`（绩效指标与高原评分）、`optimizer.py`（Optuna TPE）、`report.py`（HTML 报告）、`service.py`（`run_single`/`run_plateau`/`run_optimize`）、`router.py` |
 | **适配与解析层** | `finhub/sources/` & `finhub/parsing/` | `symbols.py`（`infer_asset`/`normalize_code`）、`http.py`（超时/退避/脱敏）、`registry.py`（能力链+熔断）、`tencent.py`、`fuyao.py`、`ifind.py`、`intraday.py`（BaoStock → 东方财富 → 腾讯） |
 | **数据层** | `finhub/db/` | `connection.py`（SQLite WAL）、`schema.sql`、`migrations.py`、`repositories.py`（Repository / UnitOfWork） |
@@ -111,6 +111,14 @@
 ### 5.3 CLI 与每周巡检推送（`cli.py` & `services/notify.py`）
 - 数据同步与备份：`python -m finhub.cli sync [screen|track|dragon|all]`、`backup`（保留最近 7 份）、`initdb`。
 - 每周巡检推送：`python -m finhub.cli weekly-notify [--webhook URL] [--top-n 5] [--dry-run]`（或设置环境变量 `FINHUB_NOTIFY_WEBHOOK`），自动汇总 Top 标的、破网/ADX 走强异动及数据源陈旧告警，支持飞书、企业微信、钉钉与通用 JSON Webhook。
+
+### 5.4 主力资金归因引擎与指数重叠增强（`core/main_force.py` & `core/overlap.py`）
+- **四大主力归因（`core/main_force.py`）**：
+  - `classify_etf_row(row, index_ret)`：按优先级将单只 ETF 日频申赎归因至唯一主力，避免同一笔资金重复计数——核心宽基（`000016`/`000300`/`000905`/`000852`）在触发 `L1`/`L2` 异常信号或指数跌幅 $\le -1.0\%$ 且净申购 $\ge 3$ 亿元时归为 `national_team`（国家队/中央汇金系）；价值宽基（`000016`/`000300`/`000510`）常态申赎归为 `bank_insurer`（银行/险资/社保）；其余成长宽基归为 `institution`（机构席位/公募）。
+  - `summarize_day(etf_rows, dt_items, index_rets)`：联合 ETF 归因金额与龙虎榜 `org_net_buy`（归入 `institution`）、`hot_money_net_buy`（归入 `hot_money`），由 `services/tracking.py::main_force_payload` 聚合为当日摘要、窗口累计序列（附 `000300` 基准走势）与统一异动线索流。
+- **指数重叠增强（`db/repositories.py` & `services/tracking.py`）**：
+  - 修复 `TrackRepository.overlap_pair` 在查询反向配对 `(b, a)` 时完整交换 `only_a/only_b`、`cov_a_b/cov_b_a`、`cw_a_b/cw_b_a`、`mv_a_b/mv_b_a` 与 `ind_dist`；
+  - `overlap_indices` 补充返回 `dates` 快照日期列表，`overlap_pair` 补充按证券代码前缀统计的 `board_dist` 板块分布汇总，`overlap_members` 支持 `q` 关键词过滤。
 
 ---
 
