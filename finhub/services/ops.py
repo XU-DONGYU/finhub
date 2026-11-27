@@ -52,33 +52,57 @@ _LEGACY_SOURCE_IDS = frozenset({
 })
 
 
-def source_list(repos: Repos) -> list[dict]:
+def source_list(repos: Repos, settings: Settings | None = None) -> list[dict]:
+    cfg = settings or get_settings()
     stored = {s["source_id"]: s for s in repos.ops.sources()}
     try:
         live = {s["source_id"]: s for s in get_registry().states()}
     except Exception:  # noqa: BLE001
         live = {}
     out = []
-    for sid in sorted(set(stored) | set(live)):
+    seen: set[str] = set()
+    for sid in sorted(set(stored) | set(live) | {"tencent", "fuyao", "ifind"}):
         if sid in _LEGACY_SOURCE_IDS:
             continue
         base = stored.get(sid, {})
         state = live.get(sid, {})
-        kind = base.get("kind") or state.get("kind")
+        kind = base.get("kind") or state.get("kind") or "market"
         if kind == "derived":
             continue
         if kind == "legacy" and sid not in live:
             continue
+        name = base.get("name") or state.get("name") or sid
+        error = state.get("error") or base.get("error")
+        if sid == "fuyao":
+            name = "浮摇数据 (fuyao)"
+            if not cfg.fuyao_api_key and not error:
+                error = "未配置 FINHUB_FUYAO_API_KEY"
+        elif sid == "ifind":
+            name = "同花顺 iFinD"
+            if not (cfg.ifind_refresh_token or cfg.ifind_access_token) and not error:
+                error = "未配置 FINHUB_IFIND_REFRESH_TOKEN"
+        seen.add(sid)
         out.append({
             "id": sid,
-            "name": base.get("name") or state.get("name") or sid,
+            "name": name,
             "kind": kind,
             "data_date": base.get("data_date") or state.get("data_date"),
             "last_ok_at": base.get("last_ok_at") or state.get("last_ok_at"),
             "stale": bool(base.get("stale", False)),
             "latency_ms": state.get("latency_ms") or base.get("latency_ms"),
-            "error": state.get("error") or base.get("error"),
+            "error": error,
         })
+    ic = intraday_cache_status(cfg)
+    out.append({
+        "id": "baostock",
+        "name": "Baostock (5分钟K线)",
+        "kind": "intraday",
+        "data_date": ic.get("end_day") if ic.get("exists") else None,
+        "last_ok_at": None,
+        "stale": False,
+        "latency_ms": None,
+        "error": None if cfg.baostock_enabled else "已禁用 (FINHUB_BAOSTOCK_ENABLED=false)",
+    })
     return out
 
 
@@ -194,7 +218,7 @@ def status(repos: Repos, db, settings: Settings | None = None, *, refresh: bool 
         "db_ok": True,
         "db_size_mb": db.size_mb(),
         "intraday_cache": intraday_cache_status(settings, refresh=refresh),
-        "sources": source_list(repos),
+        "sources": source_list(repos, settings=settings),
         "jobs": jobs,
         "counts": counts,
         "stale_assets": stale,

@@ -22,7 +22,7 @@ const JOB_ACTIONS = [
 ];
 
 const ASSET_LABELS = { stock: 'A股', etf: 'ETF', cb: '可转债', us_etf: '美股ETF' };
-const KIND_LABELS = { market: '行情', track: '追踪', quote: '报价', universe: '标的池', news: '资讯', legacy: '兼容' };
+const KIND_LABELS = { market: '行情', intraday: '5m 分钟线', track: '追踪', quote: '报价', universe: '标的池', news: '资讯', legacy: '兼容' };
 
 function isDisabledSourceError(err) {
   return /未配置|禁用|disabled|missing.*key|no.*token/i.test(String(err || ''));
@@ -68,16 +68,21 @@ function sourceRows(sources) {
       error: child.error || '',
     }));
     let dataDate = source.data_date ? dateFull(source.data_date) : MISSING;
+    let lastOkAt = source.last_ok_at ? stamp(source.last_ok_at) : MISSING;
     if (dataDate === MISSING && children.length) {
       const dates = children.map((c) => c.data_date).filter((d) => d && d !== MISSING).sort();
       if (dates.length) dataDate = dates[dates.length - 1];
+    }
+    if (lastOkAt === MISSING && children.length) {
+      const stamps = children.map((c) => c.last_ok_at).filter((d) => d && d !== MISSING).sort();
+      if (stamps.length) lastOkAt = stamps[stamps.length - 1];
     }
     return {
       id: source.id,
       name: source.name || source.id || '未知来源',
       kind: source.kind || '',
       data_date: dataDate,
-      last_ok_at: source.last_ok_at ? stamp(source.last_ok_at) : MISSING,
+      last_ok_at: lastOkAt,
       latency: isNum(source.latency_ms) ? source.latency_ms + ' ms' : MISSING,
       stale: !!source.stale,
       error,
