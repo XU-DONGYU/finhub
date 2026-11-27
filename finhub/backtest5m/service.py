@@ -213,6 +213,7 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
         capital = 0.0
     else:
         capital = _number(params, "capital", DEFAULT_RUN_PARAMS["capital"], minimum=1.0)
+    default_max_pos = 0 if (single_lot and params.get("max_positions") is None) else DEFAULT_RUN_PARAMS["max_positions"]
     return {
         "capital": capital,
         "fee": _fee_from(params, DEFAULT_RUN_PARAMS["fee"]),
@@ -222,7 +223,7 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
             minimum=0.0, maximum=10.0,
         ),
         "max_positions": _integer(
-            params, "max_positions", DEFAULT_RUN_PARAMS["max_positions"], minimum=0
+            params, "max_positions", default_max_pos, minimum=0
         ),
         "price_limit_pct": _number(
             params, "price_limit_pct", DEFAULT_RUN_PARAMS["price_limit_pct"],
@@ -242,6 +243,9 @@ def resolve_run_params(params: Mapping[str, Any] | None = None) -> dict[str, Any
     """校验并补全单次回测参数。"""
     raw = _mapping(params)
     out = _common_params(raw)
+    granularity = str(raw.get("equity_granularity") or "daily").strip().lower()
+    if granularity not in {"daily", "5m"}:
+        raise BacktestError(f"equity_granularity 只能是 'daily' 或 '5m'，收到：{granularity!r}")
     out.update(
         {
             "k": _number(raw, "k", DEFAULT_RUN_PARAMS["k"], minimum=0.05, maximum=5.0),
@@ -249,6 +253,7 @@ def resolve_run_params(params: Mapping[str, Any] | None = None) -> dict[str, Any
                 raw, "stop_loss_pct", DEFAULT_RUN_PARAMS["stop_loss_pct"],
                 minimum=0.0, maximum=50.0,
             ),
+            "equity_granularity": granularity,
             "start": _optional_date(raw, "start"),
             "end": _optional_date(raw, "end"),
         }
@@ -628,6 +633,20 @@ def _trade_payload(trade: dict) -> dict:
     return item
 
 
+def _compress_daily_equity(equity_curve: list[dict]) -> list[dict]:
+    """按交易日保留每日最后一个权益点，大幅缩减响应体积，同时保留与逐 5m 曲线一致的日末净值。"""
+    daily_points: list[dict] = []
+    for point in equity_curve or []:
+        day = str(point.get("trading_day") or point.get("date") or "")
+        if not day:
+            continue
+        if daily_points and daily_points[-1].get("trading_day") == day:
+            daily_points[-1] = point
+        else:
+            daily_points.append(point)
+    return daily_points
+
+
 def run_single(
     code: str,
     params: Mapping[str, Any] | None = None,
@@ -770,12 +789,17 @@ def run_single(
         "lookahead_free": True,
         **_grid_config(grid_dict),
     }
+    equity_out = (
+        backtest["equity_curve"]
+        if config.get("equity_granularity") == "5m"
+        else _compress_daily_equity(backtest["equity_curve"])
+    )
     return _jsonable(
         {
             "context": context,
             "config": output_config,
             "summary": summary,
-            "equity": backtest["equity_curve"],
+            "equity": equity_out,
             "trades": [_trade_payload(item) for item in backtest["trades"]],
         }
     )
@@ -1247,19 +1271,30 @@ def run_plateau(
     for fold in folds:
         key = (float(fold["selected_k"]), float(fold["selected_stop_loss"]))
         counts[key] = counts.get(key, 0) + 1
-    locked_key = max(
-        counts,
-        key=lambda key: (
-            counts[key],
-            _mean(
-                [
-                    _metric_number(fold["oos_metrics"].get(config["primary_metric"]))
-                    for fold in folds
-                    if (float(fold["selected_k"]), float(fold["selected_stop_loss"])) == key
-                ]
+    plateau_scores = {
+        (float(cell["k"]), float(cell["stop_loss"])): float(cell["plateau_score"])
+        for cell in cells
+    }
+    max_count = max(counts.values())
+    top_count_keys = [k for k, v in counts.items() if v == max_count]
+    if max_count >= 2 and len(top_count_keys) == 1:
+        locked_key = top_count_keys[0]
+    else:
+        # 无明显唯一众数（如 TPE 各窗口选参不同）时，优先按跨窗口 plateau_score 锁定高原中心
+        locked_key = max(
+            counts,
+            key=lambda key: (
+                plateau_scores.get(key, float("-inf")),
+                counts[key],
+                _mean(
+                    [
+                        _metric_number(fold["oos_metrics"].get(config["primary_metric"]))
+                        for fold in folds
+                        if (float(fold["selected_k"]), float(fold["selected_stop_loss"])) == key
+                    ]
+                ),
             ),
-        ),
-    )
+        )
     locked_k, locked_stop = locked_key
     blind_days = days[rolling_end:]
     blind = _blind_test(

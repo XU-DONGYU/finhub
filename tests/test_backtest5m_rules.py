@@ -306,3 +306,31 @@ def test_band_mode_pct250_filters_outlier_and_median_atr():
     assert g_atr["band_mode"] == "median_atr"
     assert g_atr["range_source"] == "median_3atr"
     assert g_atr["lower"] < g_atr["upper"]
+
+
+def test_intraday_limit_down_blocks_stop_liquidation():
+    """盘中跌破止损线且 stop_price <= 跌停价时，不允许在跌停价强平，待次日开板再清算。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 94.0, 95.0),
+        _bar("2024-01-02", "14:55", 95.0, 96.0, 94.0, 95.0),
+        # 前收 95 -> -10% 跌停价 85.5；止损线 90*0.95=85.5 <= 85.5，盘中砸到跌停价触发止损但无法成交
+        _bar("2024-01-03", "09:35", 88.0, 88.5, 85.5, 85.5),
+        # 次日开板回升到 87 -> 执行 stop_liquidation
+        _bar("2024-01-04", "09:35", 87.0, 88.0, 86.5, 87.5),
+    ]
+    res = _run(bars, stop_loss_pct=5.0, price_limit_pct=10.0)
+    assert res["stop_triggered"] is True
+    day3_sells = [t for t in res["trades"] if t["side"] == "sell" and t["trading_day"] == "2024-01-03"]
+    day4_sells = [t for t in res["trades"] if t["side"] == "sell" and t["trading_day"] == "2024-01-04"]
+    assert day3_sells == [], "盘中跌停价以下不应强平"
+    assert day4_sells and day4_sells[0]["reason"] == "stop_liquidation"
+
+
+def test_single_lot_unbounds_default_max_positions():
+    """single_lot=True 且未显式传 max_positions 时，应默认不限制持仓格数。"""
+    from finhub.backtest5m import service
+
+    cfg = service.resolve_run_params({"single_lot": True})
+    assert cfg["max_positions"] == 0
+    cfg_explicit = service.resolve_run_params({"single_lot": True, "max_positions": 5})
+    assert cfg_explicit["max_positions"] == 5

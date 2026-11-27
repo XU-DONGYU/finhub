@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 from . import data, report, service
 
 router = APIRouter(tags=["backtest5m"])
+_HEAVY_BACKTEST_LOCK = threading.Lock()
 
 DATA_NOTE = (
     "5 分钟数据来自本地 SQLite 缓存（data/intraday.sqlite3，可用 "
@@ -41,6 +43,7 @@ class RunRequest(BaseModel):
     band_mode: str = "60d_hl"
     single_lot: bool = False
     auto_base_position: bool = False
+    equity_granularity: str = "daily"
     start: str | None = None
     end: str | None = None
 
@@ -195,20 +198,34 @@ def run(request: RunRequest) -> dict:
 @router.post("/backtest5m/plateau")
 def plateau(request: PlateauRequest) -> dict:
     """滚动窗口参数高原（K × 破网止损）。"""
+    if not _HEAVY_BACKTEST_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail="已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成",
+        )
     try:
         payload = service.run_plateau(request.code, request.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        _HEAVY_BACKTEST_LOCK.release()
     return {"ok": True, "data": payload}
 
 
 @router.post("/backtest5m/optimize")
 def optimize(request: OptimizeRequest) -> dict:
     """参数搜索：样本内 TPE（缺 optuna 时退化为网格穷举），样本外验证。"""
+    if not _HEAVY_BACKTEST_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail="已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成",
+        )
     try:
         payload = service.run_optimize(request.code, request.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        _HEAVY_BACKTEST_LOCK.release()
     return {"ok": True, "data": payload}
 
 

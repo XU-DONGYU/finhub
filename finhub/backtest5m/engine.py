@@ -474,9 +474,8 @@ def run_backtest(
     peak_equity = capital
     inline_mdd_pct = 0.0
 
-    def record_bar(bar: dict) -> None:
+    def record_bar(close: float, day: str, stamp: str) -> None:
         nonlocal min_equity_pnl, min_unrealized_pnl, peak_equity, inline_mdd_pct
-        close = bar["close"]
         pv = position_value(close)
         equity = cash + pv
         eq_rounded = round(equity, 2)
@@ -491,14 +490,12 @@ def run_backtest(
         if base_lot:
             unreal += (close - base_lot["price"]) * base_lot["shares"]
         min_unrealized_pnl = min(min_unrealized_pnl, unreal)
-        day = _bar_day(bar)
         if daily_equity_only:
             if equity_curve and equity_curve[-1]["trading_day"] == day:
                 equity_curve[-1]["equity"] = eq_rounded
             else:
                 equity_curve.append({"trading_day": day, "equity": eq_rounded})
         else:
-            stamp = _bar_stamp(bar)
             equity_curve.append(
                 {
                     "date": stamp,
@@ -518,10 +515,12 @@ def run_backtest(
     limit_locked_bars = 0
     limit_locked_days: list[str] = []
 
-    for bar in klines:
-        current_day = _bar_day(bar)
-        stamp = _bar_stamp(bar)
-        o, c, h, low = bar["open"], bar["close"], bar["high"], bar["low"]
+    unpacked = [
+        (bar["open"], bar["close"], bar["high"], bar["low"], _bar_day(bar), _bar_stamp(bar))
+        for bar in klines
+    ]
+
+    for o, c, h, low, current_day, stamp in unpacked:
 
         if last_day is None:
             last_day = current_day
@@ -540,7 +539,7 @@ def run_backtest(
                 limit_locked_bars += 1
                 if current_day not in limit_locked_days:
                     limit_locked_days.append(current_day)
-                record_bar(bar)
+                record_bar(c, current_day, stamp)
                 prev_close = c
                 continue
 
@@ -554,7 +553,7 @@ def run_backtest(
         if trading_stopped:
             if (positions or base_lot) and (limit_down_px is None or o > limit_down_px + 1e-9):
                 liquidate(o, current_day, stamp, "stop_liquidation")
-            record_bar(bar)
+            record_bar(c, current_day, stamp)
             prev_close = c
             continue
 
@@ -566,7 +565,7 @@ def run_backtest(
             stop_triggered = True
             stop_date = stamp
             stop_fill_price = o if (limit_down_px is None or o > limit_down_px + 1e-9) else 0.0
-            record_bar(bar)
+            record_bar(c, current_day, stamp)
             prev_close = c
             continue
 
@@ -594,11 +593,13 @@ def run_backtest(
                     for i in range(hi - 1, lo - 1, -1):
                         if i not in positions:
                             do_buy(i, current_day, stamp)
-                    liquidate(stop_price, current_day, stamp, "stop")
+                    can_liquidate = limit_down_px is None or stop_price > limit_down_px + 1e-9
+                    if can_liquidate:
+                        liquidate(stop_price, current_day, stamp, "stop")
                     trading_stopped = True
                     stop_triggered = True
                     stop_date = stamp
-                    stop_fill_price = stop_price
+                    stop_fill_price = stop_price if can_liquidate else 0.0
                     stopped_today = True
                     break
                 # 正常下跌：只遍历本段实际穿越的档位
@@ -621,7 +622,7 @@ def run_backtest(
                     if prev < target <= p:
                         do_sell_base(target, current_day, stamp, "grid")
 
-        record_bar(bar)
+        record_bar(c, current_day, stamp)
         prev_close = c
         if stopped_today:
             # 当日买入的仓位受 T+1 限制，留待后续交易日清仓

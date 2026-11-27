@@ -98,7 +98,7 @@ def test_run_endpoint_returns_full_payload(client):
     assert result["context"]["code"] == "sh.600000"
     assert result["context"]["lookahead_free"] is True
     assert result["summary"]["trade_count"] >= 1
-    assert len(result["equity"]) == result["context"]["bars_5m"]
+    assert len(result["equity"]) == result["context"]["trading_days"]
     assert result["trades"]
 
 

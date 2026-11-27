@@ -70,7 +70,7 @@ def test_run_single_output_shape(tmp_path, monkeypatch):
     assert summary["annual_return_pct"] == pytest.approx(summary["total_annual_pct"])
     assert summary["stop_loss_count"] == summary["stop_count"]
 
-    assert len(result["equity"]) == context["bars_5m"]
+    assert len(result["equity"]) == context["trading_days"]
     assert result["equity"][0]["trading_day"] == context["start"]
     assert result["equity"][-1]["trading_day"] == context["end"]
     assert "close" in result["equity"][0]
@@ -341,3 +341,36 @@ def test_run_single_falls_back_to_builtin_metrics(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "_quantstats_summary", lambda equity: None)
     result = service.run_single("600000")
     assert result["summary"]["metrics_engine"] == "builtin"
+
+
+def test_run_single_daily_equity_compression_and_5m_opt_in(monkeypatch, tmp_path):
+    """默认按交易日压缩 equity；传 equity_granularity='5m' 可拿回全部 5 分钟点，summary 一致。"""
+    db, _daily, _bars_5m = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+
+    daily_res = service.run_single("sh.600000", {"capital": 100_000, "k": 0.7})
+    full_res = service.run_single("sh.600000", {"capital": 100_000, "k": 0.7, "equity_granularity": "5m"})
+
+    assert len(daily_res["equity"]) < len(full_res["equity"])
+    assert len(daily_res["equity"]) == daily_res["context"]["trading_days"]
+    assert len(full_res["equity"]) == full_res["context"]["bars_5m"]
+    assert daily_res["summary"]["total_return_pct"] == full_res["summary"]["total_return_pct"]
+    assert daily_res["summary"]["max_drawdown_pct"] == full_res["summary"]["max_drawdown_pct"]
+
+
+def test_plateau_and_optimize_concurrency_lock(monkeypatch):
+    """并发调用 /backtest5m/plateau 或 /backtest5m/optimize 应返回 HTTP 409。"""
+    from fastapi.testclient import TestClient
+    from finhub.api.app import create_app
+    from finhub.backtest5m import router as bt_router
+
+    app = create_app()
+    client = TestClient(app)
+    assert bt_router._HEAVY_BACKTEST_LOCK.acquire(blocking=False)
+    try:
+        r1 = client.post("/api/v1/backtest5m/plateau", json={"code": "600000"})
+        r2 = client.post("/api/v1/backtest5m/optimize", json={"code": "600000"})
+        assert r1.status_code == 409
+        assert r2.status_code == 409
+    finally:
+        bt_router._HEAVY_BACKTEST_LOCK.release()
