@@ -1,0 +1,129 @@
+# FinHub 技术手册（Technical Manual）
+
+> 适用对象：负责开发、维护、扩展或部署 FinHub 的工程师。
+> 本文档基于最新代码库编写，涵盖系统分层架构、核心算法与交易规则、5 分钟回测子系统、数据底座、外部数据源链路、前端架构、CLI 与定时巡检、以及质量保障体系。
+>
+> 关联文档：[TECH-ARCHITECTURE.md](TECH-ARCHITECTURE.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [API.md](API.md) · [backtest5m.md](backtest5m.md) · [OPERATIONS.md](OPERATIONS.md) · [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)
+
+---
+
+## 1. 系统总览与设计原则
+
+**FinHub** 是一个面向 A 股股票、场内 ETF、可转债及美股 ETF 的**模块化单体（Modular Monolith）**量化研究与网格交易分析平台。
+
+### 1.1 技术栈
+- **后端**：Python 3（本地 3.11 / 生产 3.14）· FastAPI + Starlette + Pydantic v2 + Uvicorn
+- **数值与回测**：NumPy · pandas（解析/QuantStats 路径）· Optuna（TPE 贝叶斯参数搜索，可选）· QuantStats（绩效报告，可选）
+- **数据存储**：SQLite（WAL 模式）：业务主库 `data/finhub.db` + 5 分钟/日线缓存库 `data/intraday.sqlite3`
+- **前端**：原生 HTML + CSS + ES Modules（无构建器、无打包、无外部 CDN）
+- **部署与运维**：nginx（反代 `/hub/`、登录门禁、限流、600s 超时）+ systemd（常驻服务 + 定时任务）+ Git 自动拉取部署
+
+### 1.2 核心设计原则
+1. **依赖单向流动**：`web → api → services → core → parsing/sources → db`，禁止反向依赖。
+2. **核心计算纯函数化**：`finhub/core/` 不依赖 FastAPI、requests 或 sqlite3，支持完全离线单元测试。
+3. **5 分钟回测子系统独立**：`finhub/backtest5m/` 不 import `core/services/sources/web`，由 AST 测试守卫静态检查，防止架构退化。
+4. **严格无未来函数（Look-Ahead Free）**：所有回测与参数寻优构建网格区间、ATR 时，只使用测试窗开始日**严格早于（`<`）**该日的历史日线。
+5. **不伪造数据**：数据源缺失时明确降级、报错或显示 `—`，不做随机补造或插值。
+
+---
+
+## 2. 目录结构与分层职责
+
+| 层级 | 目录 | 核心模块与职责 |
+|---|---|---|
+| **显示层** | `finhub/web/` | `index.html`、原生 ES Modules（`main.js`、`router.js`、`api.js`、`ui.js`、`charts.js`、`format.js`、`memory.js`、`plateau.js`）及 6 个业务页面（`overview.js`、`screener.js`、`grid.js`、`backtest.js`、`track.js`、`overlap.js`、`ops.js`） |
+| **接口层** | `finhub/api/` | `app.py`（CSP/CSRF/GZip/缓存中间件）、`schemas.py`（Pydantic 契约）、`deps.py`、`helpers.py`、`routers/`（`overview`/`screener`/`grid`/`backtest`/`track`/`overlap`/`ops`） |
+| **应用层** | `finhub/services/` | `sync.py`（增量同步）、`screening.py`（全市场筛选）、`analysis.py`（单票网格分析）、`market.py`（行情快照与日 K）、`tracking.py`（ETF 申赎/龙虎榜/重叠）、`plateau.py`、`jobs.py`、`ops.py`、`cache.py`、`notify.py`（每周巡检推送） |
+| **核心层** | `finhub/core/` | `indicators_stats.py`、`indicators_vol.py`、`metrics_canonical.py`、`grid_engine.py`、`backtest.py`、`screen_config.py`、`screen_rules.py`、`cb_engine.py`、`etf_flow.py`、`overlap.py`、`risk.py`、`plateau.py` |
+| **5m 独立子系统** | `finhub/backtest5m/` | `data.py`（只读 SQLite）、`grid.py`（区间与等比网格生成）、`engine.py`（事件驱动逐 bar 撮合）、`metrics.py`（绩效指标与高原评分）、`optimizer.py`（Optuna TPE）、`report.py`（HTML 报告）、`service.py`（`run_single`/`run_plateau`/`run_optimize`）、`router.py` |
+| **适配与解析层** | `finhub/sources/` & `finhub/parsing/` | `symbols.py`（`infer_asset`/`normalize_code`）、`http.py`（超时/退避/脱敏）、`registry.py`（能力链+熔断）、`tencent.py`、`fuyao.py`、`ifind.py`、`intraday.py`（BaoStock → 东方财富 → 腾讯） |
+| **数据层** | `finhub/db/` | `connection.py`（SQLite WAL）、`schema.sql`、`migrations.py`、`repositories.py`（Repository / UnitOfWork） |
+
+---
+
+## 3. 核心算法与量化口径
+
+### 3.1 跨页面唯一指标口径（`core/metrics_canonical.py` & `core/indicators_stats.py`）
+- **年化波动率（`vol_ann`）**：近 `250` 个交易日对数收益率标准差（`ddof=1`）× $\sqrt{242}$。
+- **ATR(14)%**：Wilder 平滑（$\alpha = 1/14$，前 14 项简单平均作种子）计算的真实波幅均值 ÷ 最新收盘价 × 100%。
+- **OU 半衰期（`half_life`）**：$\Delta \ln P_t = a + b \ln P_{t-1}$，$\theta = -b$，$\text{half\_life} = \ln 2 / \theta$（要求 $b < 0$）。
+- **ADF p 值（`adf_p`）**：基于 MacKinnon 临界值分段线性插值的近似单位根检验 p 值。
+- **Hurst 指数（`hurst`）**：基于对数价差标准差的简化 R/S 法，使用固定随机种子（`20261117`）运行 `HURST_CALIB_SIMS=200` 次随机游走校准至 $\approx 0.5$，`_rw_calibration` 采用 `@lru_cache(maxsize=1024)` 缓存不同样本长度的基准值。
+- **ADX**：Wilder DMI 体系（14 日）趋势强度指标，用于识别并过滤单边趋势行情。
+
+### 3.2 筛选硬过滤与多因子打分（`core/screen_config.py` & `core/screen_rules.py`）
+- **分资产硬过滤**：
+  - A 股个股：剔除 ST/退市、上市不满 730 天、日均成交额 $< 5000$ 万、年化波动 $< 10\%$、非均值回归（半衰期不在 `3~20` 日或 $b \ge 0$）、涨跌停占比 $> 2\%$、停牌占比 $> 1\%$。
+  - 场内 ETF：剔除货币/现金/短融类、上市不满 365 天、日均成交额 $< 1$ 亿、年化波动 $< 6\%$、半衰期不在 `3~30` 日。
+  - 可转债：价格 `95~125` 元、转股/纯债溢价率 $\le 30\%$、发行规模 `2~20` 亿、剩余期限 $\ge 1.5$ 年、评级 $\ge \text{AA-}$、强赎进度 $< 10/15$、YTM $> -3\%$。
+- **综合多因子打分**：
+  - **均值回归（35%）**：`adf_p` 池内逆序、`hurst` 池内逆序、`half_life` 区间得分；
+  - **波动性（25%）**：年化波动与 `ATR%` 理想区间得分；
+  - **区间稳定性（20%）**：`adx` 越低越好、`slope_ann` 绝对值越小越好、`ch_width` 通道宽度、中位线穿越次数，以及**250 日箱体位置安全分**（`close` 处于 `[P20, P80]` 中下沿得分高，高于 `P80` 追高线性惩罚）；
+  - **流动性（20%）**：个股按 `0.7 × 成交额排名 + 0.3 × 换手率得分`；ETF 更侧重成交额规模（`0.85 × 成交额排名 + 0.15 × 换手率得分`）。
+- **网格参数建议（`plan_for`）**：
+  - 按 Tick 精度对齐（股票 `0.01` 元、ETF/可转债 `0.001` 元）；
+  - 计算 `lot_size`（股票/ETF `100` 股、可转债 `10` 张）、`min_lot_cost` 与 `lot_affordable`（单格资金不足 1 手时在 `flags` 提示风险）。
+
+---
+
+## 4. 5 分钟回测子系统（`finhub/backtest5m/`）
+
+### 4.1 网格构建（`grid.py`）
+- **区间算法（`band_mode`）**：
+  1. `pct_250`（前端默认推荐）：取测试窗前最多 250 个交易日收盘价的 15% 与 85% 分位，外扩 `0.5 × ATR14` 作为缓冲，抗单日极端插针毛刺；
+  2. `median_atr`：以 60 日收盘价中位数为中心，上下各取 `± 3.0 × ATR14`；
+  3. `60d_hl`（默认兜底兼容）：取前 60 日最高/最低内缩 2%。
+  - 支持 `lower_override` / `upper_override` 手动覆盖；区间过窄（`< 15%`）时退回 `median60 ± 8%`，锚定价越界时自动外扩 4%。
+- **格距与档位**：
+  - 目标格距 `gap = k × ATR14%`，受 `min_gap`（`价差 + 2×滑点 + 往返交易成本 + 0.15% 缓冲`）和 `max_gap`（8%）约束；
+  - 按 `tick_size` 对齐生成等比档位 `levels`。
+- **单网格 1 手模式（`single_lot=True`）**：每格固定 `100` 股；当 `auto_capital=True` 时自动按所有可买档位所需资金累加（含佣金、过户费、滑点及 1% 缓冲）生成总资金。
+
+### 4.2 撮合引擎与 A 股规则（`engine.py`）
+- **Bar 内价格路径**：阳线（$C \ge O$）走 `prev_close → open → low → high → close`；阴线走 `prev_close → open → high → low → close`。
+- **资产级交易成本**（支持前端显式覆盖，缺省按代码自动推断）：
+  - **佣金**：$\max(\text{成交额} \times \text{fee\%}, \text{最低佣金})$；
+  - **印花税（仅卖出）**：A 股股票默认 `0.05%`，ETF 与可转债 `0.0%`；
+  - **过户费（双边）**：沪市股票默认 `0.001%`（万 0.1），深市股票、ETF 与可转债 `0.0%`。
+- **A 股约束**：
+  - **T+1**：按 `trading_day` 严格限制当日买入仓位当日不可卖出；
+  - **涨跌停**：一字板（`high == low` 且相对前收涨跌幅达阈值）整根 bar 不撮合；开盘即封死跌停时禁止按开盘价止损强平，延迟至后续开板再清算；
+  - **自动底仓（`auto_base_from_price=True`）**：开盘按 `klines[0]["open"]` 上方待卖格数（`lv >= first_open`）自动以每格 1 手建立初始底仓。
+- **寻优轻量模式**：`record_trades=False, daily_equity_only=True` 跳过成交明细 dict 分配并按日原地更新权益点，同时逐 bar 实时计算精确最大回撤，大幅降低 `run_plateau` 与 `run_optimize` 内存开销。
+
+### 4.3 三种参数获取方法
+1. **单次回测（`run_single`）**：固定 `(k, stop_loss_pct)` 逐 bar 回测，支持 QuantStats / 内置渲染 HTML 绩效报告。
+2. **参数高原（`run_plateau`）**：Walk-Forward 滚动窗口（样本内扫描 `k × 止损` → 样本外独立验证 → 按众数锁定参数 → 最终盲测段验收），热力图指标为 $\text{plateau\_score} = \text{mean} - \text{stdev}$（回撤类取负）。
+3. **参数搜索（`run_optimize`）**：单次样本内外切分，样本内使用 Optuna TPE 贝叶斯优化（缺失时退化为穷举）寻优，再到样本外验证，可选与穷举对照。
+
+---
+
+## 5. 数据接入、并发安全与每周推送
+
+### 5.1 证券代码识别（`parsing/symbols.py`）
+- `infer_asset(raw)` 自动识别前缀：`51/52/56/58/15/16` → `etf`；`11/12` → `cb`；`60/68/00/30/4/8/92` → `stock`；字母 ticker → `us_etf`。
+- `routers/grid.py`、`services/analysis.py`、`sources/intraday.py`（BaoStock、东财 `secid`、腾讯 `mkline`）均基于 `infer_asset` 统一路由，完整支持股票与 ETF。
+
+### 5.2 BaoStock 会话隔离（`sources/intraday.py`）
+- `_BaoStockSession` 在进入时保存 `socket.getdefaulttimeout()`，仅在会话期间临时设为 `BAOSTOCK_SOCKET_TIMEOUT=30`，并在 `__exit__` 及登录异常路径的 `finally` 中无条件恢复原全局超时。
+
+### 5.3 CLI 与每周巡检推送（`cli.py` & `services/notify.py`）
+- 数据同步与备份：`python -m finhub.cli sync [screen|track|dragon|all]`、`backup`（保留最近 7 份）、`initdb`。
+- 每周巡检推送：`python -m finhub.cli weekly-notify [--webhook URL] [--top-n 5] [--dry-run]`（或设置环境变量 `FINHUB_NOTIFY_WEBHOOK`），自动汇总 Top 标的、破网/ADX 走强异动及数据源陈旧告警，支持飞书、企业微信、钉钉与通用 JSON Webhook。
+
+---
+
+## 6. 质量保障与测试
+
+运行全量测试：
+```bash
+python -m pytest tests -q
+```
+关键测试守卫包括：
+- `tests/test_backtest5m_data.py`：AST 静态扫描禁止 `backtest5m` 跨包 import；
+- `tests/test_backtest5m_rules.py`：T+1、佣金、ETF 免印花税、沪市过户费、涨跌停锁死、轻量寻优一致性、单网格 1 手/自动底仓、`pct_250`/`median_atr` 区间算法；
+- `tests/test_screen_rules.py` & `tests/test_metrics_canonical.py`：硬过滤边界、250 日位置安全分、Tick 对齐、1 手门槛校验与跨模块指标口径一致；
+- `tests/test_grid_api.py`：股票与 ETF（`510300`/`159915`）接口与 `secid` 路由；
+- `tests/test_stability_notify.py`：BaoStock 全局 socket 超时恢复与周报 Webhook 推送；
+- `tests/test_web_assets.py` & `tests/test_web_backtest_page.py`：前端静态资源完整性、无外链/无内联事件、页面结构与路由契约检查。
