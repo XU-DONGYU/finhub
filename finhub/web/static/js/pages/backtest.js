@@ -72,11 +72,11 @@ const DEFAULTS = {
 
 const METRIC_LABELS = {
   realized_annual_pct: '已实现年化',
-  total_annual_pct: '总年化',
-  total_return_pct: '总收益',
-  calmar: 'Calmar',
-  sharpe: 'Sharpe',
-  sortino: 'Sortino',
+  total_annual_pct: '总年化收益',
+  total_return_pct: '总收益率',
+  calmar: '卡玛比率',
+  sharpe: '夏普比率',
+  sortino: '索提诺比率',
   max_drawdown_pct: '最大回撤',
   win_rate_pct: '胜率',
   profit_factor: '盈亏比',
@@ -84,6 +84,91 @@ const METRIC_LABELS = {
   exposure_pct: '持仓暴露',
   trade_count: '交易次数',
 };
+
+const FIELD_LABELS = {
+  ...METRIC_LABELS,
+  code: '标的代码',
+  name: '标的名称',
+  start: '开始日期',
+  end: '结束日期',
+  start_date: '开始日期',
+  end_date: '结束日期',
+  bars_5m: '5分钟K线数',
+  bars_daily: '日线K线数',
+  trading_days: '交易日数',
+  capital: '总资金',
+  fee: '单边佣金率',
+  fee_pct: '单边佣金率',
+  min_fee: '最低佣金',
+  slippage_pct: '滑点率',
+  max_positions: '最大持仓格数',
+  price_limit_pct: '涨跌停阈值',
+  stamp_tax_rate: '卖出印花税率',
+  stamp_tax_pct: '卖出印花税率',
+  transfer_fee_pct: '双边过户费率',
+  tick_size: '最小变动价位',
+  lot_size: '每手单位',
+  single_lot: '单网格1手模式',
+  auto_base_position: '自动建立底仓',
+  band_mode: '区间算法',
+  lower: '网格下限',
+  upper: '网格上限',
+  anchor_price: '锚定价格',
+  shares_per_grid: '每格股数',
+  gap_pct: '网格间距',
+  k: '密度参数 k',
+  stop_loss_pct: '破网止损',
+  stop_loss: '破网止损',
+  net_profit: '净利（含浮盈）',
+  realized_pnl: '已实现盈亏',
+  unrealized_pnl: '未实现盈亏',
+  total_fees: '总交易费用',
+  volatility_pct: '年化波动率',
+  annual_pct: '年化收益率',
+  rounds: '完整回合数',
+  buy_count: '买入次数',
+  sell_count: '卖出次数',
+  skipped_buys: '资金不足跳过',
+  limit_locked_bars: '涨跌停锁死K线',
+  metrics_engine: '指标引擎',
+  source: '数据来源',
+  selection: '选参方式',
+  plateau_score: '高原稳健分',
+  atr_pct: '波动率 ATR%',
+  capital_constrained: '资金受限拉宽',
+  daily_context_end: '日线校准截止日',
+  oos_coverage_days: '样本外覆盖天数',
+  oos_coverage_months: '样本外覆盖月数',
+  positive_oos_ratio: '样本外为正比例',
+  fold_count: '有效窗口数',
+  skipped_folds: '跳过窗口数',
+  parameter_change_count: '参数变更次数',
+  blind_positive: '盲测是否为正',
+};
+
+const REASON_LABELS = {
+  grid: '网格成交',
+  grid_gap: '跳空成交',
+  stop: '破网止损',
+  stop_liquidation: '止损清仓',
+  auto_base: '初始底仓',
+  init_base: '初始底仓',
+  init: '初始建仓',
+};
+
+function fieldZh(key) {
+  return FIELD_LABELS[key] || humanizeKey(key);
+}
+
+function biHtml(zh, en) {
+  return '<span class="bt-bi"><span class="bt-bi-zh">' + esc(zh) + '</span>' +
+    (en ? '<span class="bt-bi-en">' + esc(en) + '</span>' : '') + '</span>';
+}
+
+function reasonLabel(val) {
+  const k = String(val || '').trim();
+  return REASON_LABELS[k] || k || MISSING;
+}
 
 function metricLabel(key) {
   return METRIC_LABELS[key] || humanizeKey(key);
@@ -162,7 +247,7 @@ function kvList(source, { skip = [] } = {}) {
       const display = isNum(value)
         ? formatScalar(value)
         : (typeof value === 'boolean' ? (value ? '是' : '否') : esc(String(value)));
-      return '<div class="kv-row"><dt>' + esc(humanizeKey(key)) + '</dt><dd>' + display + '</dd></div>';
+      return '<div class="kv-row"><dt>' + biHtml(fieldZh(key), key) + '</dt><dd>' + display + '</dd></div>';
     });
   if (!rows.length) return '<p class="muted">该区块没有可展示的标量字段。</p>';
   return '<dl class="kv-list">' + rows.join('') + '</dl>';
@@ -189,16 +274,16 @@ function summaryKpis(summary) {
   const annualRaw = firstNum(summary, ['total_annual_pct', 'annual_pct', 'annual_return_pct', 'annualized_pct', 'cagr_pct', 'realized_annual_pct', 'annual_return', 'annualized_return', 'cagr']);
   const netProfit = firstNum(summary, ['net_profit']);
   const cards = [
-    { label: '总收益', value: totalText == null ? '—' : totalText, tone: isNum(totalRaw) ? (totalRaw > 0 ? 'up' : totalRaw < 0 ? 'down' : '') : '' },
-    { label: '年化收益', value: annualText == null ? '—' : annualText, tone: isNum(annualRaw) ? (annualRaw > 0 ? 'up' : annualRaw < 0 ? 'down' : '') : '' },
-    { label: '最大回撤', value: drawdownText == null ? '—' : drawdownText },
-    { label: 'Sharpe', value: sharpe == null ? '—' : num(sharpe, 2) },
-    { label: 'Calmar', value: calmar == null ? '—' : num(calmar, 2) },
-    { label: '胜率', value: winText == null ? '—' : winText },
-    { label: '交易次数', value: trades == null ? '—' : int(trades), unit: trades == null ? '' : '次' },
-    { label: '费用', value: fees == null ? '—' : money(fees) },
-    { label: '止损次数', value: stops == null ? '—' : int(stops), unit: stops == null ? '' : '次', tone: stops ? 'warn' : '' },
-    { label: '净利（含浮盈）', value: netProfit == null ? '—' : money(netProfit), tone: isNum(netProfit) ? (netProfit > 0 ? 'up' : netProfit < 0 ? 'down' : '') : '' },
+    { label: '总收益', sub: '<span class="bt-en-sub">total_return_pct</span>', value: totalText == null ? '—' : totalText, tone: isNum(totalRaw) ? (totalRaw > 0 ? 'up' : totalRaw < 0 ? 'down' : '') : '' },
+    { label: '年化收益', sub: '<span class="bt-en-sub">total_annual_pct</span>', value: annualText == null ? '—' : annualText, tone: isNum(annualRaw) ? (annualRaw > 0 ? 'up' : annualRaw < 0 ? 'down' : '') : '' },
+    { label: '最大回撤', sub: '<span class="bt-en-sub">max_drawdown_pct</span>', value: drawdownText == null ? '—' : drawdownText },
+    { label: '夏普比率', sub: '<span class="bt-en-sub">Sharpe</span>', value: sharpe == null ? '—' : num(sharpe, 2) },
+    { label: '卡玛比率', sub: '<span class="bt-en-sub">Calmar</span>', value: calmar == null ? '—' : num(calmar, 2) },
+    { label: '胜率', sub: '<span class="bt-en-sub">win_rate_pct</span>', value: winText == null ? '—' : winText },
+    { label: '交易次数', sub: '<span class="bt-en-sub">trade_count</span>', value: trades == null ? '—' : int(trades), unit: trades == null ? '' : '次' },
+    { label: '总费用', sub: '<span class="bt-en-sub">total_fees</span>', value: fees == null ? '—' : money(fees) },
+    { label: '止损次数', sub: '<span class="bt-en-sub">stop_count</span>', value: stops == null ? '—' : int(stops), unit: stops == null ? '' : '次', tone: stops ? 'warn' : '' },
+    { label: '净利（含浮盈）', sub: '<span class="bt-en-sub">net_profit</span>', value: netProfit == null ? '—' : money(netProfit), tone: isNum(netProfit) ? (netProfit > 0 ? 'up' : netProfit < 0 ? 'down' : '') : '' },
   ];
   return kpiGrid(cards);
 }
@@ -234,7 +319,7 @@ function tradesTable(trades) {
     });
   }
   if (has('reason')) {
-    columns.push({ key: 'reason', label: '触发原因', render: (row) => esc(text(row.reason)) });
+    columns.push({ key: 'reason', label: '触发原因', render: (row) => esc(reasonLabel(row.reason)) });
   }
   if (has('price') || has('fill_price') || has('trade_price')) {
     columns.push({
@@ -564,10 +649,12 @@ function reportPanelHtml({ engine = 'auto', maxTrades = 200, loading = false, er
 /* ------------------------------------------------------------------ 参数搜索（TPE） */
 
 const COMPARE_METRIC_ROWS = [
-  { key: 'total_return_pct', label: '总收益', kind: 'pct', tone: true },
-  { key: 'total_annual_pct', label: '年化收益', kind: 'pct', tone: true },
+  { key: 'total_return_pct', label: '总收益率', kind: 'pct', tone: true },
+  { key: 'total_annual_pct', label: '总年化收益', kind: 'pct', tone: true },
   { key: 'max_drawdown_pct', label: '最大回撤', kind: 'drawdown' },
-  { key: 'sharpe', label: 'Sharpe', kind: 'num', tone: true },
+  { key: 'sharpe', label: '夏普比率', kind: 'num', tone: true },
+  { key: 'calmar', label: '卡玛比率', kind: 'num', tone: true },
+  { key: 'win_rate_pct', label: '胜率', kind: 'pct' },
 ];
 
 const TRIAL_STATE_LABELS = {
@@ -618,12 +705,12 @@ function metricCell(item, metrics) {
 
 function metricsCompareTable(inMetrics, oosMetrics) {
   const columns = [
-    { key: 'label', label: '指标' },
+    { key: 'label', label: '指标', render: (row) => row.labelHtml },
     { key: 'in_sample', label: '样本内', align: 'right', render: (row) => row.inHtml },
     { key: 'oos', label: '样本外', align: 'right', render: (row) => row.oosHtml },
   ];
   const rows = COMPARE_METRIC_ROWS.map((item) => ({
-    label: item.label,
+    labelHtml: biHtml(item.label, item.key),
     inHtml: metricCell(item, inMetrics),
     oosHtml: metricCell(item, oosMetrics),
   }));
@@ -743,17 +830,30 @@ function optimizeView(data) {
     '<div class="kv-row"><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>'
   )).join('') + '</dl>';
 
+  const oosMetrics = obj(best.oos_metrics);
+  const oosVal = firstNum(oosMetrics, [primary]);
   const bestCards = [
-    { label: '最优 k', value: isNum(bestK) ? formatK(bestK) : MISSING },
-    { label: '最优止损', value: isNum(bestStop) ? formatK(bestStop) + '%' : MISSING },
+    { label: '最优 k', sub: '<span class="bt-en-sub">best_k</span>', value: isNum(bestK) ? formatK(bestK) : MISSING },
+    { label: '最优止损', sub: '<span class="bt-en-sub">stop_loss</span>', value: isNum(bestStop) ? formatK(bestStop) + '%' : MISSING },
     {
       label: '样本内主指标',
       value: isNum(best.value) ? metricText(primary, best.value) : MISSING,
-      sub: metricLabel(primary),
+      sub: esc(metricLabel(primary)) + '<span class="bt-en-sub">' + esc(primary) + '</span>',
       tone: isNum(best.value) ? (best.value > 0 ? 'up' : best.value < 0 ? 'down' : '') : '',
     },
-    { label: '最优参数 ATR%', value: isNum(best.atr_pct) ? pct(best.atr_pct, 2) : MISSING },
-    { label: '最优参数格距', value: isNum(best.gap_pct) ? pct(best.gap_pct, 2) : MISSING },
+    {
+      label: '样本外主指标',
+      value: isNum(oosVal) ? metricText(primary, oosVal) : MISSING,
+      sub: esc(metricLabel(primary)) + '<span class="bt-en-sub">oos_' + esc(primary) + '</span>',
+      tone: isNum(oosVal) ? (oosVal > 0 ? 'up' : oosVal < 0 ? 'down' : '') : '',
+    },
+    {
+      label: '样本外为正',
+      sub: '<span class="bt-en-sub">best_is_oos_positive</span>',
+      value: summary.best_is_oos_positive == null ? MISSING : (summary.best_is_oos_positive ? '是' : '否'),
+      tone: summary.best_is_oos_positive === true ? 'up' : (summary.best_is_oos_positive === false ? 'down' : ''),
+    },
+    { label: '最优参数格距', sub: '<span class="bt-en-sub">gap_pct</span>', value: isNum(best.gap_pct) ? pct(best.gap_pct, 2) : MISSING },
   ];
 
   const metaText = [
@@ -765,22 +865,24 @@ function optimizeView(data) {
   ].filter(Boolean).join(' · ');
 
   return '<div class="bt-section">' +
+    '<h3>最优参数与样本外验证</h3>' +
+    kpiGrid(bestCards) +
+    (fallback ? inlineNotice('<b>回退说明：</b>' + esc(fallback), 'warn') : '') +
+    '<p class="metric-caption">主指标「' + esc(metricLabel(primary)) + '」仅用于样本内选参；最优参数随后直接做样本外验证，不做二次调参。</p>' +
+    '</div>' +
+    '<div class="bt-section">' +
+    '<h3>样本内 vs 样本外</h3>' +
+    metricsCompareTable(obj(best.in_sample_metrics), oosMetrics) +
+    '<p class="metric-caption">样本外区间不参与选参，用于检验参数外推能力；样本外为正不代表未来收益。</p>' +
+    '</div>' +
+    '<details class="bt-details bt-section">' +
+    '<summary class="bt-advanced-summary">展开搜索详情（搜索统计 · 网格穷举对照 · 前 5 个 trial · 数据快照）</summary>' +
+    '<div class="bt-section">' +
     '<h3>搜索统计</h3>' +
     '<div class="bt-context-grid">' +
     '<div><h4>本次搜索</h4>' + kvRows(searchRows) + '</div>' +
     '<div><h4>样本切分与主指标</h4>' + kvRows(summaryRows) + '</div>' +
     '</div>' +
-    (fallback ? inlineNotice('<b>回退说明：</b>' + esc(fallback), 'warn') : '') +
-    '</div>' +
-    '<div class="bt-section">' +
-    '<h3>样本内最优参数</h3>' +
-    kpiGrid(bestCards) +
-    '<p class="metric-caption">主指标「' + esc(metricLabel(primary)) + '」只用于样本内选参；最优参数随后直接做样本外验证，不做二次调参。</p>' +
-    '</div>' +
-    '<div class="bt-section">' +
-    '<h3>样本内 vs 样本外</h3>' +
-    metricsCompareTable(obj(best.in_sample_metrics), obj(best.oos_metrics)) +
-    '<p class="metric-caption">样本外区间不参与选参，用于检验参数外推能力；样本外为正不代表未来收益。</p>' +
     '</div>' +
     '<div class="bt-section">' +
     '<h3>与网格穷举对照</h3>' +
@@ -793,15 +895,11 @@ function optimizeView(data) {
     '</div>' +
     '<div class="bt-section">' +
     '<h3>数据来源与限制</h3>' +
-    '<ul class="risk-list">' +
-    '<li>5 分钟数据优先读本地缓存；缺失时补数链为 BaoStock 长历史 → 东方财富（约 31 个交易日）→ 腾讯（约 320 根），短历史标的可能因 bar 数不足失败。</li>' +
-    '<li>样本内网格区间与 ATR 只用样本内开始日之前的日线（无未来函数）；样本外区间不参与选参。</li>' +
-    '<li>TPE 依赖后端可选依赖 optuna；未安装时后端自动退化为确定性网格穷举，fallback_reason 会说明原因。</li>' +
-    '<li>回测含双边佣金、最低佣金、卖出印花税与滑点；历史回测不代表未来收益，结果不构成任何投资建议。</li>' +
-    '</ul>' +
-    (metaText ? '<p class="metric-caption">' + esc(metaText) + '</p>' : '') +
+    '<p class="metric-caption">' + esc(metaText) + '</p>' +
+    kvList(snapshot) +
     '<p class="metric-caption">' + esc(DATA_NOTE) + '</p>' +
-    '</div>';
+    '</div>' +
+    '</details>';
 }
 
 export function mount(root, ctx) {
@@ -836,16 +934,17 @@ export function mount(root, ctx) {
     '  <p class="page-sub">用 5 分钟 K 线做事件驱动网格回测（T+1 · 现金约束 · 最低佣金 · 印花税 · 破网止损 · 涨跌停过滤），支持 k × 止损参数高原、样本内 TPE 参数搜索与样本外验证，并可一键生成绩效 HTML 报告。独立于「网格分析」，只读本地 5 分钟缓存（缺失时按需补数）。</p></div>' +
     '</div>' +
     '<div id="bt-options-note"></div>' +
-    '<div class="bt-mode-bar" id="bt-mode-tabs" role="tablist" aria-label="回测方式切换">' +
-    '  <button type="button" class="bt-mode-tab" data-bt-tab="single" role="tab">① 单次回测</button>' +
-    '  <button type="button" class="bt-mode-tab" data-bt-tab="plateau" role="tab">② 参数高原</button>' +
-    '  <button type="button" class="bt-mode-tab" data-bt-tab="optimize" role="tab">③ 参数搜索</button>' +
-    '</div>' +
-    '<section class="card form-card" id="bt-single">' +
-    '  <header class="card-head"><div class="card-head-main">' +
-    '    <h2 class="card-title">① 单次回测（按当前 K 值）</h2>' +
-    '    <p class="card-sub">使用上方账户费用、标的代码与区间上下限，跑一次 5 分钟撮合回测（单网格 · 每次 1 手 · 自动底仓）。</p>' +
+    '<section class="card form-card" id="bt-shell">' +
+    '  <header class="card-head bt-shell-head"><div class="card-head-main">' +
+    '    <div class="bt-mode-bar" id="bt-mode-tabs" role="tablist" aria-label="回测方式切换">' +
+    '      <button type="button" class="bt-mode-tab" data-bt-tab="single" role="tab">① 单次回测</button>' +
+    '      <button type="button" class="bt-mode-tab" data-bt-tab="plateau" role="tab">② 参数高原</button>' +
+    '      <button type="button" class="bt-mode-tab" data-bt-tab="optimize" role="tab">③ 参数搜索</button>' +
+    '    </div>' +
+    '    <p class="card-sub" id="bt-mode-sub"></p>' +
     '  </div></header>' +
+    '  <div class="bt-shell-panels">' +
+    '<div class="bt-mode-pane" id="bt-single">' +
     '  <div class="card-body">' +
     '    <form id="bt-run-form" class="bt-form-wrap" autocomplete="off" novalidate>' +
     '      <div class="form-grid">' +
@@ -882,12 +981,8 @@ export function mount(root, ctx) {
     '    </form>' +
     '  </div>' +
     '  <div class="card-body bt-result" id="bt-run-result"></div>' +
-    '</section>' +
-    '<section class="card form-card" id="bt-plateau">' +
-    '  <header class="card-head"><div class="card-head-main">' +
-    '    <h2 class="card-title">② 参数高原（寻找稳健 K 区间）</h2>' +
-    '    <p class="card-sub">滚动窗口：样本内选参、样本外验证，最后锁定参数做最终盲测；默认已配置好扫描参数，可直接运行。</p>' +
-    '  </div></header>' +
+    '</div>' +
+    '<div class="bt-mode-pane" id="bt-plateau">' +
     '  <div class="card-body">' +
     '    <form id="bt-plateau-form" class="bt-form-wrap" autocomplete="off" novalidate>' +
     '      <div class="form-grid">' +
@@ -942,12 +1037,8 @@ export function mount(root, ctx) {
     '    </form>' +
     '  </div>' +
     '  <div class="card-body bt-result" id="bt-plateau-result"></div>' +
-    '</section>' +
-    '<section class="card form-card" id="bt-optimize">' +
-    '  <header class="card-head"><div class="card-head-main">' +
-    '    <h2 class="card-title">③ 参数搜索（TPE 最优 K 寻优）</h2>' +
-    '    <p class="card-sub">样本内用 TPE 选 k × 止损，再到样本外验证；默认参数已就绪，高级参数默认折叠。</p>' +
-    '  </div></header>' +
+    '</div>' +
+    '<div class="bt-mode-pane" id="bt-optimize">' +
     '  <div class="card-body">' +
     '    <form id="bt-optimize-form" class="bt-form-wrap" autocomplete="off" novalidate>' +
     '      <div class="form-grid">' +
@@ -1001,6 +1092,8 @@ export function mount(root, ctx) {
     '    <p class="form-hint">TPE 会在样本内反复跑回测，预算越大越慢（后端超时上限约 15 分钟）；未安装 optuna 时自动退化为网格穷举，fallback_reason 会说明原因。历史表现不代表未来收益。</p>' +
     '  </div>' +
     '  <div class="card-body bt-result" id="bt-optimize-result"></div>' +
+    '</div>' +
+    '  </div>' +
     '</section>' +
     '<p class="page-note">' + esc(DATA_NOTE) + '<br>' + esc(FEATURE_NOTE) + '</p>' +
     '</div>';
@@ -1025,12 +1118,20 @@ export function mount(root, ctx) {
   let activeTab = store.text('active-tab', 'single');
   if (!['single', 'plateau', 'optimize'].includes(activeTab)) activeTab = 'single';
 
+  const MODE_SUBS = {
+    single: '使用上方账户费用、标的代码与区间上下限，跑一次 5 分钟撮合回测（单网格 · 每次 1 手 · 自动底仓）。',
+    plateau: '滚动窗口：样本内选参、样本外验证，最后锁定稳健 k 与止损做最终盲测。',
+    optimize: '样本内用 TPE 寻找最优 k × 止损，再到样本外独立验证外推表现。',
+  };
+  const modeSubEl = root.querySelector('#bt-mode-sub');
+
   function applyBtTab(next) {
     activeTab = ['single', 'plateau', 'optimize'].includes(next) ? next : 'single';
     store.save('active-tab', activeTab);
     if (singleSec) singleSec.classList.toggle('is-hidden', activeTab !== 'single');
     if (plateauSec) plateauSec.classList.toggle('is-hidden', activeTab !== 'plateau');
     if (optimizeSec) optimizeSec.classList.toggle('is-hidden', activeTab !== 'optimize');
+    if (modeSubEl) modeSubEl.textContent = MODE_SUBS[activeTab] || '';
     if (modeTabsEl) {
       modeTabsEl.querySelectorAll('[data-bt-tab]').forEach((btn) => {
         const isOn = btn.getAttribute('data-bt-tab') === activeTab;
@@ -1357,6 +1458,8 @@ export function mount(root, ctx) {
       '<h3>权益曲线</h3>' + chart.html +
       (equity.length ? '<p class="metric-caption">共 ' + int(equity.length) + ' 个 5 分钟权益点；图表按交易日取最后一点展示。深色实线为权益，虚线为收盘价（右轴）。</p>' : '') +
       '</div>' +
+      '<details class="bt-details bt-section">' +
+      '<summary class="bt-advanced-summary">展开明细（交易明细 ' + int(arr(data.trades).length) + ' 笔 · 数据上下文与配置）</summary>' +
       '<div class="bt-section">' +
       '<h3>交易明细</h3>' + tradesTable(data.trades) +
       '</div>' +
@@ -1367,6 +1470,7 @@ export function mount(root, ctx) {
       '<div><h4>回测配置</h4>' + kvList(config) + '</div>' +
       '</div>' +
       '</div>' +
+      '</details>' +
       '<div class="bt-section" id="bt-report-section">' +
       '<h3>生成绩效报告</h3>' +
       reportPanelHtml({
@@ -1496,16 +1600,48 @@ export function mount(root, ctx) {
       '</div>' +
       (stabilityChips ? '<div class="chip-block"><h4>各窗口选中参数</h4><div class="chips">' + stabilityChips + '</div></div>' : '');
 
+    const blindPrimary = firstNum(blindMetrics, [primaryMetric]);
+    const plateauCards = [
+      { label: '锁定 k', sub: '<span class="bt-en-sub">locked_k</span>', value: isNum(lockedK) ? formatK(lockedK) : '—' },
+      { label: '锁定止损', sub: '<span class="bt-en-sub">stop_loss</span>', value: isNum(lockedStop) ? formatK(lockedStop) + '%' : '—' },
+      {
+        label: '盲测主指标',
+        value: isNum(blindPrimary) ? metricText(primaryMetric, blindPrimary) : '—',
+        sub: esc(metricLabel(primaryMetric)) + '<span class="bt-en-sub">blind_' + esc(primaryMetric) + '</span>',
+        tone: isNum(blindPrimary) ? (blindPrimary > 0 ? 'up' : blindPrimary < 0 ? 'down' : '') : '',
+      },
+      {
+        label: '盲测总收益',
+        sub: '<span class="bt-en-sub">blind_total_return_pct</span>',
+        value: isNum(blindMetrics.total_return_pct) ? pct(blindMetrics.total_return_pct, 2) : '—',
+        tone: isNum(blindMetrics.total_return_pct) ? (blindMetrics.total_return_pct > 0 ? 'up' : blindMetrics.total_return_pct < 0 ? 'down' : '') : '',
+      },
+      { label: '盲测最大回撤', sub: '<span class="bt-en-sub">blind_max_drawdown_pct</span>', value: isNum(blindMetrics.max_drawdown_pct) ? pct(Math.abs(blindMetrics.max_drawdown_pct), 2) : '—' },
+      {
+        label: '样本外为正比例',
+        sub: '<span class="bt-en-sub">positive_oos_ratio</span>',
+        value: isNum(summary.positive_oos_ratio) ? pct(summary.positive_oos_ratio * 100, 1) : '—',
+        tone: isNum(summary.positive_oos_ratio) ? (summary.positive_oos_ratio >= 0.5 ? 'up' : 'down') : '',
+      },
+    ];
+
     plateauResultEl.innerHTML =
+      '<div class="bt-section">' +
+      '<h3>锁定参数与盲测结论</h3>' +
+      kpiGrid(plateauCards) +
+      (blind.start && blind.end ? '<p class="metric-caption">最终盲测区间：' + esc(String(blind.start)) + ' ~ ' + esc(String(blind.end)) + '（' + int(blind.days || 0) + ' 日）' + (locked.blind_note ? ' · ' + esc(String(locked.blind_note)) : '') + '</p>' : '') +
+      '</div>' +
       '<div class="bt-section">' +
       '<h3>参数高原热力图</h3>' +
       heat.html +
-      '<p class="metric-caption">数值为 plateau_score（越高越稳健，主指标 ' + esc(metricLabel(primaryMetric)) + '）；绿框为最终锁定参数。' +
+      '<p class="metric-caption">数值为稳健高原分（plateau_score，越高越稳健，主指标 ' + esc(metricLabel(primaryMetric)) + '）；绿框为最终锁定参数。' +
       (cells.length ? ' 共 ' + int(cells.length) + ' 个被评估的参数组合。' : '') + '</p>' +
       (searchStats.isTpe
         ? '<p class="metric-caption is-warn">TPE 只回测被采样组合，热力图可能不完整；需要完整热力图请用穷举。</p>'
         : '') +
       '</div>' +
+      '<details class="bt-details bt-section">' +
+      '<summary class="bt-advanced-summary">展开高原详情（搜索统计 · 参数稳定性 · 窗口明细 folds · 数据快照）</summary>' +
       '<div class="bt-section">' +
       '<h3>搜索统计</h3>' +
       searchStats.html +
@@ -1534,7 +1670,8 @@ export function mount(root, ctx) {
       ) + '</p>' +
       kvList(snapshot) +
       '<p class="metric-caption">' + esc(DATA_NOTE) + '</p>' +
-      '</div>';
+      '</div>' +
+      '</details>';
   }
 
   function renderOptimizeResult() {
