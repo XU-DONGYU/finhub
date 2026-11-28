@@ -318,10 +318,8 @@ export function mount(root, ctx) {
     '  <div class="page-actions"><button type="button" class="btn" data-action="refresh">' +
     '    <span class="refresh-icon" aria-hidden="true">↻</span>刷新</button></div>' +
     '</div>' +
-    '<div class="ov-market-row">' +
+    '<div class="ov-grid">' +
     '  <div class="ov-slot" id="ov-market"></div>' +
-    '</div>' +
-    '<div class="ov-row-3">' +
     '  <div class="ov-slot" id="ov-screener"></div>' +
     '  <div class="ov-slot" id="ov-track"></div>' +
     '  <div class="ov-slot" id="ov-overlap"></div>' +
