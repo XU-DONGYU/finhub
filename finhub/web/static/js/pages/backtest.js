@@ -865,7 +865,7 @@ function optimizeView(data) {
   ].filter(Boolean).join(' · ');
 
   return '<div class="bt-section">' +
-    '<h3>最优参数与样本外验证</h3>' +
+    '<h3>样本内最优参数与样本外验证</h3>' +
     kpiGrid(bestCards) +
     (fallback ? inlineNotice('<b>回退说明：</b>' + esc(fallback), 'warn') : '') +
     '<p class="metric-caption">主指标「' + esc(metricLabel(primary)) + '」仅用于样本内选参；最优参数随后直接做样本外验证，不做二次调参。</p>' +
