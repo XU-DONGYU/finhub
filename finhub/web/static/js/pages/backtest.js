@@ -22,7 +22,7 @@ import {
   inlineNotice, toast,
 } from '../ui.js';
 import { backtestEquityChart, heatmap } from '../charts.js';
-import { installMemory, saveValue } from '../memory.js';
+import { installMemory, memoryFor, saveValue } from '../memory.js';
 
 const DATA_NOTE = '5 分钟数据优先读本地缓存（data/intraday.sqlite3）；缺失时由应用层补数，provider 链为 BaoStock 长历史 → 东方财富（约 31 个交易日）→ 腾讯（约 320 根），日线用于计算网格区间与 ATR（无未来函数）。';
 const FEATURE_NOTE = '涨跌停阈值用于跳过开盘即封板、无法成交的 5 分钟 bar（0 = 关闭）；绩效报告默认 auto（优先 quantstats，未安装或生成失败时自动回退内置自包含引擎）；参数搜索在样本内用 TPE（optuna 缺失时退化为网格穷举）选参，再到样本外验证；参数高原可选穷举（热力图完整）或 TPE（更快但热力图稀疏）。以上均为历史回测结果，不代表未来收益，也不构成任何投资建议。';
@@ -836,6 +836,11 @@ export function mount(root, ctx) {
     '  <p class="page-sub">用 5 分钟 K 线做事件驱动网格回测（T+1 · 现金约束 · 最低佣金 · 印花税 · 破网止损 · 涨跌停过滤），支持 k × 止损参数高原、样本内 TPE 参数搜索与样本外验证，并可一键生成绩效 HTML 报告。独立于「网格分析」，只读本地 5 分钟缓存（缺失时按需补数）。</p></div>' +
     '</div>' +
     '<div id="bt-options-note"></div>' +
+    '<div class="bt-mode-bar" id="bt-mode-tabs" role="tablist" aria-label="回测方式切换">' +
+    '  <button type="button" class="bt-mode-tab" data-bt-tab="single" role="tab">① 单次回测</button>' +
+    '  <button type="button" class="bt-mode-tab" data-bt-tab="plateau" role="tab">② 参数高原</button>' +
+    '  <button type="button" class="bt-mode-tab" data-bt-tab="optimize" role="tab">③ 参数搜索</button>' +
+    '</div>' +
     '<section class="card form-card" id="bt-single">' +
     '  <header class="card-head"><div class="card-head-main">' +
     '    <h2 class="card-title">① 单次回测（按当前 K 值）</h2>' +
@@ -1011,8 +1016,38 @@ export function mount(root, ctx) {
   const runSubmit = root.querySelector('#bt-run-submit');
   const plateauSubmit = root.querySelector('#bt-plateau-submit');
   const optimizeSubmit = root.querySelector('#bt-optimize-submit');
+  const modeTabsEl = root.querySelector('#bt-mode-tabs');
+  const singleSec = root.querySelector('#bt-single');
+  const plateauSec = root.querySelector('#bt-plateau');
+  const optimizeSec = root.querySelector('#bt-optimize');
 
-  // 输入记忆：刷新后保留单次回测 / 参数高原 / 参数搜索的全部字段；`#/backtest?code=...`
+  const store = memoryFor('backtest');
+  let activeTab = store.text('active-tab', 'single');
+  if (!['single', 'plateau', 'optimize'].includes(activeTab)) activeTab = 'single';
+
+  function applyBtTab(next) {
+    activeTab = ['single', 'plateau', 'optimize'].includes(next) ? next : 'single';
+    store.save('active-tab', activeTab);
+    if (singleSec) singleSec.classList.toggle('is-hidden', activeTab !== 'single');
+    if (plateauSec) plateauSec.classList.toggle('is-hidden', activeTab !== 'plateau');
+    if (optimizeSec) optimizeSec.classList.toggle('is-hidden', activeTab !== 'optimize');
+    if (modeTabsEl) {
+      modeTabsEl.querySelectorAll('[data-bt-tab]').forEach((btn) => {
+        const isOn = btn.getAttribute('data-bt-tab') === activeTab;
+        btn.classList.toggle('is-active', isOn);
+        btn.setAttribute('aria-selected', isOn ? 'true' : 'false');
+      });
+    }
+  }
+
+  if (modeTabsEl) {
+    modeTabsEl.addEventListener('click', (event) => {
+      const btn = event.target instanceof Element ? event.target.closest('[data-bt-tab]') : null;
+      if (!btn) return;
+      applyBtTab(btn.getAttribute('data-bt-tab'));
+    });
+  }
+  applyBtTab(activeTab);
   // 的 URL 代码优先于 localStorage 旧值。
   const routeMemory = installMemory(root, { route: 'backtest', pinned: urlCode ? ['bt-code'] : [] });
   const urlCodeInput = root.querySelector('#bt-code');

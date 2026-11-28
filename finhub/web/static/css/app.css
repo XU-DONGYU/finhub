@@ -5382,6 +5382,46 @@ button {
   display: none;
 }
 
+.bt-mode-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--bg-soft, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.bt-mode-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 7px 14px;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-2, #475569);
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.bt-mode-tab:hover {
+  color: var(--text-1, #0f172a);
+}
+
+.bt-mode-tab.is-active {
+  background: #ffffff;
+  color: var(--accent, #1d4ed8);
+  border-color: var(--accent-line, rgba(29, 78, 216, 0.22));
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+.is-hidden {
+  display: none !important;
+}
+
 .bt-form-wrap {
   display: flex;
   flex-direction: column;
