@@ -138,7 +138,7 @@ def rebuild_overlap(repos: Repos) -> dict:
         raise DataUnavailableError("指数权重不足，无法计算重叠")
     pairs = overlap.compute_pairs(snaps, codes, weight_date=weight_date)
     # count/jac 矩阵在 compute_matrix 内同时返回，拆成独立 mode 便于前端切换
-    matrix = overlap.compute_matrix(snaps, pairs, codes)
+    matrix = overlap.compute_matrix(snaps, pairs, codes, preserve_order=True)
     matrices = {
         "smin": {"codes": matrix["codes"], "values": matrix["smin"]},
         "count": {"codes": matrix["codes"], "values": matrix["count"]},

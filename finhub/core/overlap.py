@@ -152,8 +152,9 @@ def _ind_dist(sa: Snap, sb: Snap) -> list[dict] | None:
             for g in sorted(set(da) | set(db))]
 
 
-def compute_matrix(snaps: dict[str, Snap], pairs: list[dict], codes: list[str]) -> dict:
-    codes = sorted(codes)
+def compute_matrix(snaps: dict[str, Snap], pairs: list[dict], codes: list[str],
+                   *, preserve_order: bool = False) -> dict:
+    codes = list(codes) if preserve_order else sorted(codes)
     n = len(codes)
     pos = {c: i for i, c in enumerate(codes)}
     smin = [[None] * n for _ in range(n)]
