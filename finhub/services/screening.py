@@ -102,7 +102,6 @@ def run_screen(repos: Repos, *, assets: Iterable[str] | None = None,
             info_by_id = {int(x["id"]): x for x in infos}
             items: list[dict] = []
             metric_rows: list[dict] = []
-            limit_pct = screen_config.LIMIT_PCT.get(asset, 0.10)
             min_days = 60 if asset == "cb" else 250
             adjust = "none" if asset == "cb" else "qfq"
             for iid, rows in repos.bar.stream_by_asset(asset, min_days=min_days,
@@ -112,6 +111,9 @@ def run_screen(repos: Repos, *, assets: Iterable[str] | None = None,
                     continue
                 extra = info.get("extra") or {}
                 turnover = extra.get("turnover") if isinstance(extra, dict) else None
+                limit_pct = screen_config.infer_limit_pct(
+                    asset, info.get("code", ""), info.get("name", ""),
+                )
                 try:
                     metrics = indicators_stats.compute_metrics(
                         rows, asset=asset, limit_pct=limit_pct,

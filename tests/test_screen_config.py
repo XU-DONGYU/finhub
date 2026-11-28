@@ -59,6 +59,18 @@ def test_rating_and_discount_tables():
     assert config.COUPON_TAX_RATE == 0.20
 
 
+def test_infer_limit_pct_by_board():
+    assert config.infer_limit_pct("stock", "600519", "贵州茅台") == 0.10
+    assert config.infer_limit_pct("stock", "300750", "宁德时代") == 0.20
+    assert config.infer_limit_pct("stock", "688981", "中芯国际") == 0.20
+    assert config.infer_limit_pct("stock", "835185", "北交所样本") == 0.30
+    assert config.infer_limit_pct("stock", "600001", "*ST样本") == 0.05
+    assert config.infer_limit_pct("etf", "510300", "沪深300ETF") == 0.10
+    assert config.infer_limit_pct("etf", "588000", "科创50ETF") == 0.20
+    assert config.infer_limit_pct("cb", "113050", "南银转债") == 0.20
+    assert config.infer_limit_pct("us_etf", "QQQ", "QQQ") == 0.0
+
+
 def test_score_weights_and_grades():
     assert config.SCORE_WEIGHTS["stock"] == {
         "mean_reversion": 0.35, "volatility": 0.25, "stability": 0.20, "liquidity": 0.20,

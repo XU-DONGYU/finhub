@@ -27,14 +27,21 @@ def commission(amount: float, fee_pct: float, min_fee: float = 0.0) -> float:
 
 
 def round_trip_cost_pct(
-    amount: float, fee_pct: float, min_fee: float = 0.0
+    amount: float,
+    fee_pct: float,
+    min_fee: float = 0.0,
+    *,
+    stamp_tax_rate: float = STAMP_TAX,
+    transfer_fee_pct: float = 0.0,
 ) -> float:
-    """每格往返成本率（%）= (买入佣金 + 卖出佣金 + 卖出印花税) / 金额 × 100。"""
+    """每格往返成本率（%）= (买入佣金 + 卖出佣金 + 卖出印花税 + 双边过户费) / 金额 × 100。"""
     if amount <= 0:
         return 0.0
     buy = commission(amount, fee_pct, min_fee)
     sell = commission(amount, fee_pct, min_fee)
-    total = buy + sell + amount * STAMP_TAX
+    stamp = amount * max(float(stamp_tax_rate), 0.0)
+    transfer = amount * max(float(transfer_fee_pct), 0.0) / 100.0 * 2.0
+    total = buy + sell + stamp + transfer
     return total / amount * 100.0
 
 

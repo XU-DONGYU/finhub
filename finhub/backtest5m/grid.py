@@ -130,6 +130,7 @@ def build_grid(
     stamp_tax_rate: float = STAMP_TAX,
     transfer_fee_pct: float = 0.0,
     tick_size: float = 0.001,
+    lot_size: int = LOT_SIZE,
     lower_override: float | None = None,
     upper_override: float | None = None,
     single_lot: bool = False,
@@ -210,7 +211,8 @@ def build_grid(
     if upper <= lower:
         raise ValueError("网格区间计算异常，请检查上下限或日线数据")
 
-    ref_amount = max((capital / 20.0) if capital > 0 else 0.0, anchor * LOT_SIZE)
+    lot = max(int(lot_size or LOT_SIZE), 1)
+    ref_amount = max((capital / 20.0) if capital > 0 else 0.0, anchor * lot)
     rt_pct = round_trip_cost_pct(
         ref_amount,
         fee_pct,
@@ -235,27 +237,27 @@ def build_grid(
     buy_count = len(levels) - 1
     capital_constrained = False
     if single_lot:
-        shares = LOT_SIZE
+        shares = lot
         if auto_capital or capital <= 0:
             est_needed = sum(
-                lv * LOT_SIZE * (1.0 + fee_pct / 100.0 + transfer_fee_pct / 100.0 + slippage_pct / 100.0)
+                lv * lot * (1.0 + fee_pct / 100.0 + transfer_fee_pct / 100.0 + slippage_pct / 100.0)
                 + min_fee
                 for lv in levels[:-1]
             )
-            capital = round(max(est_needed * 1.01, anchor * LOT_SIZE), 2)
+            capital = round(max(est_needed * 1.01, anchor * lot), 2)
     else:
         per_grid_budget = capital / buy_count if buy_count > 0 else 0.0
         shares = (
-            math.floor(per_grid_budget / (anchor * (1 + fee_pct / 100.0)) / LOT_SIZE)
-            * LOT_SIZE
+            math.floor(per_grid_budget / (anchor * (1 + fee_pct / 100.0)) / lot)
+            * lot
             if per_grid_budget > 0
             else 0
         )
 
         # 资金不足一手：按最多可买档位数反推所需最小间距，自动拉宽
         if shares <= 0 and anchor > 0:
-            lot_cost = anchor * LOT_SIZE + commission(
-                anchor * LOT_SIZE, fee_pct, min_fee
+            lot_cost = anchor * lot + commission(
+                anchor * lot, fee_pct, min_fee
             )
             max_buy_levels = int(capital // lot_cost) if lot_cost > 0 else 0
             if max_buy_levels >= 1:
@@ -269,9 +271,9 @@ def build_grid(
                         math.floor(
                             per_grid_budget
                             / (anchor * (1 + fee_pct / 100.0))
-                            / LOT_SIZE
+                            / lot
                         )
-                        * LOT_SIZE
+                        * lot
                         if per_grid_budget > 0
                         else 0
                     )
@@ -295,7 +297,7 @@ def build_grid(
         "range_days": len(window),
         "capital": capital,
         "shares_per_grid": shares,
-        "lot_size": LOT_SIZE,
+        "lot_size": lot,
         "grid_cost": grid_cost,
         "capital_required": capital_required,
         "capital_utilization_pct": (

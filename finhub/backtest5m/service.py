@@ -454,7 +454,7 @@ def _flatten(grouped: dict[str, list[dict]], days: list[str]) -> list[dict]:
 
 
 def _instrument_trade_rules(code: str) -> dict[str, Any]:
-    """按标的代码推断真实 A 股交易规则（印花税、过户费、最小变动价位）。"""
+    """按标的代码推断真实 A 股交易规则（印花税、过户费、最小变动价位、手数、T+0/T+1）。"""
     raw = str(code or "").strip().lower()
     if "." in raw:
         exch, digits = raw.split(".", 1)
@@ -467,6 +467,9 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
             "stamp_tax_rate": 0.0,
             "transfer_fee_pct": 0.0,
             "tick_size": 0.001,
+            "lot_size": 100,
+            "t_plus": 1,
+            "default_limit_pct": 19.9 if digits.startswith("588") else 9.9,
         }
     if digits.startswith(("11", "12")):
         return {
@@ -474,13 +477,20 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
             "stamp_tax_rate": 0.0,
             "transfer_fee_pct": 0.0,
             "tick_size": 0.001,
+            "lot_size": 10,
+            "t_plus": 0,
+            "default_limit_pct": 19.9,
         }
     is_sh = exch == "sh" or digits.startswith("6")
+    default_limit = 29.9 if digits.startswith(("4", "8", "92")) else (19.9 if digits.startswith(("30", "68")) else 9.9)
     return {
         "asset": "stock",
         "stamp_tax_rate": engine.STAMP_TAX,
         "transfer_fee_pct": 0.001 if is_sh else 0.0,
         "tick_size": 0.01,
+        "lot_size": 100,
+        "t_plus": 1,
+        "default_limit_pct": default_limit,
     }
 
 
@@ -504,6 +514,7 @@ def _build_grid_for(
     stamp_tax_rate: float = engine.STAMP_TAX,
     transfer_fee_pct: float = 0.0,
     tick_size: float = 0.001,
+    lot_size: int = grid.LOT_SIZE,
     lower_override: float | None = None,
     upper_override: float | None = None,
     single_lot: bool = False,
@@ -525,6 +536,7 @@ def _build_grid_for(
         stamp_tax_rate=stamp_tax_rate,
         transfer_fee_pct=transfer_fee_pct,
         tick_size=tick_size,
+        lot_size=lot_size,
         lower_override=lower_override,
         upper_override=upper_override,
         single_lot=single_lot,
@@ -695,6 +707,7 @@ def run_single(
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
         tick_size=trade_rules["tick_size"],
+        lot_size=trade_rules["lot_size"],
         lower_override=config.get("lower"),
         upper_override=config.get("upper"),
         single_lot=config.get("single_lot", False),
@@ -720,6 +733,7 @@ def run_single(
         price_limit_pct=config["price_limit_pct"],
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
+        t_plus=trade_rules["t_plus"],
         auto_base_from_price=config.get("auto_base_position", False),
     )
     summary = metrics.compute_metrics(backtest, effective_capital)
@@ -937,6 +951,7 @@ def _blind_test(
         price_limit_pct=config["price_limit_pct"],
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
+        t_plus=trade_rules["t_plus"],
         auto_base_from_price=config.get("auto_base_position", False),
     )
     return {
@@ -1564,6 +1579,7 @@ def run_optimize(
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
         tick_size=trade_rules["tick_size"],
+        lot_size=trade_rules["lot_size"],
         lower_override=config.get("lower"),
         upper_override=config.get("upper"),
         single_lot=config.get("single_lot", False),
@@ -1583,6 +1599,7 @@ def run_optimize(
         price_limit_pct=config["price_limit_pct"],
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
+        t_plus=trade_rules["t_plus"],
         auto_base_from_price=config.get("auto_base_position", False),
     )
     oos_metrics = metrics.compute_metrics(oos_backtest, float(oos_grid["capital"]))

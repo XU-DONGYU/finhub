@@ -334,3 +334,30 @@ def test_single_lot_unbounds_default_max_positions():
     assert cfg["max_positions"] == 0
     cfg_explicit = service.resolve_run_params({"single_lot": True, "max_positions": 5})
     assert cfg_explicit["max_positions"] == 5
+
+
+def test_cb_t_plus_0_and_lot_size_10():
+    """可转债应遵循 T+0 当日可卖与 10 张一手规则，且免印花税与过户费。"""
+    from finhub.backtest5m import service
+
+    cb_rules = service._instrument_trade_rules("113050")
+    assert cb_rules["asset"] == "cb"
+    assert cb_rules["lot_size"] == 10
+    assert cb_rules["t_plus"] == 0
+    assert cb_rules["stamp_tax_rate"] == 0.0
+    assert cb_rules["default_limit_pct"] == 19.9
+
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 89.0, 92.0),
+        _bar("2024-01-02", "10:00", 92.0, 101.0, 91.5, 100.5),
+    ]
+    grid = {
+        "capital": 100_000.0,
+        "shares_per_grid": 10,
+        "levels": [90.0, 100.0, 110.0],
+        "gap_pct": 10.0,
+    }
+    res_t0 = engine.run_backtest(bars, grid, 0.025, 0.0, stop_loss_pct=0.0, t_plus=0, stamp_tax_rate=0.0)
+    assert res_t0["buy_count"] >= 1 and res_t0["sell_count"] >= 1, "T+0 应允许当日买入后当日卖出"
+    res_t1 = engine.run_backtest(bars, grid, 0.025, 0.0, stop_loss_pct=0.0, t_plus=1, stamp_tax_rate=0.0)
+    assert res_t1["sell_count"] == 0, "T+1 不应允许当日卖出"

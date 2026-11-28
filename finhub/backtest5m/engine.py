@@ -129,6 +129,7 @@ def run_backtest(
     price_limit_pct: float = 0.0,
     stamp_tax_rate: float = STAMP_TAX,
     transfer_fee_pct: float = 0.0,
+    t_plus: int = 1,
     record_trades: bool = True,
     daily_equity_only: bool = False,
     auto_base_from_price: bool = False,
@@ -157,6 +158,8 @@ def run_backtest(
 
     slip = max(float(slippage_pct or 0.0), 0.0) / 100.0
     max_positions = int(max_positions or 0)
+    t_plus_days = max(int(t_plus), 0)
+    can_sell_day = (lambda buy_day, cur_day: (buy_day < cur_day) if t_plus_days > 0 else True)
     gap_frac = float(grid.get("gap_pct") or 0) / 100.0
     buyable = levels[:-1]
     cash = capital
@@ -384,9 +387,9 @@ def run_backtest(
 
     def liquidate(price: float, current_day: str, stamp: str, reason: str) -> None:
         for idx in sorted(list(positions.keys())):
-            if positions[idx]["buy_day"] < current_day:
+            if can_sell_day(positions[idx]["buy_day"], current_day):
                 do_sell(idx, price, current_day, stamp, reason)
-        if base_lot and base_lot["buy_day"] < current_day:
+        if base_lot and can_sell_day(base_lot["buy_day"], current_day):
             do_sell_base(price, current_day, stamp, reason)
 
     first_open = klines[0]["open"]
@@ -572,9 +575,9 @@ def run_backtest(
         # 开盘时，已持有仓位的卖价若已低于开盘价（含 T+1 解锁与跳空），立即按开盘价卖出
         for i in range(len(buyable)):
             pos = positions.get(i)
-            if pos and pos["buy_day"] < current_day and levels[i + 1] <= o:
+            if pos and can_sell_day(pos["buy_day"], current_day) and levels[i + 1] <= o:
                 do_sell(i, o, current_day, stamp, "grid_gap")
-        if base_lot and base_lot["buy_day"] < current_day and base_lot["target"] <= o:
+        if base_lot and can_sell_day(base_lot["buy_day"], current_day) and base_lot["target"] <= o:
             do_sell_base(o, current_day, stamp, "grid_gap")
 
         start = prev_close if prev_close is not None else o
@@ -615,9 +618,9 @@ def run_backtest(
                 for j in range(lo, hi):
                     i = j - 1
                     pos = positions.get(i)
-                    if pos and pos["buy_day"] < current_day:
+                    if pos and can_sell_day(pos["buy_day"], current_day):
                         do_sell(i, levels[j], current_day, stamp, "grid")
-                if base_lot and base_lot["buy_day"] < current_day:
+                if base_lot and can_sell_day(base_lot["buy_day"], current_day):
                     target = base_lot["target"]
                     if prev < target <= p:
                         do_sell_base(target, current_day, stamp, "grid")

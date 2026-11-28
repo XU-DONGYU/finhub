@@ -75,6 +75,29 @@ GRID = {
 DEFAULT_CAPITAL = 100_000.0
 LIMIT_PCT = {"stock": 0.10, "etf": 0.10, "cb": 0.20, "us_etf": 0.10}
 
+
+def infer_limit_pct(asset: str, code: str = "", name: str = "") -> float:
+    """按资产类别与代码板块推断 A 股/美股涨跌停阈值（ST 5%、双创/可转债 20%、北交所 30%、美股无涨跌停）。"""
+    if asset == "us_etf":
+        return 0.0
+    if asset == "cb":
+        return 0.20
+    digits = "".join(ch for ch in str(code or "").split(".")[-1] if ch.isdigit())
+    upper_name = str(name or "").upper()
+    if asset == "etf":
+        if digits.startswith("588") or "科创" in upper_name or "创业板" in upper_name or "双创" in upper_name:
+            return 0.20
+        return 0.10
+    if asset == "stock":
+        if "ST" in upper_name:
+            return 0.05
+        if digits.startswith(("30", "68")):
+            return 0.20
+        if digits.startswith(("4", "8", "92")):
+            return 0.30
+        return 0.10
+    return LIMIT_PCT.get(asset, 0.10)
+
 # ---------------------------------------------------------------- 指标窗口
 # 与旧 grid-screener/app/config.py 完全一致（见《网格标的筛选指南》§2）
 VOL_WINDOW = 250          # 年化波动率 / 分位通道 / 斜率
