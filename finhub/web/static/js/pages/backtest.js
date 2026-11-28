@@ -872,7 +872,7 @@ function optimizeView(data) {
     '</div>' +
     '<div class="bt-section">' +
     '<h3>样本内 vs 样本外</h3>' +
-    metricsCompareTable(obj(best.in_sample_metrics), oosMetrics) +
+    metricsCompareTable(obj(best.in_sample_metrics), obj(best.oos_metrics)) +
     '<p class="metric-caption">样本外区间不参与选参，用于检验参数外推能力；样本外为正不代表未来收益。</p>' +
     '</div>' +
     '<details class="bt-details bt-section">' +
