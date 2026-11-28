@@ -31,11 +31,40 @@ function guessAsset(code) {
   return 'stock';
 }
 
-function inferDefaultTaxes(code) {
-  if (guessAsset(code) !== 'stock') return { stamp: 0, transfer: 0 };
+const ASSET_LABELS = { stock: '股票', etf: 'ETF', cb: '可转债' };
+const ACCOUNT_PROFILES_KEY = 'finhub.account_profiles.v1';
+
+function defaultProfileFor(code) {
+  const asset = guessAsset(code);
+  if (asset === 'etf' || asset === 'cb') {
+    return { fee_pct: 0.025, min_fee: 1, stamp_tax_pct: 0, transfer_fee_pct: 0 };
+  }
   const raw = String(code || '').trim().toLowerCase();
   const isSh = raw.startsWith('sh') || raw.replace(/^[a-z]+[.:]?/i, '').startsWith('6');
-  return { stamp: 0.05, transfer: isSh ? 0.001 : 0 };
+  return { fee_pct: 0.025, min_fee: 5, stamp_tax_pct: 0.05, transfer_fee_pct: isSh ? 0.001 : 0 };
+}
+
+function loadAccountProfiles() {
+  try {
+    const raw = localStorage.getItem(ACCOUNT_PROFILES_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return isObj(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveAccountProfile(asset, profile) {
+  try {
+    const all = loadAccountProfiles();
+    all[asset] = {
+      fee_pct: profile.fee_pct,
+      min_fee: profile.min_fee,
+      stamp_tax_pct: profile.stamp_tax_pct,
+      transfer_fee_pct: profile.transfer_fee_pct,
+    };
+    localStorage.setItem(ACCOUNT_PROFILES_KEY, JSON.stringify(all));
+  } catch (_) {}
 }
 
 function pctDisplay(val, digits = 1) {
@@ -156,13 +185,13 @@ export function mount(root, ctx) {
     '        <summary class="grid-side-title grid-account-summary">② 个人账户费用 <span id="g-account-brief" class="muted"></span></summary>' +
     '        <div class="grid-group-fields grid-group-fields-2" style="margin-top:8px">' +
     '          <div class="field"><label class="field-label" for="g-fee">单边佣金（%）</label>' +
-    '            <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025"></div>' +
+    '            <input id="g-fee" name="fee_pct" class="input" type="number" min="0" max="0.3" step="0.005" value="0.025" data-no-memory></div>' +
     '          <div class="field"><label class="field-label" for="g-min-fee">最低佣金（元）</label>' +
-    '            <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="1" value="5"></div>' +
+    '            <input id="g-min-fee" name="min_fee" class="input" type="number" min="0" max="100" step="0.1" value="5" data-no-memory></div>' +
     '          <div class="field"><label class="field-label" for="g-stamp-tax">卖出印花税（%）</label>' +
-    '            <input id="g-stamp-tax" name="stamp_tax_pct" class="input" type="number" min="0" max="1" step="0.01" value="0.05"></div>' +
+    '            <input id="g-stamp-tax" name="stamp_tax_pct" class="input" type="number" min="0" max="1" step="0.01" value="0.05" data-no-memory></div>' +
     '          <div class="field"><label class="field-label" for="g-transfer-fee">过户费（%）</label>' +
-    '            <input id="g-transfer-fee" name="transfer_fee_pct" class="input" type="number" min="0" max="1" step="0.001" value="0.001"></div>' +
+    '            <input id="g-transfer-fee" name="transfer_fee_pct" class="input" type="number" min="0" max="1" step="0.001" value="0.001" data-no-memory></div>' +
     '        </div>' +
     '      </details>' +
     '    </div>' +
@@ -215,30 +244,38 @@ export function mount(root, ctx) {
     saveValue('g-code', safeCode, 'grid');
   }
 
+  const feeInput = root.querySelector('#g-fee');
+  const minFeeInput = root.querySelector('#g-min-fee');
   const stampInput = root.querySelector('#g-stamp-tax');
   const transferInput = root.querySelector('#g-transfer-fee');
-  function syncTaxesForCode(code) {
-    const defaults = inferDefaultTaxes(code);
-    if (stampInput) {
-      stampInput.value = String(defaults.stamp);
-      saveValue('g-stamp-tax', stampInput.value, 'grid');
-    }
-    if (transferInput) {
-      transferInput.value = String(defaults.transfer);
-      saveValue('g-transfer-fee', transferInput.value, 'grid');
-    }
+  function applyAccountProfile(code) {
+    const asset = guessAsset(code);
+    const defaults = defaultProfileFor(code);
+    const saved = loadAccountProfiles()[asset];
+    const profile = isObj(saved)
+      ? {
+        fee_pct: isNum(saved.fee_pct) ? saved.fee_pct : defaults.fee_pct,
+        min_fee: isNum(saved.min_fee) ? saved.min_fee : defaults.min_fee,
+        stamp_tax_pct: isNum(saved.stamp_tax_pct) ? saved.stamp_tax_pct : defaults.stamp_tax_pct,
+        transfer_fee_pct: asset === 'stock'
+          ? (isNum(saved.transfer_fee_pct) && saved.transfer_fee_pct !== 0.001 && saved.transfer_fee_pct !== 0 ? saved.transfer_fee_pct : defaults.transfer_fee_pct)
+          : (isNum(saved.transfer_fee_pct) ? saved.transfer_fee_pct : defaults.transfer_fee_pct),
+      }
+      : defaults;
+    if (feeInput) feeInput.value = String(profile.fee_pct);
+    if (minFeeInput) minFeeInput.value = String(profile.min_fee);
+    if (stampInput) stampInput.value = String(profile.stamp_tax_pct);
+    if (transferInput) transferInput.value = String(profile.transfer_fee_pct);
   }
-  const initialCode = codeInput ? codeInput.value : safeCode;
-  if (safeCode || guessAsset(initialCode) !== 'stock') {
-    syncTaxesForCode(initialCode);
-  }
+  applyAccountProfile(codeInput ? codeInput.value : safeCode);
 
   const ACCOUNT_DONE_KEY = 'finhub.account_configured.v1';
   function updateAccountBrief() {
     if (!accountBrief) return;
     const f = readForm();
+    const label = ASSET_LABELS[guessAsset(f.code)] || '股票';
     accountBrief.textContent =
-      '（佣金 ' + f.fee_pct + '% · 最低 ' + f.min_fee + '元 · 印花税 ' + f.stamp_tax_pct + '% · 过户 ' + f.transfer_fee_pct + '%）';
+      '（' + label + ' · 佣金 ' + f.fee_pct + '% · 最低 ' + f.min_fee + '元 · 印花税 ' + f.stamp_tax_pct + '% · 过户 ' + f.transfer_fee_pct + '%）';
   }
   function markAccountConfigured() {
     try { localStorage.setItem(ACCOUNT_DONE_KEY, '1'); } catch (_) {}
@@ -515,6 +552,7 @@ export function mount(root, ctx) {
       toast(message, 'warn');
       return;
     }
+    saveAccountProfile(guessAsset(payload.code), payload);
     markAccountConfigured();
     if (accountDetails) accountDetails.open = false;
     updateAccountBrief();
@@ -524,7 +562,7 @@ export function mount(root, ctx) {
 
   if (codeInput) {
     codeInput.addEventListener('change', () => {
-      syncTaxesForCode(codeInput.value);
+      applyAccountProfile(codeInput.value);
       updateAccountBrief();
       syncCodeToBacktest();
       renderSummaryBoard();
@@ -534,7 +572,10 @@ export function mount(root, ctx) {
     const el = root.querySelector('#' + id);
     if (el) {
       el.addEventListener('change', () => {
-        markAccountConfigured();
+        const current = readForm();
+        saveAccountProfile(guessAsset(current.code), current);
+        saveAccountProfile(guessAsset(payload.code), payload);
+    markAccountConfigured();
         updateAccountBrief();
       });
     }
