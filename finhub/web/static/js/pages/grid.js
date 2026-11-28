@@ -33,6 +33,38 @@ function guessAsset(code) {
 
 const ASSET_LABELS = { stock: '股票', etf: 'ETF', cb: '可转债' };
 const ACCOUNT_PROFILES_KEY = 'finhub.account_profiles.v1';
+const RECENT_CODES_KEY = 'finhub.grid_recent_codes.v1';
+const RECENT_CODES_MAX = 5;
+
+function loadRecentCodes() {
+  try {
+    const raw = localStorage.getItem(RECENT_CODES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.code === 'string' && item.code.trim())
+      .slice(0, RECENT_CODES_MAX);
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveRecentCode(code, name = '') {
+  const cleanCode = String(code || '').trim();
+  if (!cleanCode) return loadRecentCodes();
+  const norm = cleanCode.toUpperCase();
+  const cleanName = String(name || '').trim();
+  const prev = loadRecentCodes();
+  const existing = prev.find((item) => item.code.toUpperCase() === norm);
+  const next = [
+    { code: cleanCode, name: cleanName || (existing && existing.name) || '' },
+    ...prev.filter((item) => item.code.toUpperCase() !== norm),
+  ].slice(0, RECENT_CODES_MAX);
+  try {
+    localStorage.setItem(RECENT_CODES_KEY, JSON.stringify(next));
+  } catch (_) {}
+  return next;
+}
 
 function defaultProfileFor(code) {
   const asset = guessAsset(code);
@@ -176,9 +208,11 @@ export function mount(root, ctx) {
     '      <h2 class="grid-side-title">① 标的代码</h2>' +
     '      <div class="grid-code-row">' +
     '        <div class="field field-code"><label class="field-label" for="g-code">标的代码</label>' +
-    '          <input id="g-code" name="code" class="input" type="text" placeholder="如 600000 / 510300" maxlength="12" value="600000" required></div>' +
+    '          <input id="g-code" name="code" class="input" type="text" list="g-code-list" placeholder="如 600000 / 510300" maxlength="12" value="600000" required>' +
+    '          <datalist id="g-code-list"></datalist></div>' +
     '        <div class="field field-actions"><button type="submit" class="btn btn-primary" id="g-submit">获取标的</button></div>' +
     '      </div>' +
+    '      <div id="g-recent-codes" class="chips chips-sm" style="margin-top:8px"></div>' +
     '    </div>' +
     '    <div class="grid-side-section">' +
     '      <details id="g-account-details" class="grid-account-details">' +
@@ -235,6 +269,8 @@ export function mount(root, ctx) {
   const summaryEl = root.querySelector('#grid-summary');
   const submitBtn = root.querySelector('#g-submit');
   const codeInput = root.querySelector('#g-code');
+  const codeListEl = root.querySelector('#g-code-list');
+  const recentCodesEl = root.querySelector('#g-recent-codes');
   const accountDetails = root.querySelector('#g-account-details');
   const accountBrief = root.querySelector('#g-account-brief');
 
@@ -277,6 +313,30 @@ export function mount(root, ctx) {
     accountBrief.textContent =
       '（' + label + ' · 佣金 ' + f.fee_pct + '% · 最低 ' + f.min_fee + '元 · 印花税 ' + f.stamp_tax_pct + '% · 过户 ' + f.transfer_fee_pct + '%）';
   }
+  function renderRecentCodes() {
+    const list = loadRecentCodes();
+    if (codeListEl) {
+      codeListEl.innerHTML = list.map((item) => (
+        '<option value="' + esc(item.code) + '">' + esc(item.name ? item.code + ' ' + item.name : item.code) + '</option>'
+      )).join('');
+    }
+    if (recentCodesEl) {
+      if (!list.length) {
+        recentCodesEl.innerHTML = '';
+        recentCodesEl.style.display = 'none';
+        return;
+      }
+      const currentNorm = String(codeInput ? codeInput.value : '').trim().toUpperCase();
+      recentCodesEl.style.display = '';
+      recentCodesEl.innerHTML = '<span class="muted" style="font-size:12px;align-self:center;">最近：</span>' + list.map((item) => {
+        const active = item.code.toUpperCase() === currentNorm ? ' is-active' : '';
+        const text = item.name ? item.code + ' ' + item.name : item.code;
+        return '<button type="button" class="chip' + active + '" data-recent-code="' + esc(item.code) + '">' + esc(text) + '</button>';
+      }).join('');
+    }
+  }
+  renderRecentCodes();
+
   function markAccountConfigured() {
     try { localStorage.setItem(ACCOUNT_DONE_KEY, '1'); } catch (_) {}
   }
@@ -463,6 +523,8 @@ export function mount(root, ctx) {
   }
 
   async function fetchStockInfo(payload) {
+    saveRecentCode(payload.code);
+    renderRecentCodes();
     const seq = ++state.seq;
     state.lastPayload = payload;
     state.resultLoading = true;
@@ -486,6 +548,11 @@ export function mount(root, ctx) {
       const plain = payload.code.replace(/^[a-z]+[.:]?/i, '');
       state.screenRow = items.find((it) => String(it.code || '').replace(/^[a-z]+[.:]?/i, '') === plain) || items[0] || null;
       state.resultError = null;
+      const resolvedName = (state.result && state.result.quote && state.result.quote.name)
+        || (state.screenRow && state.screenRow.name)
+        || '';
+      saveRecentCode(payload.code, resolvedName);
+      renderRecentCodes();
       if (state.result.as_of) setGlobalDates({ market: state.result.as_of });
     } catch (error) {
       if (isAbortError(error) || seq !== state.seq) return;
@@ -565,7 +632,28 @@ export function mount(root, ctx) {
       applyAccountProfile(codeInput.value);
       updateAccountBrief();
       syncCodeToBacktest();
+      renderRecentCodes();
       renderSummaryBoard();
+    });
+  }
+  if (recentCodesEl) {
+    recentCodesEl.addEventListener('click', (event) => {
+      const btn = event.target && event.target.closest ? event.target.closest('[data-recent-code]') : null;
+      if (!btn || !codeInput) return;
+      const picked = btn.getAttribute('data-recent-code') || '';
+      if (!picked) return;
+      codeInput.value = picked;
+      saveValue('g-code', picked, 'grid');
+      applyAccountProfile(picked);
+      updateAccountBrief();
+      syncCodeToBacktest();
+      const payload = readForm();
+      const message = validate(payload);
+      if (message) {
+        toast(message, 'warn');
+        return;
+      }
+      fetchStockInfo(payload);
     });
   }
   ['g-fee', 'g-min-fee', 'g-stamp-tax', 'g-transfer-fee'].forEach((id) => {
