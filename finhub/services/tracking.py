@@ -17,11 +17,30 @@ GROUP_NAMES = {
     "399006": "创业板",
 }
 INDEX_NAMES = {
-    "000001": "上证综指", "000016": "上证50", "000300": "沪深300",
-    "000510": "中证A500", "000688": "科创50", "000852": "中证1000",
-    "000905": "中证500", "399006": "创业板指",
+    "000001": "上证综指",
+    "000016": "上证50",
+    "000300": "沪深300",
+    "000510": "中证A500",
+    "930050": "中证A50",
+    "000905": "中证500",
+    "000852": "中证1000",
+    "932000": "中证2000",
+    "000688": "科创50",
+    "399006": "创业板指",
+    "000922": "中证红利",
+    "000932": "中证消费",
+    "000933": "中证医药",
+    "H30184": "全指半导",
+    "930997": "新能源车",
+    "399986": "中证银行",
+    "399975": "证券公司",
 }
-MATRIX_CODES = ("000016", "000300", "000510", "000688", "000852", "000905", "399006")
+MATRIX_CODES = (
+    "000016", "000300", "000510", "930050",
+    "000905", "000852", "932000", "000688",
+    "399006", "000922", "000932", "000933",
+    "H30184", "930997", "399986", "399975",
+)
 
 
 def _etf_inputs(repos: Repos) -> tuple[list[etf_flow.EtfInput], dict[str, str]]:
@@ -81,6 +100,22 @@ def rebuild_flow(repos: Repos, *, max_days: int = 250) -> dict:
         repos.ops.set_source("finhub:flow", "ETF 申赎物化", kind="derived",
                              data_date=final_days[-1], ok=True)
     return {"days": len(final_days), "rows": len(flow_rows), "signals": len(signals)}
+
+
+def sync_overlap_weights(repos: Repos, codes: tuple[str, ...] = MATRIX_CODES) -> dict:
+    """从公开中证权重接口补齐新指数成分权重（单只失败跳过）。"""
+    from ..sources.csindex import fetch_csi_index_weights
+
+    updated: list[str] = []
+    for code in codes:
+        try:
+            wdate, rows = fetch_csi_index_weights(code)
+            if wdate and rows:
+                repos.track.replace_index_weights(code, wdate, rows)
+                updated.append(code)
+        except Exception:  # noqa: BLE001
+            log.debug("fetch_csi_index_weights skipped %s", code, exc_info=True)
+    return {"updated": updated, "count": len(updated)}
 
 
 def rebuild_overlap(repos: Repos) -> dict:

@@ -267,3 +267,23 @@ def test_repo_pair_reverse_swap_and_tracking_helpers(tmp_path, monkeypatch):
     filtered = tracking.overlap_members(repos, "000300", "000510", belong="all", q="宁德")
     assert filtered["total"] == 1
     assert filtered["items"][0]["code"] == "300750"
+
+
+def test_csi_weight_parser_and_matrix_expansion():
+    from finhub.services import tracking
+    from finhub.sources.csindex import parse_csi_weight_bytes
+
+    assert len(tracking.MATRIX_CODES) == 16
+    assert "000922" in tracking.MATRIX_CODES and "H30184" in tracking.MATRIX_CODES
+
+    html_xls = (
+        "<table>"
+        "<tr><th>日期</th><th>成份券代码</th><th>成份券名称</th><th>权重(%)</th></tr>"
+        "<tr><td>20261030</td><td>600519</td><td>贵州茅台</td><td>12.50</td></tr>"
+        "<tr><td>20261030</td><td>000858</td><td>五粮液</td><td>8.25</td></tr>"
+        "</table>"
+    ).encode("utf-8")
+    wdate, rows = parse_csi_weight_bytes(html_xls)
+    assert wdate == "2026-10-30"
+    assert len(rows) == 2
+    assert rows[0][0] == "600519" and rows[0][1] == "贵州茅台" and rows[0][3] == pytest.approx(0.125)

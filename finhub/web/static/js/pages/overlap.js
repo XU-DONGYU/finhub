@@ -32,10 +32,19 @@ const FALLBACK_CODES = [
   { code: '000016', name: '上证50' },
   { code: '000300', name: '沪深300' },
   { code: '000510', name: '中证A500' },
-  { code: '000688', name: '科创50' },
-  { code: '000852', name: '中证1000' },
+  { code: '930050', name: '中证A50' },
   { code: '000905', name: '中证500' },
+  { code: '000852', name: '中证1000' },
+  { code: '932000', name: '中证2000' },
+  { code: '000688', name: '科创50' },
   { code: '399006', name: '创业板指' },
+  { code: '000922', name: '中证红利' },
+  { code: '000932', name: '中证消费' },
+  { code: '000933', name: '中证医药' },
+  { code: 'H30184', name: '全指半导' },
+  { code: '930997', name: '新能源车' },
+  { code: '399986', name: '中证银行' },
+  { code: '399975', name: '证券公司' },
 ];
 
 function codeName(code) {

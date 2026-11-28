@@ -986,13 +986,13 @@ export function heatmap({
   const min = isNum(minValue) ? minValue : Math.min(...values);
   const max = isNum(maxValue) ? maxValue : Math.max(...values);
 
-  const left = 90;
-  const top = 26;
-  const right = 26;
-  const bottom = 34;
-  const W = 760;
-  const cellW = (W - left - right) / xs.length;
-  const cellH = clamp(300 / ys.length, 26, 44);
+  const left = 96;
+  const top = 28;
+  const right = 24;
+  const bottom = 32;
+  const cellW = clamp((760 - left - right) / xs.length, 40, 92);
+  const W = Math.max(760, left + cellW * xs.length + right);
+  const cellH = clamp(340 / ys.length, 24, 42);
   const H = top + cellH * ys.length + bottom;
 
   const xLabelsHtml = xs.map((label, xi) => {
@@ -1008,17 +1008,22 @@ export function heatmap({
   for (let yi = 0; yi < ys.length; yi += 1) {
     for (let xi = 0; xi < xs.length; xi += 1) {
       const value = getter(xi, yi);
-      const bucket = bucketOf(value, min, max);
+      const isZero = isNum(value) && value === 0;
+      const bucket = isZero ? -2 : bucketOf(value, min, max);
       const x = left + cellW * xi;
       const y = top + cellH * yi;
       const attrs = typeof cellAttrs === 'function' ? (cellAttrs(xi, yi, value) || '') : '';
       const strong = bucket >= 3 ? ' heat-strong' : '';
-      cellsHtml += '<g class="heat-cell' + (bucket < 0 ? ' is-empty' : ' heat-' + bucket) + '"' + attrs + '>' +
+      const cls = isZero ? ' heat-zero' : (bucket < 0 ? ' is-empty' : ' heat-' + bucket);
+      const labelText = isZero ? '' : valueFormat(value);
+      cellsHtml += '<g class="heat-cell' + cls + '"' + attrs + '>' +
         '<title>' + esc(ys[yi] + ' × ' + xs[xi] + '：' + valueFormat(value)) + '</title>' +
         '<rect x="' + (x + 1.5).toFixed(1) + '" y="' + (y + 1.5).toFixed(1) + '" width="' + Math.max(1, cellW - 3).toFixed(1) +
         '" height="' + Math.max(1, cellH - 3).toFixed(1) + '" rx="3"></rect>' +
-        '<text class="heat-value' + strong + '" x="' + (x + cellW / 2).toFixed(1) + '" y="' + (y + cellH / 2 + 4).toFixed(1) +
-        '" text-anchor="middle">' + esc(valueFormat(value)) + '</text>' +
+        (labelText
+          ? '<text class="heat-value' + strong + '" x="' + (x + cellW / 2).toFixed(1) + '" y="' + (y + cellH / 2 + 4).toFixed(1) +
+            '" text-anchor="middle">' + esc(labelText) + '</text>'
+          : '') +
         '</g>';
     }
   }

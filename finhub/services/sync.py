@@ -94,6 +94,7 @@ def sync_all(db: Database, repos: Repos, *, do_screen: bool = True, do_track: bo
             out["screen"] = {"error": str(exc)}
     if do_track:
         try:
+            out["overlap_weights"] = tracking.sync_overlap_weights(repos)
             out["track"] = tracking.rebuild_all(repos)
         except Exception as exc:  # noqa: BLE001
             out["track"] = {"error": str(exc)}

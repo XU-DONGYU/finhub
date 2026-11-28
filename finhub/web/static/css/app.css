@@ -2965,6 +2965,15 @@ button {
 .heat-3 rect { fill: var(--heat-3); }
 .heat-4 rect { fill: var(--heat-4); }
 .heat-cell.is-empty rect { fill: var(--surface-3); }
+.heat-cell.heat-zero rect {
+  fill: #ffffff;
+  stroke: #e2e8f0;
+  stroke-width: 1;
+}
+.heat-cell.heat-zero:hover rect {
+  fill: #f8fafc;
+  stroke: #94a3b8;
+}
 
 .heat-value {
   fill: var(--text-2);
