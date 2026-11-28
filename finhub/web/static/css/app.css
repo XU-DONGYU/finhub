@@ -1703,7 +1703,7 @@ button {
 
 .ov-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.25fr) minmax(0, 0.9fr) minmax(0, 0.8fr);
   gap: 14px;
   margin-bottom: 16px;
   align-items: stretch;
@@ -1712,6 +1712,15 @@ button {
 .ov-grid .quote-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+
+.ov-grid .asset-row {
+  grid-template-columns: minmax(64px, auto) auto minmax(36px, 1fr) auto;
+  gap: 8px;
+}
+
+.ov-grid .asset-row-name {
+  white-space: nowrap;
 }
 
 .ov-slot {

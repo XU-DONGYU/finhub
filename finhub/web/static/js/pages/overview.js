@@ -327,13 +327,6 @@ export function mount(root, ctx) {
     '<div class="ov-bottom">' +
     '  <div class="ov-slot" id="ov-sources"></div>' +
     '  <div class="ov-slot" id="ov-jobs"></div>' +
-    '</div>' +
-    '<div class="quick-links">' +
-    '  <a class="quick-card" href="#/screener"><span class="quick-kicker">筛</span><b>网格筛选</b><small>四类资产硬过滤与打分</small></a>' +
-    '  <a class="quick-card" href="#/grid"><span class="quick-kicker">析</span><b>网格分析</b><small>单票参数、回测与扫描</small></a>' +
-    '  <a class="quick-card" href="#/backtest"><span class="quick-kicker">测</span><b>5分钟回测</b><small>5m 撮合与参数高原</small></a>' +
-    '  <a class="quick-card" href="#/track"><span class="quick-kicker">追</span><b>主力追踪</b><small>ETF 申赎与龙虎榜</small></a>' +
-    '  <a class="quick-card" href="#/overlap"><span class="quick-kicker">叠</span><b>ETF 重叠</b><small>指数成分与权重矩阵</small></a>' +
     '</div>';
 
   const marketEl = root.querySelector('#ov-market');
