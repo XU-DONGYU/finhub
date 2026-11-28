@@ -224,6 +224,7 @@ export function mount(root, ctx) {
       ariaLabel: '指数重叠矩阵',
       minValue: 0,
       maxValue: 1,
+      colorScale: 'rank',
       cellAttrs: (xi, yi, value) => {
         const xCode = codes[xi] ? codes[xi].code : '';
         const yCode = codes[yi] ? codes[yi].code : '';

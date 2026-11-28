@@ -958,6 +958,7 @@ export function heatmap({
   yTitle = '',
   minValue = null,
   maxValue = null,
+  colorScale = 'linear',
   cellAttrs = null,
 } = {}) {
   const xs = arrayOf(xLabels);
@@ -985,6 +986,29 @@ export function heatmap({
 
   const min = isNum(minValue) ? minValue : Math.min(...values);
   const max = isNum(maxValue) ? maxValue : Math.max(...values);
+
+  let rankBucketOf = null;
+  if (colorScale === 'rank') {
+    const pool = [];
+    for (let yi = 0; yi < ys.length; yi += 1) {
+      for (let xi = 0; xi < xs.length; xi += 1) {
+        const v = getter(xi, yi);
+        if (isNum(v) && v > 0 && xi !== yi) pool.push(v);
+      }
+    }
+    pool.sort((a, b) => a - b);
+    rankBucketOf = (v, xi, yi) => {
+      if (!isNum(v)) return -1;
+      if (xi === yi) return 4;
+      if (!pool.length) return 0;
+      if (pool.length === 1) return 2;
+      const first = pool.indexOf(v);
+      const last = pool.lastIndexOf(v);
+      const mid = (first + last) / 2;
+      const ratio = mid / (pool.length - 1);
+      return clamp(Math.floor(ratio * 5), 0, 4);
+    };
+  }
 
   const angleX = xs.length > 8;
   const left = 96;
@@ -1015,7 +1039,9 @@ export function heatmap({
     for (let xi = 0; xi < xs.length; xi += 1) {
       const value = getter(xi, yi);
       const isZero = isNum(value) && value === 0;
-      const bucket = isZero ? -2 : bucketOf(value, min, max);
+      const bucket = isZero
+        ? -2
+        : (rankBucketOf ? rankBucketOf(value, xi, yi) : bucketOf(value, min, max));
       const x = left + cellW * xi;
       const y = top + cellH * yi;
       const attrs = typeof cellAttrs === 'function' ? (cellAttrs(xi, yi, value) || '') : '';
