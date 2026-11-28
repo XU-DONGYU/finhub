@@ -91,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             result["live_bars"] = live
         elif args.what == "track":
             sync.sync_ashare(db, args.ashare_db, args.ashare_www, repos)
+            tracking.sync_overlap_weights(repos)
             result = tracking.rebuild_all(repos)
         elif args.what == "dragon":
             result = tracking.dragon_tiger_sync(repos)
