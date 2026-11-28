@@ -2974,6 +2974,23 @@ button {
   fill: #f8fafc;
   stroke: #94a3b8;
 }
+.heat-cell.is-cross-hover rect {
+  stroke: #60a5fa;
+  stroke-width: 1.4;
+}
+.heat-cell.heat-zero.is-cross-hover rect {
+  fill: #eff6ff;
+  stroke: #93c5fd;
+  stroke-width: 1.2;
+}
+.heat-cell.is-cell-hover rect {
+  stroke: #1d4ed8;
+  stroke-width: 2;
+}
+.heat-axis-text.is-axis-hover {
+  fill: #1d4ed8;
+  font-weight: 700;
+}
 
 .heat-value {
   fill: var(--text-2);

@@ -296,6 +296,38 @@ export function mount(root, ctx) {
         resetMembers();
       });
     });
+
+    const svg = el.querySelector('.heatmap-chart svg');
+    if (svg) {
+      const clearCrossHover = () => {
+        svg.querySelectorAll('.is-cross-hover, .is-cell-hover, .is-axis-hover').forEach((n) => {
+          n.classList.remove('is-cross-hover', 'is-cell-hover', 'is-axis-hover');
+        });
+      };
+      let lastKey = '';
+      svg.addEventListener('mouseover', (event) => {
+        const cell = event.target instanceof Element ? event.target.closest('.heat-cell[data-row][data-col]') : null;
+        if (!cell) return;
+        const r = cell.getAttribute('data-row');
+        const c = cell.getAttribute('data-col');
+        const key = `${r}|${c}`;
+        if (key === lastKey) return;
+        lastKey = key;
+        clearCrossHover();
+        svg.querySelectorAll(`.heat-cell[data-row="${r}"], .heat-cell[data-col="${c}"]`).forEach((n) => {
+          n.classList.add('is-cross-hover');
+        });
+        cell.classList.add('is-cell-hover');
+        const xAxis = svg.querySelector(`.heat-axis-text[data-axis-col="${c}"]`);
+        const yAxis = svg.querySelector(`.heat-axis-text[data-axis-row="${r}"]`);
+        if (xAxis) xAxis.classList.add('is-axis-hover');
+        if (yAxis) yAxis.classList.add('is-axis-hover');
+      });
+      svg.addEventListener('mouseleave', () => {
+        lastKey = '';
+        clearCrossHover();
+      });
+    }
   }
 
   function renderDetail() {

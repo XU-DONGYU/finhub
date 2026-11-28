@@ -997,11 +997,11 @@ export function heatmap({
 
   const xLabelsHtml = xs.map((label, xi) => {
     const x = left + cellW * xi + cellW / 2;
-    return '<text class="heat-axis-text" x="' + x.toFixed(1) + '" y="' + (top - 8) + '" text-anchor="middle">' + esc(label) + '</text>';
+    return '<text class="heat-axis-text" data-axis-col="' + xi + '" x="' + x.toFixed(1) + '" y="' + (top - 8) + '" text-anchor="middle">' + esc(label) + '</text>';
   }).join('');
   const yLabelsHtml = ys.map((label, yi) => {
     const y = top + cellH * yi + cellH / 2 + 4;
-    return '<text class="heat-axis-text" x="' + (left - 10) + '" y="' + y.toFixed(1) + '" text-anchor="end">' + esc(label) + '</text>';
+    return '<text class="heat-axis-text" data-axis-row="' + yi + '" x="' + (left - 10) + '" y="' + y.toFixed(1) + '" text-anchor="end">' + esc(label) + '</text>';
   }).join('');
 
   let cellsHtml = '';
@@ -1016,7 +1016,7 @@ export function heatmap({
       const strong = bucket >= 3 ? ' heat-strong' : '';
       const cls = isZero ? ' heat-zero' : (bucket < 0 ? ' is-empty' : ' heat-' + bucket);
       const labelText = isZero ? '' : valueFormat(value);
-      cellsHtml += '<g class="heat-cell' + cls + '"' + attrs + '>' +
+      cellsHtml += '<g class="heat-cell' + cls + '" data-col="' + xi + '" data-row="' + yi + '"' + attrs + '>' +
         '<title>' + esc(ys[yi] + ' × ' + xs[xi] + '：' + valueFormat(value)) + '</title>' +
         '<rect x="' + (x + 1.5).toFixed(1) + '" y="' + (y + 1.5).toFixed(1) + '" width="' + Math.max(1, cellW - 3).toFixed(1) +
         '" height="' + Math.max(1, cellH - 3).toFixed(1) + '" rx="3"></rect>' +
