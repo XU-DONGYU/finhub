@@ -168,19 +168,6 @@ export function mount(root, ctx) {
     '  <div><h1 class="page-title">ETF 重叠</h1>' +
     '  <p class="page-sub">以重叠矩阵为主视图快速定位指数相关性；点击任意矩阵单元格即可联动右侧指标与板块分布。</p></div>' +
     '</div>' +
-    '<section class="card filter-card ov-toolbar-card">' +
-    '  <div class="ov-toolbar">' +
-    '    <div class="ov-toolbar-pair">' +
-    '      <div class="field"><label class="field-label" for="ov-a">指数 A</label><select id="ov-a" class="select"></select></div>' +
-    '      <div class="field field-swap"><button type="button" class="btn btn-icon" data-action="swap" title="交换 A / B" aria-label="交换 A / B">⇄</button></div>' +
-    '      <div class="field"><label class="field-label" for="ov-b">指数 B</label><select id="ov-b" class="select"></select></div>' +
-    '    </div>' +
-    '    <div class="ov-toolbar-meta">' +
-    '      <div class="field"><span class="field-label">重叠口径</span><div id="ov-modes" class="segmented"></div></div>' +
-    '      <div class="field"><label class="field-label" for="ov-date">权重日期</label><div id="ov-weight-date-wrap"></div></div>' +
-    '    </div>' +
-    '  </div>' +
-    '</section>' +
     '<div class="ov-workspace">' +
     '  <div id="ov-matrix" class="ov-slot"></div>' +
     '  <div id="ov-detail" class="ov-slot"></div>' +
@@ -188,67 +175,42 @@ export function mount(root, ctx) {
     '<div id="ov-breakdown"></div>' +
     '<div id="ov-members"></div>';
 
-  const aSelect = root.querySelector('#ov-a');
-  const bSelect = root.querySelector('#ov-b');
-  const modesEl = root.querySelector('#ov-modes');
-  const dateWrap = root.querySelector('#ov-weight-date-wrap');
+  function modesHtml() {
+    return '<div id="ov-modes" class="segmented">' + MODES.map((mode) => (
+      '<button type="button" class="seg-btn' + (mode.key === state.mode ? ' is-active' : '') +
+      '" data-mode="' + mode.key + '" aria-pressed="' + (mode.key === state.mode ? 'true' : 'false') + '">' +
+      esc(mode.label) + '</button>'
+    )).join('') + '</div>';
+  }
 
-  function indexOptions() {
-    if (state.matrix && state.matrix.codes.length) {
-      return state.matrix.codes.map((item) => ({ code: item.code, name: item.name || codeName(item.code) }));
+  function weightDateFoot() {
+    if (state.dates.length > 1) {
+      return '<label class="ov-date-inline">权重日期 <select id="ov-date" class="select select-compact">' +
+        state.dates.map((d) => (
+          '<option value="' + esc(d) + '"' + (d === state.weightDate ? ' selected' : '') + '>' + esc(dateFull(d)) + '</option>'
+        )).join('') + '</select></label>';
     }
-    const list = state.indices.length ? state.indices : FALLBACK_CODES;
-    return list
-      .filter((item) => item.in_matrix !== false)
-      .map((item) => ({ code: item.code, name: item.name || codeName(item.code) }));
+    return state.weightDate ? '权重日期 ' + esc(dateFull(state.weightDate)) : '';
   }
 
   function renderControls() {
-    const options = indexOptions();
-    const html = options.map((item) => (
-      '<option value="' + esc(item.code) + '">' + esc(item.code + ' ' + (item.name || '')) + '</option>'
-    )).join('');
-    if (aSelect) {
-      aSelect.innerHTML = html;
-      aSelect.value = state.a;
-    }
-    if (bSelect) {
-      bSelect.innerHTML = html;
-      bSelect.value = state.b;
-    }
-    if (dateWrap) {
-      if (state.dates.length > 1) {
-        dateWrap.innerHTML = '<select id="ov-date" class="select select-compact">' +
-          state.dates.map((d) => (
-            '<option value="' + esc(d) + '"' + (d === state.weightDate ? ' selected' : '') + '>' + esc(dateFull(d)) + '</option>'
-          )).join('') + '</select>';
-      } else {
-        dateWrap.innerHTML = '<b id="ov-weight-date" class="inline-strong">' +
-          (state.weightDate ? esc(dateFull(state.weightDate)) : '—') + '</b>';
-      }
-    }
-    if (modesEl) {
-      modesEl.innerHTML = MODES.map((mode) => (
-        '<button type="button" class="seg-btn' + (mode.key === state.mode ? ' is-active' : '') +
-        '" data-mode="' + mode.key + '" aria-pressed="' + (mode.key === state.mode ? 'true' : 'false') + '">' +
-        esc(mode.label) + '</button>'
-      )).join('');
-    }
+    renderMatrix();
   }
 
   function renderMatrix() {
     const el = root.querySelector('#ov-matrix');
     if (!el) return;
+    const actions = modesHtml();
     if (state.matrixError && !state.matrix) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', body: stateError(state.matrixError, 'matrix', '矩阵加载失败') });
+      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, body: stateError(state.matrixError, 'matrix', '矩阵加载失败') });
       return;
     }
     if (state.matrixLoading && !state.matrix) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', body: stateLoading('正在加载矩阵…', 'chart') });
+      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, body: stateLoading('正在加载矩阵…', 'chart') });
       return;
     }
     if (!state.matrix || !state.matrix.codes.length) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', body: stateEmpty('暂无矩阵数据', '同步指数月末权重后生成。') });
+      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, body: stateEmpty('暂无矩阵数据', '同步指数月末权重后生成。') });
       return;
     }
     const codes = state.matrix.codes;
@@ -273,10 +235,11 @@ export function mount(root, ctx) {
       },
     });
     el.innerHTML = sectionCard({
-      title: '重叠矩阵 · ' + modeLabel(state.mode).label,
+      title: '重叠矩阵',
       subtitle: '点击任意非对角线单元格切换 A / B（' + codes.length + ' 只样本指数）',
+      actions,
       body: chart.html,
-      foot: state.weightDate ? '权重日期 ' + esc(dateFull(state.weightDate)) : '',
+      foot: weightDateFoot(),
     });
     el.querySelectorAll('[data-pair-a]').forEach((node) => {
       node.addEventListener('click', () => {
@@ -404,9 +367,11 @@ export function mount(root, ctx) {
       ? inlineNotice('小样本抑制：' + esc(m.suppressed), 'warn')
       : '';
 
+    const swapBtn = '<button type="button" class="btn btn-sm" data-action="swap" title="交换 A / B">⇄ 交换</button>';
     el.innerHTML = sectionCard({
       title,
       subtitle: sub + (state.pair.status && state.pair.status !== 'ok' ? ' · ' + state.pair.status : ''),
+      actions: swapBtn,
       body: kpisHtml + covHtml + setBar.html + narrativeHtml + suppressHtml,
       foot: state.weightDate ? sourceFoot({ as_of: state.weightDate }) : '',
     });
@@ -752,15 +717,7 @@ export function mount(root, ctx) {
     }
   });
 
-  aSelect.addEventListener('change', () => {
-    state.a = aSelect.value;
-    updatePair();
-  });
-  bSelect.addEventListener('change', () => {
-    state.b = bSelect.value;
-    updatePair();
-  });
-  dateWrap.addEventListener('change', (event) => {
+  root.addEventListener('change', (event) => {
     const sel = event.target instanceof HTMLSelectElement ? event.target : null;
     if (!sel || sel.id !== 'ov-date') return;
     state.weightDate = sel.value || null;
@@ -768,7 +725,6 @@ export function mount(root, ctx) {
     state.matrix = null;
     state.pair = null;
     renderControls();
-    renderMatrix();
     renderDetail();
     renderBreakdown();
     resetMembers();
