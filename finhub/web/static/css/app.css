@@ -2965,6 +2965,9 @@ button {
 .heat-3 rect { fill: var(--heat-3); }
 .heat-4 rect { fill: var(--heat-4); }
 .heat-cell.is-empty rect { fill: var(--surface-3); }
+.heat-cell.heat-self rect {
+  fill: #334155;
+}
 .heat-cell.heat-zero rect {
   fill: #ffffff;
   stroke: #e2e8f0;

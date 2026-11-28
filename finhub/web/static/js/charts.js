@@ -987,7 +987,7 @@ export function heatmap({
   const min = isNum(minValue) ? minValue : Math.min(...values);
   const max = isNum(maxValue) ? maxValue : Math.max(...values);
 
-  let rankBucketOf = null;
+  let rankStyleOf = null;
   if (colorScale === 'rank') {
     const pool = [];
     for (let yi = 0; yi < ys.length; yi += 1) {
@@ -997,16 +997,35 @@ export function heatmap({
       }
     }
     pool.sort((a, b) => a - b);
-    rankBucketOf = (v, xi, yi) => {
-      if (!isNum(v)) return -1;
-      if (xi === yi) return 4;
-      if (!pool.length) return 0;
-      if (pool.length === 1) return 2;
-      const first = pool.indexOf(v);
-      const last = pool.lastIndexOf(v);
-      const mid = (first + last) / 2;
-      const ratio = mid / (pool.length - 1);
-      return clamp(Math.floor(ratio * 5), 0, 4);
+    const minOff = pool.length ? pool[0] : 0;
+    const maxOff = pool.length ? pool[pool.length - 1] : 1;
+    const lerp = (a, b, t) => Math.round(a + (b - a) * t);
+    const ramp = (t) => {
+      const stops = [
+        [0.0, [239, 246, 255]],
+        [0.35, [191, 219, 254]],
+        [0.68, [96, 165, 250]],
+        [1.0, [29, 78, 216]],
+      ];
+      for (let s = 1; s < stops.length; s += 1) {
+        if (t <= stops[s][0]) {
+          const [t0, c0] = stops[s - 1];
+          const [t1, c1] = stops[s];
+          const u = (t - t0) / Math.max(t1 - t0, 1e-6);
+          return `rgb(${lerp(c0[0], c1[0], u)},${lerp(c0[1], c1[1], u)},${lerp(c0[2], c1[2], u)})`;
+        }
+      }
+      return 'rgb(29,78,216)';
+    };
+    rankStyleOf = (v, xi, yi) => {
+      if (!isNum(v)) return null;
+      if (xi === yi) return { cls: ' heat-self', fill: '', strong: true };
+      const rankRatio = pool.length <= 1
+        ? 0.5
+        : ((pool.indexOf(v) + pool.lastIndexOf(v)) / 2) / (pool.length - 1);
+      const valRatio = Math.sqrt(clamp((v - minOff) / Math.max(maxOff - minOff, 1e-6), 0, 1));
+      const t = clamp(0.4 * rankRatio + 0.6 * valRatio, 0, 1);
+      return { cls: '', fill: ramp(t), strong: t >= 0.62 };
     };
   }
 
@@ -1039,19 +1058,19 @@ export function heatmap({
     for (let xi = 0; xi < xs.length; xi += 1) {
       const value = getter(xi, yi);
       const isZero = isNum(value) && value === 0;
-      const bucket = isZero
-        ? -2
-        : (rankBucketOf ? rankBucketOf(value, xi, yi) : bucketOf(value, min, max));
+      const ranked = !isZero && rankStyleOf ? rankStyleOf(value, xi, yi) : null;
+      const bucket = isZero ? -2 : (ranked ? 0 : bucketOf(value, min, max));
       const x = left + cellW * xi;
       const y = top + cellH * yi;
       const attrs = typeof cellAttrs === 'function' ? (cellAttrs(xi, yi, value) || '') : '';
-      const strong = bucket >= 3 ? ' heat-strong' : '';
-      const cls = isZero ? ' heat-zero' : (bucket < 0 ? ' is-empty' : ' heat-' + bucket);
+      const strong = (ranked ? ranked.strong : bucket >= 3) ? ' heat-strong' : '';
+      const cls = isZero ? ' heat-zero' : (ranked ? ranked.cls : (bucket < 0 ? ' is-empty' : ' heat-' + bucket));
+      const fillAttr = ranked && ranked.fill ? ' style="fill:' + ranked.fill + '"' : '';
       const labelText = isZero ? '' : valueFormat(value);
       cellsHtml += '<g class="heat-cell' + cls + '" data-col="' + xi + '" data-row="' + yi + '"' + attrs + '>' +
         '<title>' + esc(ys[yi] + ' × ' + xs[xi] + '：' + valueFormat(value)) + '</title>' +
         '<rect x="' + (x + 1.5).toFixed(1) + '" y="' + (y + 1.5).toFixed(1) + '" width="' + Math.max(1, cellW - 3).toFixed(1) +
-        '" height="' + Math.max(1, cellH - 3).toFixed(1) + '" rx="3"></rect>' +
+        '" height="' + Math.max(1, cellH - 3).toFixed(1) + '" rx="3"' + fillAttr + '></rect>' +
         (labelText
           ? '<text class="heat-value' + strong + '" x="' + (x + cellW / 2).toFixed(1) + '" y="' + (y + cellH / 2 + 4).toFixed(1) +
             '" text-anchor="middle">' + esc(labelText) + '</text>'
