@@ -220,10 +220,6 @@ export const api = {
     return post('grid/sweep', payload, { timeoutMs: 180000, ...options });
   },
 
-  gridPlateau(payload, options) {
-    return post('grid/plateau', payload, { timeoutMs: 300000, ...options });
-  },
-
   backtest5mOptions(options) {
     return get('backtest5m/options', null, { timeoutMs: 60000, ...options });
   },

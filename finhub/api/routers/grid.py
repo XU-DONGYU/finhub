@@ -3,21 +3,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-import threading
-
-from ...core.plateau import InsufficientPlateauDataError
 from ...db.repositories import Repos
-from ...errors import ConflictError, DataUnavailableError, ValidationError
+from ...errors import ValidationError
 from ...parsing.symbols import infer_asset, normalize_code
 from ...services import analysis, market
-from ...services import plateau as plateau_service
-from ...sources.intraday import IntradayRepository, NoDataError
 from ..deps import get_repos
 from ..helpers import envelope
-from ..schemas import GridAnalyzeRequest, PlateauRequest, SweepRequest
+from ..schemas import GridAnalyzeRequest, SweepRequest
 
 router = APIRouter(tags=["grid"])
-_PLATEAU_LOCK = threading.Lock()
 
 
 @router.post("/grid/analyze")
@@ -41,31 +35,6 @@ def sweep(req: SweepRequest, repos: Repos = Depends(get_repos)) -> dict:
         stop_losses=req.stop_losses, init_positions=req.init_positions, metric=req.metric,
     )
     return envelope(data, as_of=None)
-
-
-@router.post("/grid/plateau")
-def plateau(req: PlateauRequest, repos: Repos = Depends(get_repos)) -> dict:
-    """ATR 归一化参数高原（实验）：5 分钟 K 线做 0/1 触线撮合，k 扫描找高原。"""
-    normalize_code(req.code, infer_asset(req.code))
-    if not _PLATEAU_LOCK.acquire(blocking=False):
-        raise ConflictError("已有参数高原计算在运行，请等待当前请求完成")
-    try:
-        repository = IntradayRepository()
-        service = plateau_service.PlateauService(repository, repos=repos)
-        try:
-            data = service.run(req)
-        except InsufficientPlateauDataError as exc:
-            raise ValidationError(str(exc)) from exc
-        except NoDataError as exc:
-            raise DataUnavailableError(str(exc)) from exc
-        except ValueError as exc:
-            raise ValidationError(str(exc)) from exc
-        except RuntimeError as exc:
-            raise DataUnavailableError(str(exc)) from exc
-    finally:
-        _PLATEAU_LOCK.release()
-    as_of = ((data.get("context") or {}).get("data_end")) if isinstance(data, dict) else None
-    return envelope(data, as_of=as_of, source="cache+tencent")
 
 
 @router.get("/market/quote")
