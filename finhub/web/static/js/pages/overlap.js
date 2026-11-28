@@ -176,11 +176,11 @@ export function mount(root, ctx) {
     '<div id="ov-members"></div>';
 
   function modesHtml() {
-    return '<div id="ov-modes" class="segmented">' + MODES.map((mode) => (
-      '<button type="button" class="seg-btn' + (mode.key === state.mode ? ' is-active' : '') +
+    return '<span id="ov-modes" class="ov-title-modes">' + MODES.map((mode) => (
+      '<button type="button" class="ov-title-mode' + (mode.key === state.mode ? ' is-active' : '') +
       '" data-mode="' + mode.key + '" aria-pressed="' + (mode.key === state.mode ? 'true' : 'false') + '">' +
       esc(mode.label) + '</button>'
-    )).join('') + '</div>';
+    )).join('') + '</span>';
   }
 
   function weightDateFoot() {
@@ -200,17 +200,17 @@ export function mount(root, ctx) {
   function renderMatrix() {
     const el = root.querySelector('#ov-matrix');
     if (!el) return;
-    const actions = modesHtml();
+    const titleHtml = '<span>重叠矩阵</span>' + modesHtml();
     if (state.matrixError && !state.matrix) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, className: 'ov-matrix-card', body: stateError(state.matrixError, 'matrix', '矩阵加载失败') });
+      el.innerHTML = sectionCard({ title: titleHtml, className: 'ov-matrix-card', body: stateError(state.matrixError, 'matrix', '矩阵加载失败') });
       return;
     }
     if (state.matrixLoading && !state.matrix) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, className: 'ov-matrix-card', body: stateLoading('正在加载矩阵…', 'chart') });
+      el.innerHTML = sectionCard({ title: titleHtml, className: 'ov-matrix-card', body: stateLoading('正在加载矩阵…', 'chart') });
       return;
     }
     if (!state.matrix || !state.matrix.codes.length) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, className: 'ov-matrix-card', body: stateEmpty('暂无矩阵数据', '同步指数月末权重后生成。') });
+      el.innerHTML = sectionCard({ title: titleHtml, className: 'ov-matrix-card', body: stateEmpty('暂无矩阵数据', '同步指数月末权重后生成。') });
       return;
     }
     const codes = state.matrix.codes;
@@ -235,9 +235,8 @@ export function mount(root, ctx) {
       },
     });
     el.innerHTML = sectionCard({
-      title: '重叠矩阵',
+      title: titleHtml,
       subtitle: '点击任意非对角线单元格切换 A / B（' + codes.length + ' 只样本指数）',
-      actions,
       className: 'ov-matrix-card',
       body: chart.html,
       foot: weightDateFoot(),
