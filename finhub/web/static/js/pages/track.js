@@ -74,13 +74,6 @@ export function mount(root, ctx) {
   };
 
   root.innerHTML =
-    '<div class="page-head tf-page-head">' +
-    '  <div><h1 class="page-title">主力追踪</h1>' +
-    '  <p class="page-sub">对“主力”按资金属性分类定义，结合每日 ETF 一级市场申赎与龙虎榜席位追踪各类主力动向。</p></div>' +
-    '  <div class="tf-head-actions">' +
-    '    <button type="button" class="btn btn-sm" id="tf-method-btn" data-action="toggle-method"></button>' +
-    '  </div>' +
-    '</div>' +
     '<div id="tf-methodology"></div>' +
     '<section class="card filter-card tf-toolbar-card">' +
     '  <div class="tf-toolbar">' +
@@ -91,7 +84,10 @@ export function mount(root, ctx) {
     '      <div class="field"><span class="field-label">指数参照</span>' +
     '        <button type="button" class="chip" id="tf-bench-btn" data-action="toggle-bench">叠加沪深300</button></div>' +
     '    </div>' +
-    '    <div class="tf-toolbar-right" id="tf-filter-status"></div>' +
+    '    <div class="tf-toolbar-right">' +
+    '      <span id="tf-filter-status"></span>' +
+    '      <button type="button" class="btn btn-sm" id="tf-method-btn" data-action="toggle-method"></button>' +
+    '    </div>' +
     '  </div>' +
     '</section>' +
     '<div id="tf-forces"></div>' +

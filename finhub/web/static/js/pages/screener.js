@@ -322,11 +322,7 @@ function toolbarHtml(asset) {
 }
 
 function shell() {
-  return '<div class="page-head">' +
-    '<div><h1 class="page-title">网格筛选</h1>' +
-    '<p class="page-sub">按均值回归、波动性、区间稳定性与流动性筛选适合网格的标的；阈值、评分与网格建议全部由后端计算。表头 <span class="mono">ⓘ</span> 可点击查看指标口径，点击可排序列直接排序。</p></div>' +
-    '</div>' +
-    '<div id="sc-assets-note"></div>' +
+  return '<div id="sc-assets-note"></div>' +
     '<div id="sc-tabs" class="asset-tabs-wrap"></div>' +
     '<section class="card toolbar-card">' + '<div id="sc-toolbar"></div>' + '</section>' +
     '<section class="card table-card">' +

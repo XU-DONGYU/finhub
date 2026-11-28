@@ -228,12 +228,6 @@ export function mount(root, ctx) {
   };
 
   root.innerHTML =
-    '<div class="page-head">' +
-    '  <div><h1 class="page-title">数据与任务</h1>' +
-    '  <p class="page-sub">查看数据源新鲜度、最近任务与数据资产计数；同步与备份为写操作，需要 CSRF Token。</p></div>' +
-    '  <div class="page-actions"><button type="button" class="btn" data-action="refresh" id="ops-refresh">' +
-    '  <span class="refresh-icon" aria-hidden="true">↻</span>刷新状态</button></div>' +
-    '</div>' +
     '<div id="ops-summary"></div>' +
     '<div id="ops-stale"></div>' +
     '<div class="ops-grid">' +

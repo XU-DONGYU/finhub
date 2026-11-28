@@ -929,10 +929,6 @@ export function mount(root, ctx) {
 
   root.innerHTML =
     '<div class="bt-root' + (embedded ? ' bt-embedded' : '') + '">' +
-    '<div class="page-head">' +
-    '  <div><h1 class="page-title">5分钟回测</h1>' +
-    '  <p class="page-sub">用 5 分钟 K 线做事件驱动网格回测（T+1 · 现金约束 · 最低佣金 · 印花税 · 破网止损 · 涨跌停过滤），支持 k × 止损参数高原、样本内 TPE 参数搜索与样本外验证，并可一键生成绩效 HTML 报告。独立于「网格分析」，只读本地 5 分钟缓存（缺失时按需补数）。</p></div>' +
-    '</div>' +
     '<div id="bt-options-note"></div>' +
     '<section class="card form-card" id="bt-shell">' +
     '  <header class="card-head bt-shell-head"><div class="card-head-main">' +

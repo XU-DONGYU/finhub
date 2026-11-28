@@ -195,10 +195,6 @@ export function mount(root, ctx) {
   };
 
   root.innerHTML =
-    '<div class="page-head">' +
-    '  <div><h1 class="page-title">网格分析与 5 分钟回测</h1>' +
-    '  <p class="page-sub">左侧填写标的代码、账户费用与区间控制；右侧实时展示标的筛选全维指标；下方运行 5 分钟回测、参数高原与 TPE 寻优。</p></div>' +
-    '</div>' +
     '<div class="grid-hero-layout">' +
     '  <form id="grid-form" class="card form-card grid-sidebar-form" autocomplete="off" novalidate>' +
     '    <div class="grid-side-section">' +

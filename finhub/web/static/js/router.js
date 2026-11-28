@@ -43,8 +43,13 @@ function setNavActive(route) {
   document.querySelectorAll('#main-nav a[data-route]').forEach((link) => {
     const active = link.getAttribute('data-route') === route;
     link.classList.toggle('is-active', active);
-    if (active) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
+    if (active) {
+      link.setAttribute('aria-current', 'page');
+      link.setAttribute('title', '点击刷新当前页');
+    } else {
+      link.removeAttribute('aria-current');
+      link.removeAttribute('title');
+    }
   });
 }
 
@@ -149,7 +154,8 @@ export function createRouter(routes) {
     const target = link.getAttribute('href');
     if (!target) return;
     event.preventDefault();
-    if (location.hash === target) render();
+    const isCurrentEmptyOverview = !location.hash && target === '#/overview';
+    if (location.hash === target || isCurrentEmptyOverview) render();
     else location.hash = target;
   });
 

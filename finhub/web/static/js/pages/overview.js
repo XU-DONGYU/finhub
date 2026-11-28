@@ -313,11 +313,6 @@ export function mount(root, ctx) {
   };
 
   root.innerHTML =
-    '<div class="page-head">' +
-    '  <div><h1 class="page-title">总览</h1><p class="page-sub">市场温度、网格标的筛选、ETF 主力追踪与指数重叠的一站式视图</p></div>' +
-    '  <div class="page-actions"><button type="button" class="btn" data-action="refresh">' +
-    '    <span class="refresh-icon" aria-hidden="true">↻</span>刷新</button></div>' +
-    '</div>' +
     '<div class="ov-grid">' +
     '  <div class="ov-slot" id="ov-market"></div>' +
     '  <div class="ov-slot" id="ov-screener"></div>' +

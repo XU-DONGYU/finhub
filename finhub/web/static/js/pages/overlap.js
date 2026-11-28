@@ -164,10 +164,6 @@ export function mount(root, ctx) {
   let searchTimer = null;
 
   root.innerHTML =
-    '<div class="page-head">' +
-    '  <div><h1 class="page-title">ETF 重叠</h1>' +
-    '  <p class="page-sub">以重叠矩阵为主视图快速定位指数相关性；点击任意矩阵单元格即可联动右侧指标与板块分布。</p></div>' +
-    '</div>' +
     '<div class="ov-workspace">' +
     '  <div id="ov-matrix" class="ov-slot"></div>' +
     '  <div id="ov-detail" class="ov-slot"></div>' +
