@@ -255,7 +255,7 @@ export function mount(root, ctx) {
     const aIndex = codes.findIndex((item) => item.code === state.a);
     const bIndex = codes.findIndex((item) => item.code === state.b);
     const chart = heatmap({
-      xLabels: codes.map((item) => item.code),
+      xLabels: codes.map((item) => item.name || item.code),
       yLabels: codes.map((item) => item.name || item.code),
       cells: state.matrix.values,
       valueFormat: (value) => (isNum(value) ? ratioPct(value, 0) : '—'),

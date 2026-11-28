@@ -3346,7 +3346,7 @@ button {
 
 .ov-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr);
   gap: 16px;
   margin-bottom: 16px;
   align-items: stretch;

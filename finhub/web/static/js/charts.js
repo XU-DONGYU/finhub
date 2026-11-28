@@ -986,18 +986,24 @@ export function heatmap({
   const min = isNum(minValue) ? minValue : Math.min(...values);
   const max = isNum(maxValue) ? maxValue : Math.max(...values);
 
+  const angleX = xs.length > 8;
   const left = 96;
-  const top = 28;
-  const right = 24;
-  const bottom = 32;
+  const top = angleX ? 66 : 28;
+  const right = angleX ? 46 : 24;
+  const bottom = 28;
   const cellW = clamp((760 - left - right) / xs.length, 40, 92);
   const W = Math.max(760, left + cellW * xs.length + right);
-  const cellH = clamp(340 / ys.length, 24, 42);
+  const cellH = clamp(360 / ys.length, 26, 42);
   const H = top + cellH * ys.length + bottom;
 
   const xLabelsHtml = xs.map((label, xi) => {
     const x = left + cellW * xi + cellW / 2;
-    return '<text class="heat-axis-text" data-axis-col="' + xi + '" x="' + x.toFixed(1) + '" y="' + (top - 8) + '" text-anchor="middle">' + esc(label) + '</text>';
+    const y = top - 8;
+    if (angleX) {
+      return '<text class="heat-axis-text" data-axis-col="' + xi + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+        '" text-anchor="start" transform="rotate(-38 ' + x.toFixed(1) + ' ' + y.toFixed(1) + ')">' + esc(label) + '</text>';
+    }
+    return '<text class="heat-axis-text" data-axis-col="' + xi + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="middle">' + esc(label) + '</text>';
   }).join('');
   const yLabelsHtml = ys.map((label, yi) => {
     const y = top + cellH * yi + cellH / 2 + 4;
