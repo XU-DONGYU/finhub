@@ -574,8 +574,7 @@ export function mount(root, ctx) {
       el.addEventListener('change', () => {
         const current = readForm();
         saveAccountProfile(guessAsset(current.code), current);
-        saveAccountProfile(guessAsset(payload.code), payload);
-    markAccountConfigured();
+        markAccountConfigured();
         updateAccountBrief();
       });
     }
