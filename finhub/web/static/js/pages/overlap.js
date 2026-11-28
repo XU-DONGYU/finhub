@@ -202,15 +202,15 @@ export function mount(root, ctx) {
     if (!el) return;
     const actions = modesHtml();
     if (state.matrixError && !state.matrix) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, body: stateError(state.matrixError, 'matrix', '矩阵加载失败') });
+      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, className: 'ov-matrix-card', body: stateError(state.matrixError, 'matrix', '矩阵加载失败') });
       return;
     }
     if (state.matrixLoading && !state.matrix) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, body: stateLoading('正在加载矩阵…', 'chart') });
+      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, className: 'ov-matrix-card', body: stateLoading('正在加载矩阵…', 'chart') });
       return;
     }
     if (!state.matrix || !state.matrix.codes.length) {
-      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, body: stateEmpty('暂无矩阵数据', '同步指数月末权重后生成。') });
+      el.innerHTML = sectionCard({ title: '重叠矩阵', actions, className: 'ov-matrix-card', body: stateEmpty('暂无矩阵数据', '同步指数月末权重后生成。') });
       return;
     }
     const codes = state.matrix.codes;
@@ -238,6 +238,7 @@ export function mount(root, ctx) {
       title: '重叠矩阵',
       subtitle: '点击任意非对角线单元格切换 A / B（' + codes.length + ' 只样本指数）',
       actions,
+      className: 'ov-matrix-card',
       body: chart.html,
       foot: weightDateFoot(),
     });

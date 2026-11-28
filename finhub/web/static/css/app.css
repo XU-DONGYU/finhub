@@ -3356,6 +3356,19 @@ button {
   height: 100%;
 }
 
+.ov-matrix-card .card-head {
+  justify-content: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.ov-matrix-card .seg-btn.is-active {
+  background: var(--accent-soft, rgba(29, 78, 216, 0.1));
+  color: var(--accent, #1d4ed8);
+  font-weight: 600;
+}
+
 .ov-workspace .heatmap-chart {
   margin: 0;
 }
