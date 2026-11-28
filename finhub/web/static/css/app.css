@@ -1709,6 +1709,18 @@ button {
   align-items: stretch;
 }
 
+.ov-market-row {
+  margin-bottom: 16px;
+}
+
+.ov-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+  align-items: stretch;
+}
+
 .ov-slot {
   min-width: 0;
   display: flex;
@@ -4759,6 +4771,10 @@ button {
 @media (max-width: 1200px) {
   .ov-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ov-row-3 {
+    grid-template-columns: 1fr;
   }
 
   .ov-bottom {

@@ -1223,7 +1223,7 @@ export function mount(root, ctx) {
   }
 
   function renderOptionsNote() {
-    if (!optionsNoteEl) return;
+    if (!optionsNoteEl || embedded) return;
     if (state.optionsError && !state.options) {
       optionsNoteEl.innerHTML = inlineNotice(
         '无法读取 5 分钟回测数据清单：' + esc(state.optionsError.message || String(state.optionsError)) +

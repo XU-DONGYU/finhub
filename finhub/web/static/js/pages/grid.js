@@ -199,7 +199,6 @@ export function mount(root, ctx) {
     '  <div><h1 class="page-title">网格分析与 5 分钟回测</h1>' +
     '  <p class="page-sub">左侧填写标的代码、账户费用与区间控制；右侧实时展示标的筛选全维指标；下方运行 5 分钟回测、参数高原与 TPE 寻优。</p></div>' +
     '</div>' +
-    '<div id="grid-autorun-note"></div>' +
     '<div class="grid-hero-layout">' +
     '  <form id="grid-form" class="card form-card grid-sidebar-form" autocomplete="off" novalidate>' +
     '    <div class="grid-side-section">' +
@@ -668,13 +667,6 @@ export function mount(root, ctx) {
     if (!safeCode) {
       toast('链接缺少有效的 code 参数，请在表单里手动输入代码', 'warn');
     } else {
-      const note = root.querySelector('#grid-autorun-note');
-      if (note) {
-        note.innerHTML = inlineNotice(
-          '已从筛选页带入 <b>' + esc(safeCode) + '</b> 并自动获取标的基础信息。参数高原与 TPE 搜索请按需点击运行。',
-          'info',
-        );
-      }
       const payload = readForm();
       const message = validate(payload);
       if (message) toast(message, 'warn');
