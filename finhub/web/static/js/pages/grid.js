@@ -71,9 +71,7 @@ function defaultProfileFor(code) {
   if (asset === 'etf' || asset === 'cb') {
     return { fee_pct: 0.025, min_fee: 1, stamp_tax_pct: 0, transfer_fee_pct: 0 };
   }
-  const raw = String(code || '').trim().toLowerCase();
-  const isSh = raw.startsWith('sh') || raw.replace(/^[a-z]+[.:]?/i, '').startsWith('6');
-  return { fee_pct: 0.025, min_fee: 5, stamp_tax_pct: 0.05, transfer_fee_pct: isSh ? 0.001 : 0 };
+  return { fee_pct: 0.025, min_fee: 5, stamp_tax_pct: 0.05, transfer_fee_pct: 0.001 };
 }
 
 function loadAccountProfiles() {
@@ -293,9 +291,7 @@ export function mount(root, ctx) {
         fee_pct: isNum(saved.fee_pct) ? saved.fee_pct : defaults.fee_pct,
         min_fee: isNum(saved.min_fee) ? saved.min_fee : defaults.min_fee,
         stamp_tax_pct: isNum(saved.stamp_tax_pct) ? saved.stamp_tax_pct : defaults.stamp_tax_pct,
-        transfer_fee_pct: asset === 'stock'
-          ? (isNum(saved.transfer_fee_pct) && saved.transfer_fee_pct !== 0.001 && saved.transfer_fee_pct !== 0 ? saved.transfer_fee_pct : defaults.transfer_fee_pct)
-          : (isNum(saved.transfer_fee_pct) ? saved.transfer_fee_pct : defaults.transfer_fee_pct),
+        transfer_fee_pct: isNum(saved.transfer_fee_pct) ? saved.transfer_fee_pct : defaults.transfer_fee_pct,
       }
       : defaults;
     if (feeInput) feeInput.value = String(profile.fee_pct);

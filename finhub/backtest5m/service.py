@@ -481,12 +481,11 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
             "t_plus": 0,
             "default_limit_pct": 19.9,
         }
-    is_sh = exch == "sh" or digits.startswith("6")
     default_limit = 29.9 if digits.startswith(("4", "8", "92")) else (19.9 if digits.startswith(("30", "68")) else 9.9)
     return {
         "asset": "stock",
         "stamp_tax_rate": engine.STAMP_TAX,
-        "transfer_fee_pct": 0.001 if is_sh else 0.0,
+        "transfer_fee_pct": 0.001,
         "tick_size": 0.01,
         "lot_size": 100,
         "t_plus": 1,

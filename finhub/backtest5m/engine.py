@@ -140,7 +140,7 @@ def run_backtest(
     - ``max_positions``：最大同时持仓格数（<=0 表示不限制）；
     - ``price_limit_pct``：涨跌停阈值（%），<=0 关闭；一字板锁死的 bar 不撮合；
     - ``stamp_tax_rate``：卖出印花税率（小数，默认 A 股股票 0.0005；ETF/可转债传 0.0）；
-    - ``transfer_fee_pct``：双边过户费率（%，沪市股票 0.001，ETF/深市传 0.0）；
+    - ``transfer_fee_pct``：双边过户费率（%，A 股股票 0.001，ETF/可转债传 0.0）；
     - 返回字段与 ``finhub/core/backtest.py`` 保持一致，并新增 ``trades`` 明细。
     """
     out = _empty_backtest()
