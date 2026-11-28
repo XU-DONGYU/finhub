@@ -14,6 +14,7 @@ dependencies = [
   "numpy>=1.26",
   "requests>=2.31",
   "pandas>=2.2",
+  "xlrd>=2.0.1",
   "baostock>=0.8.8",
 ]
 

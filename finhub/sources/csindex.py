@@ -11,7 +11,7 @@ import requests
 log = logging.getLogger(__name__)
 
 CSI_WEIGHT_URL = (
-    "https://csi-web-service.oss-cn-shanghai-oss-aliyuncs.com"
+    "https://oss-ch.csindex.com.cn"
     "/static/html/csindex/public/uploads/file/autofile/closeweight/{code}closeweight.xls"
 )
 _DATE_RE = re.compile(r"(\d{4})[-/]?(\d{2})[-/]?(\d{2})")
@@ -31,18 +31,30 @@ def _normalize_stock_code(raw: Any) -> str | None:
 
 
 def parse_csi_weight_bytes(content: bytes) -> tuple[str | None, list[tuple[str, str, None, float, None]]]:
-    """解析中证 closeweight 文件（支持 xlsx / html-table xls / pandas）。"""
+    """解析中证 closeweight 文件（支持 xlrd xls / openpyxl xlsx / pandas / html-table）。"""
     rows_raw: list[list[Any]] = []
-    # 1. 尝试 openpyxl（xlsx）
+    # 1. 尝试 xlrd（中证官网默认 BIFF8 .xls）
     try:
-        import openpyxl
+        import xlrd
 
-        wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-        ws = wb.active
-        for row in ws.iter_rows(values_only=True):
-            rows_raw.append(list(row))
+        wb = xlrd.open_workbook(file_contents=content)
+        sh = wb.sheet_by_index(0)
+        for idx in range(sh.nrows):
+            rows_raw.append(sh.row_values(idx))
     except Exception:
         rows_raw = []
+
+    # 2. 尝试 openpyxl（xlsx）
+    if not rows_raw:
+        try:
+            import openpyxl
+
+            wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+            ws = wb.active
+            for row in ws.iter_rows(values_only=True):
+                rows_raw.append(list(row))
+        except Exception:
+            rows_raw = []
 
     # 2. 尝试 pandas（兼容旧 xls / html）
     if not rows_raw:
