@@ -52,7 +52,7 @@ DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
     "window_days": 126,
     "in_sample_ratio": 0.70,
     "final_blind_days": 63,
-    "min_oos_days": 252,
+    "min_oos_days": 30,
     "primary_metric": "total_return_pct",
     "slippage_pct": 0.05,
     "max_positions": 8,
@@ -66,7 +66,7 @@ DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
 DEFAULT_OPTIMIZE_PARAMS: dict[str, Any] = {
     **DEFAULT_PLATEAU_PARAMS,
     "in_sample_ratio": 0.70,
-    "min_oos_days": 126,
+    "min_oos_days": 30,
     "n_trials": 40,
     "seed": 42,
     "sampler": "tpe",

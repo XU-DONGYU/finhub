@@ -53,9 +53,9 @@ const DEFAULTS = {
   window_days: 126,
   in_sample_ratio: 0.7,
   final_blind_days: 63,
-  min_oos_days: 252,
+  min_oos_days: 30,
   primary_metric: 'realized_annual_pct',
-  optimize_min_oos_days: 126,
+  optimize_min_oos_days: 30,
   // 参数高原扫描方式（后端 DEFAULT_PLATEAU_PARAMS 同名键）
   plateau_sampler: 'tpe',
   plateau_n_trials: 24,
@@ -1583,6 +1583,18 @@ export function mount(root, ctx) {
     }
   }
 
+  function adaptMinOos(payload, error, inputId) {
+    const msg = String((error && error.message) || '');
+    const m = msg.match(/(?:仅|只有)\s*(\d+)\s*个/);
+    if (!m) return null;
+    const avail = Number(m[1]);
+    if (!Number.isFinite(avail) || avail < 10 || avail >= Number(payload.min_oos_days || 0)) return null;
+    const nextMin = Math.max(10, Math.min(30, avail));
+    const input = root.querySelector('#' + inputId);
+    if (input) input.value = String(nextMin);
+    return { ...payload, min_oos_days: nextMin };
+  }
+
   async function runPlateau(payload) {
     const seq = ++state.plateau.seq;
     state.plateau.payload = payload;
@@ -1597,15 +1609,21 @@ export function mount(root, ctx) {
       try {
         data = (await api.backtest5mPlateau(payload, { signal: ctx.signal })).data;
       } catch (error) {
-        if (!isCacheMiss(error)) throw error;
-        plateauResultEl.innerHTML = stateLoading(
-          '本地缓存没有 ' + esc(payload.code) + ' 的长历史，正在通过 BaoStock 自动补数…',
-          'cards',
-        );
-        await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
-        if (seq !== state.plateau.seq) return;
-        plateauResultEl.innerHTML = stateLoading('历史补数完成，正在扫描参数高原…', 'cards');
-        data = (await api.backtest5mPlateau(payload, { signal: ctx.signal })).data;
+        if (isCacheMiss(error)) {
+          plateauResultEl.innerHTML = stateLoading(
+            '本地缓存没有 ' + esc(payload.code) + ' 的长历史，正在通过 BaoStock 自动补数…',
+            'cards',
+          );
+          await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
+          if (seq !== state.plateau.seq) return;
+          plateauResultEl.innerHTML = stateLoading('历史补数完成，正在扫描参数高原…', 'cards');
+          data = (await api.backtest5mPlateau(payload, { signal: ctx.signal })).data;
+        } else {
+          const adapted = adaptMinOos(payload, error, 'bt-min-oos');
+          if (!adapted) throw error;
+          state.plateau.payload = adapted;
+          data = (await api.backtest5mPlateau(adapted, { signal: ctx.signal })).data;
+        }
       }
       if (seq !== state.plateau.seq) return;
       state.plateau.data = isObj(data) ? data : {};
@@ -1680,15 +1698,21 @@ export function mount(root, ctx) {
       try {
         data = (await api.backtest5mOptimize(payload, { signal: ctx.signal })).data;
       } catch (error) {
-        if (!isCacheMiss(error)) throw error;
-        optimizeResultEl.innerHTML = stateLoading(
-          '本地缓存没有 ' + esc(payload.code) + ' 的长历史，正在通过 BaoStock 自动补数…',
-          'cards',
-        );
-        await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
-        if (seq !== state.optimize.seq) return;
-        optimizeResultEl.innerHTML = stateLoading('历史补数完成，正在运行 TPE 参数搜索…', 'cards');
-        data = (await api.backtest5mOptimize(payload, { signal: ctx.signal })).data;
+        if (isCacheMiss(error)) {
+          optimizeResultEl.innerHTML = stateLoading(
+            '本地缓存没有 ' + esc(payload.code) + ' 的长历史，正在通过 BaoStock 自动补数…',
+            'cards',
+          );
+          await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
+          if (seq !== state.optimize.seq) return;
+          optimizeResultEl.innerHTML = stateLoading('历史补数完成，正在运行 TPE 参数搜索…', 'cards');
+          data = (await api.backtest5mOptimize(payload, { signal: ctx.signal })).data;
+        } else {
+          const adapted = adaptMinOos(payload, error, 'bt-opt-min-oos');
+          if (!adapted) throw error;
+          state.optimize.payload = adapted;
+          data = (await api.backtest5mOptimize(adapted, { signal: ctx.signal })).data;
+        }
       }
       if (seq !== state.optimize.seq) return;
       state.optimize.data = isObj(data) ? data : {};
