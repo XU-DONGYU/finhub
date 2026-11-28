@@ -3366,7 +3366,11 @@ button {
 .ov-title-modes {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  background: var(--bg-soft, #f8fafc);
 }
 
 .ov-title-mode {
