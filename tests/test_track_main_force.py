@@ -96,6 +96,7 @@ def test_main_force_payload_service(tmp_path, monkeypatch):
     assert by_id["institution"]["net_amount"] == 3.8e8
     assert by_id["hot_money"]["net_amount"] == 0.7e8
     assert payload["series"]["dates"] == ["2026-11-21", "2026-11-24"]
+    assert payload["series"]["benchmark"]["close"] == [4.0, 4.0]
     assert len(payload["clues"]) >= 2
     assert len(payload["etf_items"]) == 2
     assert len(payload["dragon_items"]) == 1

@@ -397,7 +397,17 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
 
     closes = repos.track.index_closes()
     rets_by_date = _index_returns_by_date(closes)
-    hs300_close = closes.get("000300", {})
+    hs300_close: dict[str, float] = dict(
+        closes.get("000300") or closes.get("sh000300") or closes.get("000300.SH") or {}
+    )
+    # 若 index_close 缺失或未覆盖最新交易日，依次从 bar_daily(index:000300) 与 510300 ETF 净值补齐
+    if any(d not in hs300_close for d in series_dates):
+        idx_iid = repos.instrument.get_id("index", "000300") if repos.instrument else None
+        if idx_iid and repos.bar:
+            for bar in repos.bar.load(idx_iid, max(260, len(series_dates) + 30), adjust="none"):
+                d_str = bar.get("date")
+                if d_str and d_str not in hs300_close and bar.get("close") is not None:
+                    hs300_close[d_str] = float(bar["close"])
 
     series_forces: dict[str, list[float]] = {d["id"]: [] for d in main_force.FORCE_DEFINITIONS}
     bench_close: list[float | None] = []
@@ -417,6 +427,10 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
         )
         for fid in series_forces:
             series_forces[fid].append(buckets[fid]["net_amount"])
+        if d not in hs300_close:
+            proxy_row = next((r for r in etf_rows if r.get("code") == "510300" and r.get("nav")), None)
+            if proxy_row:
+                hs300_close[d] = float(proxy_row["nav"])
         bench_close.append(hs300_close.get(d))
         r300 = rets_by_date.get(d, {}).get("000300")
         bench_ret.append(round(r300, 6) if r300 is not None else None)

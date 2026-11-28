@@ -141,6 +141,7 @@ export function mount(root, ctx) {
     if (benchBtn) {
       benchBtn.classList.toggle('is-active', state.showBenchmark);
       benchBtn.setAttribute('aria-pressed', state.showBenchmark ? 'true' : 'false');
+      benchBtn.textContent = state.showBenchmark ? '✓ 叠加沪深300' : '叠加沪深300';
     }
 
     if (filterStatusEl) {

@@ -1337,7 +1337,7 @@ export function mainForceTrendChart({
       return '<span class="tf-leg-item"><i class="tf-leg-line" style="background:' + esc(d.color || '#1d4ed8') + '"></i>' +
         esc(d.short_name || d.name) + ' <b class="mono">' + (last >= 0 ? '+' : '') + last.toFixed(1) + '亿</b></span>';
     }).join('') +
-    (benchHtml ? '<span class="tf-leg-item"><i class="tf-leg-dash"></i>沪深300（右轴%）</span>' : '') +
+    (benchHtml ? '<span class="tf-leg-item"><i class="tf-leg-dash"></i>沪深300（右轴%）</span>' : (showBenchmark ? '<span class="tf-leg-item muted">沪深300（暂无同期点位）</span>' : '')) +
     '<span class="tf-leg-unit muted">单位：亿元（窗口累计）</span>' +
     '</div>';
 
