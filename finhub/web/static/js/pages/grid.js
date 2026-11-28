@@ -31,6 +31,13 @@ function guessAsset(code) {
   return 'stock';
 }
 
+function inferDefaultTaxes(code) {
+  if (guessAsset(code) !== 'stock') return { stamp: 0, transfer: 0 };
+  const raw = String(code || '').trim().toLowerCase();
+  const isSh = raw.startsWith('sh') || raw.replace(/^[a-z]+[.:]?/i, '').startsWith('6');
+  return { stamp: 0.05, transfer: isSh ? 0.001 : 0 };
+}
+
 function pctDisplay(val, digits = 1) {
   if (!isNum(val)) return MISSING;
   return pct(val, digits);
@@ -206,6 +213,24 @@ export function mount(root, ctx) {
   if (codeInput && safeCode) {
     codeInput.value = safeCode;
     saveValue('g-code', safeCode, 'grid');
+  }
+
+  const stampInput = root.querySelector('#g-stamp-tax');
+  const transferInput = root.querySelector('#g-transfer-fee');
+  function syncTaxesForCode(code) {
+    const defaults = inferDefaultTaxes(code);
+    if (stampInput) {
+      stampInput.value = String(defaults.stamp);
+      saveValue('g-stamp-tax', stampInput.value, 'grid');
+    }
+    if (transferInput) {
+      transferInput.value = String(defaults.transfer);
+      saveValue('g-transfer-fee', transferInput.value, 'grid');
+    }
+  }
+  const initialCode = codeInput ? codeInput.value : safeCode;
+  if (safeCode || guessAsset(initialCode) !== 'stock') {
+    syncTaxesForCode(initialCode);
   }
 
   const ACCOUNT_DONE_KEY = 'finhub.account_configured.v1';
@@ -498,7 +523,12 @@ export function mount(root, ctx) {
   });
 
   if (codeInput) {
-    codeInput.addEventListener('change', syncCodeToBacktest);
+    codeInput.addEventListener('change', () => {
+      syncTaxesForCode(codeInput.value);
+      updateAccountBrief();
+      syncCodeToBacktest();
+      renderSummaryBoard();
+    });
   }
   ['g-fee', 'g-min-fee', 'g-stamp-tax', 'g-transfer-fee'].forEach((id) => {
     const el = root.querySelector('#' + id);
