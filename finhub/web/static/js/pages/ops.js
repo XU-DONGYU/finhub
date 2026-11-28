@@ -14,11 +14,12 @@ import {
 import { installMemory } from '../memory.js';
 
 const JOB_ACTIONS = [
-  { key: 'all', label: '全量同步', primary: true, hint: '行情 + 筛选 + 追踪 + 龙虎榜' },
-  { key: 'screen', label: '筛选同步', hint: '行情与筛选结果' },
-  { key: 'track', label: '追踪同步', hint: 'ETF 份额、净值与重叠' },
-  { key: 'dragon', label: '龙虎榜同步', hint: '当日龙虎榜' },
-  { key: 'backup', label: '立即备份', hint: 'SQLite 备份' },
+  { key: 'all', label: '全量同步', primary: true, hint: '行情 + 网格筛选 + 主力追踪 + ETF 重叠' },
+  { key: 'screen', label: '网格筛选同步', hint: '最新行情与网格筛选池' },
+  { key: 'track', label: '主力追踪同步', hint: 'ETF 份额、净值与申赎线索' },
+  { key: 'overlap', label: 'ETF 重叠同步', hint: '中证指数权重与重叠矩阵' },
+  { key: 'dragon', label: '龙虎榜同步', hint: '最近交易日龙虎榜席位' },
+  { key: 'backup', label: '立即备份', hint: 'SQLite 数据库备份' },
 ];
 
 const ASSET_LABELS = { stock: 'A股', etf: 'ETF', cb: '可转债', us_etf: '美股ETF' };

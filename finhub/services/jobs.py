@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 JOBS = {
     "screen": "重新计算全市场筛选结果",
     "track": "重建 ETF 申赎与指数重叠",
+    "overlap": "同步中证指数权重并重建 ETF 重叠矩阵",
     "dragon": "同步最近交易日龙虎榜",
     "backup": "备份 SQLite 数据库",
     "all": "同步行情后重算筛选与追踪",
@@ -154,6 +155,11 @@ def run_job(job_id: int, name: str, *, repos: Repos, db, settings: Settings) -> 
         elif name == "track":
             weights_res = tracking.sync_overlap_weights(repos)
             result = tracking.rebuild_all(repos)
+            if isinstance(result, dict):
+                result["overlap_weights"] = weights_res
+        elif name == "overlap":
+            weights_res = tracking.sync_overlap_weights(repos)
+            result = tracking.rebuild_overlap(repos)
             if isinstance(result, dict):
                 result["overlap_weights"] = weights_res
         elif name == "dragon":
