@@ -1,4 +1,4 @@
-name: Async Agent - Dev
+name: Async Agent - Dev (DeepSeek Harness)
 
 on:
   issues:
@@ -18,61 +18,92 @@ permissions:
 jobs:
   dev-implement:
     if: >-
-      github.actor == github.repository_owner &&
+      github.actor == 'XU-DONGYU' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event.action == 'opened' && !contains(github.event.issue.labels.*.name, 'user-feedback')) ||
        (github.event.action == 'labeled' && github.event.label.name == 'ready-for-dev'))
-    name: Dev Async Implementation
+    name: Dev Async Coding Agent (dsh headless)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     concurrency:
       group: agent-dev-issue-${{ github.event.issue.number || inputs.issue_number }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
-      - name: Claim issue lock (in-progress) and prepare branch
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install finhub dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,optimize]"
+
+      - name: Claim issue lock (in-progress) and run dsh headless
         env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
         run: |
+          if [ -z "${DEEPSEEK_API_KEY}" ]; then
+            echo "[SKIP] 未配置 DEEPSEEK_API_KEY / DEEPSEEK Secret，跳过云端 Coding Agent。"
+            exit 0
+          fi
+
           LABELS="$(gh issue view "${ISSUE_NUM}" --json labels --jq '.labels[].name')"
           if echo "$LABELS" | grep -qx 'in-progress'; then
             echo "[SKIP] Issue #${ISSUE_NUM} 已被认领（in-progress），跳过重复执行。"
             exit 0
           fi
-
-          # 模块级互斥锁：若带有 area:* 标签，检查是否已有同模块任务正在进行
-          AREA_LABELS="$(echo "$LABELS" | grep '^area:' || true)"
-          for area in $AREA_LABELS; do
-            ACTIVE="$(gh issue list --label "in-progress" --label "$area" --state open --json number --jq '.[].number' | tr '\n' ' ')"
-            if [ -n "$ACTIVE" ]; then
-              echo "[CIRCUIT BREAKER] 模块锁 ${area} 已被 Issue #${ACTIVE} 占用，跳过并发执行以防合并冲突。"
-              gh issue comment "${ISSUE_NUM}" --body "⏸️ **模块互斥锁拦截**：当前已有同模块任务（\`${area}\` / Issue #${ACTIVE}）处于 \`in-progress\`，为避免高频合并冲突，本任务暂缓启动。"
-              exit 0
-            fi
-          done
-
-          gh label create "in-progress" --color "fbca04" --force >/dev/null 2>&1 || true
           gh issue edit "${ISSUE_NUM}" --add-label "in-progress" || true
-          mkdir -p /tmp/dev-ctx
+
+          git checkout -B "feat/issue-${ISSUE_NUM}"
           {
-            echo "## Issue #${ISSUE_NUM}"
+            cat .agents/prompts/dev.md
+            echo ""
+            echo "=== 待处理 Issue #${ISSUE_NUM} ==="
             gh issue view "${ISSUE_NUM}" --json title,body,labels
             echo ""
-            echo "## ARCHITECTURE"
+            echo "=== 架构参考 docs/technical/ARCHITECTURE.md ==="
             cat docs/technical/ARCHITECTURE.md
-          } > /tmp/dev-ctx/input.md
-      - name: Run Dev Agent
+            echo ""
+            echo "请在当前分支直接修改 src/、tests/ 与 docs/technical/，并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。"
+          } | npx --yes @deepseek-ai/dsh --profile headless
+
+      - name: Guard protected files, verify tests, and open PR
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
         run: |
-          if [ ! -f /tmp/dev-ctx/input.md ]; then exit 0; fi
-          python3 .agents/scripts/agent_runner.py \
-            --role dev \
-            --model deepseek-chat \
-            --context-file /tmp/dev-ctx/input.md \
-            --out-file /tmp/dev-ctx/proposal.md
-          if [ -s /tmp/dev-ctx/proposal.md ]; then
-            echo "=== Dev 实现方案（可接入补丁应用与 gh pr create，分支 feat/issue-${ISSUE_NUM}）==="
-            head -n 40 /tmp/dev-ctx/proposal.md
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "[INFO] 未检测到代码改动，跳过提交 PR。"
+            exit 0
+          fi
+
+          if git status --porcelain | awk '{print $2}' | grep -qE '^(\.github/|AGENTS\.md$)'; then
+            echo "::error::Dev Agent 禁止修改 .github/ 或 AGENTS.md！"
+            exit 1
+          fi
+
+          python -m compileall -q src tests
+          python -m pytest -q
+
+          git config user.name "finhub-dev-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: resolve issue #${ISSUE_NUM}"
+          git push -u origin "feat/issue-${ISSUE_NUM}" --force-with-lease
+
+          if ! gh pr view "feat/issue-${ISSUE_NUM}" >/dev/null 2>&1; then
+            gh pr create \
+              --title "feat: resolve issue #${ISSUE_NUM}" \
+              --body "Closes #${ISSUE_NUM}\n\n由 GitHub Actions DeepSeek Harness (\`@deepseek-ai/dsh --profile headless\`) 自动生成并通过本地 pytest 验证。"
           fi
