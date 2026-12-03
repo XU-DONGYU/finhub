@@ -63,6 +63,7 @@ systemctl stop finhub.service finhub-screen.timer finhub-track.timer finhub-drag
 ## 安全
 
 - `finhub.service` 只监听 `127.0.0.1:8200`；公网入口只有 nginx `/hub/`，复用 `/_kb_check` 登录。
+- 启动时若 `FINHUB_HOST` 或 `finhub serve --host` 不是回环地址（`127.0.0.1`、`localhost`、`::1`），且没有 `FINHUB_ALLOW_LAN=1`，进程拒绝启动。不要把该变量设为 `0.0.0.0`，除非明确接受局域网直连。
 - 写操作（触发同步/备份）需要登录 + `X-CSRF-Token`（页面自动下发，8 小时有效）。
 - 密钥只在 `/etc/finhub/finhub.env`（root 600）；代码/前端/日志不含密钥。
 - 应用设置 CSP、X-Frame-Options DENY、nosniff、Referrer-Policy；nginx 限流 10r/s、连接数 20。
