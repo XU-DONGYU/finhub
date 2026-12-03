@@ -6,7 +6,7 @@ import json
 import sys
 
 from .api.deps import get_db, get_repos
-from .config import get_settings
+from .config import ensure_bind_allowed, get_settings
 from .logging import configure_logging
 from .services import jobs as job_service
 from .services import screening, sync, tracking
@@ -106,7 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result.get("ok") else 1
     if args.cmd == "serve":
         import uvicorn
-        uvicorn.run("finhub.api.app:app", host=args.host or settings.host,
+        host = args.host or settings.host
+        ensure_bind_allowed(host)
+        uvicorn.run("finhub.api.app:app", host=host,
                     port=args.port or settings.port, log_level=settings.log_level.lower())
         return 0
     if args.cmd == "weekly-notify":
