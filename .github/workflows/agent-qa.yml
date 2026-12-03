@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   qa-review:
-    if: github.actor == 'XU-DONGYU'
+    if: github.actor == github.repository_owner
     name: QA Async PR Review
     runs-on: ubuntu-latest
     concurrency:
@@ -24,11 +24,27 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
-      - name: Collect PR diff and PRD
+      - name: Check circuit breaker (MAX_FIX_ROUNDS=3) and collect PR diff
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUM: ${{ github.event.pull_request.number || inputs.pr_number }}
+          MAX_FIX_ROUNDS: '3'
         run: |
+          LABELS="$(gh pr view "${PR_NUM}" --json labels --jq '.labels[].name')"
+          if echo "$LABELS" | grep -qx 'needs-human-decision'; then
+            echo "[CIRCUIT BREAKER] PR #${PR_NUM} 已标记 needs-human-decision，停止自动审查。"
+            exit 0
+          fi
+
+          ROUNDS="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [QA-REVIEW] -->"))] | length')"
+          if [ "${ROUNDS}" -ge "${MAX_FIX_ROUNDS}" ]; then
+            echo "[CIRCUIT BREAKER] QA 审查已达 ${ROUNDS} 轮（上限 ${MAX_FIX_ROUNDS}），触发熔断转交人工。"
+            gh label create "needs-human-decision" --color "d93f0b" --force >/dev/null 2>&1 || true
+            gh pr edit "${PR_NUM}" --add-label "needs-human-decision" || true
+            gh pr comment "${PR_NUM}" --body "🛑 **QA 审查熔断**：本 PR 已连续审查 ${ROUNDS} 轮（达到 \`MAX_FIX_ROUNDS=${MAX_FIX_ROUNDS}\` 上限），已自动贴上 \`needs-human-decision\` 标签并停止自动重试，请人类维护者介入裁决。"
+            exit 0
+          fi
+
           mkdir -p /tmp/qa-ctx
           {
             echo "## PR #${PR_NUM} Diff"
@@ -43,10 +59,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUM: ${{ github.event.pull_request.number || inputs.pr_number }}
         run: |
+          if [ ! -f /tmp/qa-ctx/input.md ]; then exit 0; fi
           python3 .agents/scripts/agent_runner.py \
             --role qa-architect \
             --context-file /tmp/qa-ctx/input.md \
             --out-file /tmp/qa-ctx/review.md
           if [ -s /tmp/qa-ctx/review.md ]; then
-            gh pr comment "${PR_NUM}" --body-file /tmp/qa-ctx/review.md
+            {
+              echo "<!-- [QA-REVIEW] -->"
+              cat /tmp/qa-ctx/review.md
+            } > /tmp/qa-ctx/comment.md
+            gh pr comment "${PR_NUM}" --body-file /tmp/qa-ctx/comment.md
           fi
