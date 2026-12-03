@@ -5,6 +5,9 @@ import socket
 import sys
 from types import SimpleNamespace
 
+import pytest
+
+from finhub.errors import ValidationError
 from finhub.services import notify
 from finhub.sources import intraday
 
@@ -76,12 +79,41 @@ def test_weekly_digest_and_webhook_payloads(monkeypatch):
 
     captured = {}
 
-    def _fake_post(url, json=None, timeout=None):
+    def _fake_post(url, json=None, timeout=None, allow_redirects=None):
         captured["url"] = url
         captured["json"] = json
+        captured["allow_redirects"] = allow_redirects
         return SimpleNamespace(status_code=200)
 
     monkeypatch.setattr(notify.requests, "post", _fake_post)
+    monkeypatch.setattr(notify.socket, "getaddrinfo", lambda *args, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443)),
+    ])
     res = notify.send_webhook("https://open.feishu.cn/open-apis/bot/v2/hook/abc", digest)
     assert res["ok"] is True
     assert captured["json"]["msg_type"] == "text"
+    assert captured["allow_redirects"] is False
+
+
+def test_webhook_rejects_unsafe_targets(monkeypatch):
+    digest = {"generated_at": "2026-12-03T00:00:00", "top_picks": {}, "anomalies": [], "source_alerts": []}
+
+    def _refuse_post(*_args, **_kwargs):
+        raise AssertionError("unsafe webhook must not be posted")
+
+    monkeypatch.setattr(notify.requests, "post", _refuse_post)
+    for url in (
+        "http://open.feishu.cn/open-apis/bot/v2/hook/abc",
+        "https://127.0.0.1/hook",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.1.2.3/hook",
+        "https://localhost/hook",
+    ):
+        with pytest.raises(ValidationError):
+            notify.send_webhook(url, digest)
+
+    monkeypatch.setattr(notify.socket, "getaddrinfo", lambda *args, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.0.8", 443)),
+    ])
+    with pytest.raises(ValidationError):
+        notify.send_webhook("https://hooks.example/hook", digest)

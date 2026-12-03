@@ -92,9 +92,9 @@ def notify_send(request: Request, body: dict | None = Body(default=None),
                 repos: Repos = Depends(get_repos)) -> dict:
     import os
     payload = body if isinstance(body, dict) else {}
-    webhook_url = str(payload.get("webhook_url") or os.environ.get("FINHUB_NOTIFY_WEBHOOK", "")).strip()
+    webhook_url = os.environ.get("FINHUB_NOTIFY_WEBHOOK", "").strip()
     if not webhook_url:
-        raise ValidationError("请提供 Webhook URL 或在服务端配置 FINHUB_NOTIFY_WEBHOOK")
+        raise ValidationError("未配置 FINHUB_NOTIFY_WEBHOOK")
     top_n = max(1, min(int(payload.get("top_n") or 5), 20))
     digest = notify_service.build_weekly_digest(repos, top_n=top_n)
     result = notify_service.send_webhook(webhook_url, digest)

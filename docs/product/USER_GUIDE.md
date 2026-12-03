@@ -122,12 +122,10 @@
 
 系统支持通过命令行或服务器定时任务生成每周网格巡检摘要，并推送至 **飞书 / 企业微信 / 钉钉 / 通用 Webhook**：
 - **汇总内容**：各类别 Top 5 高分网格标的、破网（跌破下轨/突破上轨）或 ADX 走强（$> 30$ 防单边）异动预警、以及数据源陈旧/报错告警。
-- **使用方式**：
+- **使用方式**：网页「数据与任务」只发送服务器环境变量 `FINHUB_NOTIFY_WEBHOOK` 里的地址，页面不能填写。地址必须是 `https`，且不能指向本机、内网或云元数据。本机命令行可以预览，也可以向通过同一套校验的地址发送：
   ```bash
-  # 本地预览巡检文本
   python -m finhub.cli weekly-notify --dry-run
-
-  # 发送到 Webhook（或配置环境变量 FINHUB_NOTIFY_WEBHOOK）
+  python -m finhub.cli weekly-notify
   python -m finhub.cli weekly-notify --webhook "https://open.feishu.cn/open-apis/bot/v2/hook/..."
   ```
 
