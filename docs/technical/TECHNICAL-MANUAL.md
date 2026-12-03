@@ -110,7 +110,7 @@
 
 ### 5.3 CLI 与每周巡检推送（`cli.py` & `services/notify.py`）
 - 数据同步与备份：`python -m finhub.cli sync [screen|track|dragon|all]`、`backup`（保留最近 7 份）、`initdb`。
-- 每周巡检推送：`python -m finhub.cli weekly-notify [--webhook URL] [--top-n 5] [--dry-run]`（或设置环境变量 `FINHUB_NOTIFY_WEBHOOK`），自动汇总 Top 标的、破网/ADX 走强异动及数据源陈旧告警，支持飞书、企业微信、钉钉与通用 JSON Webhook。
+- 每周巡检推送：`python -m finhub.cli weekly-notify [--webhook URL] [--top-n 5] [--dry-run]`。HTTP `POST /api/v1/ops/notify/send` 只使用环境变量 `FINHUB_NOTIFY_WEBHOOK`，忽略请求体里的地址。`send_webhook` 只接受 `https`，并拒绝解析到回环、链路本地、私网或云元数据的地址；命令行 `--webhook` 走同一套校验。支持飞书、企业微信、钉钉与通用 JSON Webhook。
 
 ### 5.4 主力资金归因引擎与指数重叠增强（`core/main_force.py` & `core/overlap.py`）
 - **四大主力归因（`core/main_force.py`）**：

@@ -120,7 +120,11 @@ def test_notify_preview_and_send(ops_client, monkeypatch):
     assert prev_data["env_configured"] is False
 
     headers = _csrf_headers(client)
-    r_no_url = client.post("/api/v1/ops/notify/send", json={"top_n": 3}, headers=headers)
+    r_no_url = client.post(
+        "/api/v1/ops/notify/send",
+        json={"top_n": 3, "webhook_url": "https://example.invalid/hook"},
+        headers=headers,
+    )
     assert r_no_url.status_code == 400
 
     called = {}
@@ -130,6 +134,7 @@ def test_notify_preview_and_send(ops_client, monkeypatch):
         called["digest"] = digest
         return {"ok": True, "status_code": 200}
 
+    monkeypatch.setenv("FINHUB_NOTIFY_WEBHOOK", "https://open.feishu.cn/open-apis/bot/v2/hook/server")
     monkeypatch.setattr("finhub.services.notify.send_webhook", fake_send_webhook)
     r_send = client.post(
         "/api/v1/ops/notify/send",
@@ -138,7 +143,7 @@ def test_notify_preview_and_send(ops_client, monkeypatch):
     )
     assert r_send.status_code == 200
     assert r_send.json()["data"]["ok"] is True
-    assert called["url"] == "https://example.invalid/hook"
+    assert called["url"] == "https://open.feishu.cn/open-apis/bot/v2/hook/server"
 
 
 def test_ops_status_filters_legacy_sources(ops_client):

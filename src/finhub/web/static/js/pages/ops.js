@@ -225,7 +225,7 @@ export function mount(root, ctx) {
     notifyLoading: false,
     notifyResult: null,
     notifyError: null,
-    notifyUrl: '',
+    notifyEnvConfigured: null,
   };
 
   root.innerHTML =
@@ -438,9 +438,9 @@ export function mount(root, ctx) {
           (state.actionResult.log ? '<br><span class="muted">' + esc(state.actionResult.log) + '</span>' : '') +
           '</div>' : '') +
         '<div class="ops-notify-section">' +
-        '  <div class="ops-notify-head"><b>每周巡检推送</b><span class="muted">生成或发送周报到钉钉 / 飞书 / 企业微信 Webhook</span></div>' +
+        '  <div class="ops-notify-head"><b>每周巡检推送</b><span class="muted">发送到服务器已配置的钉钉 / 飞书 / 企业微信 Webhook</span></div>' +
         '  <div class="ops-notify-bar">' +
-        '    <input type="text" id="ops-notify-url" class="input ops-notify-input" placeholder="可选：临时 Webhook URL（留空则使用服务端 FINHUB_NOTIFY_WEBHOOK）" value="' + esc(state.notifyUrl || '') + '">' +
+        '    <p class="metric-caption" id="ops-notify-env">' + esc(notifyEnvText()) + '</p>' +
         '    <button type="button" class="btn" data-action="notify-preview"' + (state.notifyLoading ? ' disabled' : '') + '>预览周报</button>' +
         '    <button type="button" class="btn btn-primary" data-action="notify-send"' + (state.csrf && !state.notifyLoading ? '' : ' disabled') + '>发送周报</button>' +
         '  </div>' +
@@ -453,12 +453,6 @@ export function mount(root, ctx) {
       foot: '写操作受限流保护；重复触发可能返回 429。',
     });
 
-    const urlInput = actionsEl.querySelector('#ops-notify-url');
-    if (urlInput) {
-      urlInput.addEventListener('input', () => {
-        state.notifyUrl = urlInput.value;
-      });
-    }
     actionsEl.querySelectorAll('[data-action="trigger"]').forEach((button) => {
       button.addEventListener('click', () => triggerJob(button.getAttribute('data-job'), button));
     });
@@ -574,6 +568,7 @@ export function mount(root, ctx) {
     try {
       const { data } = await api.opsNotifyPreview(5, { signal: ctx.signal });
       state.notifyPreview = isObj(data) ? data : null;
+      if (isObj(data)) state.notifyEnvConfigured = !!data.env_configured;
       state.notifyError = null;
     } catch (error) {
       if (isAbortError(error)) return;
@@ -594,11 +589,7 @@ export function mount(root, ctx) {
     state.notifyResult = null;
     renderActions();
     try {
-      const payload = { top_n: 5 };
-      if (state.notifyUrl && state.notifyUrl.trim()) {
-        payload.webhook_url = state.notifyUrl.trim();
-      }
-      const { data } = await api.opsNotifySend(payload, { signal: ctx.signal });
+      const { data } = await api.opsNotifySend({ top_n: 5 }, { signal: ctx.signal });
       state.notifyResult = isObj(data) ? data : { ok: true };
       toast('周报已发送', 'success');
     } catch (error) {
@@ -753,9 +744,29 @@ export function mount(root, ctx) {
     }
   });
 
+  function notifyEnvText() {
+    if (state.notifyEnvConfigured === true) return '服务器已配置 FINHUB_NOTIFY_WEBHOOK。页面不能改地址。';
+    if (state.notifyEnvConfigured === false) return '服务器未配置 FINHUB_NOTIFY_WEBHOOK，发送会失败。';
+    return '正在确认服务器是否配置了 FINHUB_NOTIFY_WEBHOOK。';
+  }
+
+  async function refreshNotifyEnv() {
+    try {
+      const { data } = await api.opsNotifyPreview(5, { signal: ctx.signal });
+      if (!isObj(data)) return;
+      state.notifyEnvConfigured = !!data.env_configured;
+      if (!state.notifyPreview) state.notifyPreview = { env_configured: state.notifyEnvConfigured };
+    } catch (error) {
+      if (isAbortError(error)) return;
+    } finally {
+      renderActions();
+    }
+  }
+
   renderAll();
   if (!state.csrf) requestCsrf(false);
   loadStatus();
+  refreshNotifyEnv();
 
   return {
     destroy() {

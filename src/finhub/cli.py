@@ -115,11 +115,16 @@ def main(argv: list[str] | None = None) -> int:
         import os
         from .services import notify
         digest = notify.build_weekly_digest(repos, top_n=args.top_n)
+        from .errors import ValidationError
         webhook = args.webhook or os.environ.get("FINHUB_NOTIFY_WEBHOOK", "")
         if args.dry_run or not webhook:
             print(notify.format_digest_markdown(digest))
             return 0
-        res = notify.send_webhook(webhook, digest)
+        try:
+            res = notify.send_webhook(webhook, digest)
+        except ValidationError as exc:
+            print(exc.message, file=sys.stderr)
+            return 1
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 1
     return 2

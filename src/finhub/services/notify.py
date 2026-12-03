@@ -1,13 +1,17 @@
 """每周异常与网格标的提醒推送服务（支持飞书 / 企业微信 / 钉钉 / 通用 Webhook）。"""
 from __future__ import annotations
 
+import ipaddress
 import logging
+import socket
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 import requests
 
 from ..core import screen_config
 from ..db.repositories import Repos, now_iso
+from ..errors import ValidationError
 
 log = logging.getLogger(__name__)
 
@@ -136,13 +140,66 @@ def _build_webhook_payload(url: str, text: str) -> dict[str, Any]:
     return {"title": "finhub 每周网格与异常巡检", "text": text}
 
 
+_BLOCKED_WEBHOOK_NAMES = {
+    "localhost",
+    "metadata.google.internal",
+    "metadata.google.com",
+    "instance-data",
+}
+_SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _blocked_ip(raw: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if any((
+        ip.is_private,
+        ip.is_loopback,
+        ip.is_link_local,
+        ip.is_multicast,
+        ip.is_reserved,
+        ip.is_unspecified,
+    )):
+        return True
+    return isinstance(ip, ipaddress.IPv4Address) and ip in _SHARED_ADDRESS_SPACE
+
+
+def check_webhook_url(url: str) -> str:
+    """只接受解析到公网地址的 https Webhook。"""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise ValidationError("Webhook 地址为空")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValidationError("Webhook 只接受 https 地址")
+    if parsed.username or parsed.password:
+        raise ValidationError("Webhook 地址不能包含账号")
+    host = parsed.hostname.lower().rstrip(".")
+    if host in _BLOCKED_WEBHOOK_NAMES or host.endswith((".localhost", ".local", ".internal")):
+        raise ValidationError("Webhook 地址不能指向本机或云元数据")
+    port = parsed.port or 443
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValidationError("Webhook 主机名无法解析") from exc
+    addresses = [item[4][0] for item in infos if item[4]]
+    if not addresses or any(_blocked_ip(addr) for addr in addresses):
+        raise ValidationError("Webhook 地址不能指向回环、链路本地、私网或云元数据")
+    return cleaned
+
+
 def send_webhook(url: str, digest: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any]:
     """发送周报到 Webhook，返回发送结果。"""
     if not url or not url.strip():
         return {"ok": False, "skipped": True, "reason": "webhook url empty"}
+    target = check_webhook_url(url)
     text = format_digest_markdown(digest)
-    payload = _build_webhook_payload(url, text)
-    resp = requests.post(url, json=payload, timeout=timeout)
+    payload = _build_webhook_payload(target, text)
+    resp = requests.post(target, json=payload, timeout=timeout, allow_redirects=False)
     ok = 200 <= resp.status_code < 300
     if not ok:
         log.warning("weekly notify webhook failed: status=%s", resp.status_code)
