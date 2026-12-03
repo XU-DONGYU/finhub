@@ -8,11 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       persona:
-        description: '虚拟用户画像'
+        description: '虚拟用户画像（留空则按星期自动轮换）'
         required: false
-        default: '新手用户'
+        default: ''
         type: choice
         options:
+          - ''
           - 新手用户
           - 高并发重度用户
           - 边界探索者
@@ -31,23 +32,75 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
-      - name: Isolate USER_GUIDE.md (zero-source sandbox)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Select persona (rotate daily if not manually specified)
+        id: persona
         run: |
-          mkdir -p /tmp/vu-sandbox
+          INPUT_P="${{ inputs.persona }}"
+          if [ -n "$INPUT_P" ]; then
+            echo "value=$INPUT_P" >> "$GITHUB_OUTPUT"
+          else
+            DOW=$(date -u +%u)
+            case "$DOW" in
+              1|4) echo "value=新手用户" >> "$GITHUB_OUTPUT" ;;
+              2|5) echo "value=高并发重度用户" >> "$GITHUB_OUTPUT" ;;
+              *)   echo "value=边界探索者" >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
+
+      - name: Install package and run zero-source black-box smoke test
+        run: |
+          mkdir -p /tmp/vu-sandbox/data
           cp docs/product/USER_GUIDE.md /tmp/vu-sandbox/USER_GUIDE.md
-          echo "=== 虚拟用户沙箱仅包含 USER_GUIDE.md，禁止访问 src/ ==="
-          ls -la /tmp/vu-sandbox
-      - name: Run Virtual User Agent
+          cp .agents/prompts/virtual-user.md /tmp/vu-sandbox/prompt.md
+          cp .agents/scripts/virtual_user_runner.py /tmp/vu-sandbox/runner.py
+
+          python -m venv /tmp/vu-sandbox/venv
+          /tmp/vu-sandbox/venv/bin/pip install --quiet .
+
+          # 离开源码目录，在零源码沙箱里按用户手册真实运行
+          cd /tmp/vu-sandbox
+          export FINHUB_DATA_DIR=/tmp/vu-sandbox/data
+          {
+            echo "=== 1. CLI --help ==="
+            /tmp/vu-sandbox/venv/bin/python -m finhub.cli --help 2>&1 || true
+            echo "=== 2. CLI initdb ==="
+            /tmp/vu-sandbox/venv/bin/python -m finhub.cli initdb 2>&1 || true
+            echo "=== 3. CLI weekly-notify --dry-run ==="
+            /tmp/vu-sandbox/venv/bin/python -m finhub.cli weekly-notify --dry-run 2>&1 || true
+
+            echo "=== 4. Start web server & probe endpoints ==="
+            /tmp/vu-sandbox/venv/bin/python -m finhub.cli serve --host 127.0.0.1 --port 18200 > /tmp/vu-sandbox/server.log 2>&1 &
+            SRV_PID=$!
+            sleep 3
+            echo "GET / -> $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18200/)"
+            echo "GET /api/v1/health -> $(curl -s -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/health)"
+            echo "GET /api/v1/backtest5m/options -> $(curl -s -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/options | head -c 300)"
+            echo "POST /api/v1/backtest5m/run (empty code boundary) -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":""}' -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/run)"
+            kill "$SRV_PID" 2>/dev/null || true
+            wait "$SRV_PID" 2>/dev/null || true
+            echo "=== Server Log Tail ==="
+            tail -n 20 /tmp/vu-sandbox/server.log
+          } > /tmp/vu-sandbox/smoke.log
+          cat /tmp/vu-sandbox/smoke.log
+
+      - name: Evaluate with DeepSeek & auto-file user-feedback Issue
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PERSONA: ${{ inputs.persona || '新手用户' }}
+          PERSONA: ${{ steps.persona.outputs.value }}
+          REPO: ${{ github.repository }}
         run: |
-          python3 .agents/scripts/agent_runner.py \
-            --role virtual-user \
-            --context-file /tmp/vu-sandbox/USER_GUIDE.md \
-            --out-file /tmp/vu-sandbox/feedback.md
-          if [ -s /tmp/vu-sandbox/feedback.md ]; then
-            echo "=== 虚拟用户黑盒验收报告已生成 ==="
-            head -n 30 /tmp/vu-sandbox/feedback.md
+          python3 /tmp/vu-sandbox/runner.py \
+            --prompt-file /tmp/vu-sandbox/prompt.md \
+            --guide-file /tmp/vu-sandbox/USER_GUIDE.md \
+            --smoke-log /tmp/vu-sandbox/smoke.log \
+            --persona "${PERSONA}" \
+            --repo "${REPO}" \
+            --out-file /tmp/vu-sandbox/feedback.json
+          if [ -s /tmp/vu-sandbox/feedback.json ]; then
+            cat /tmp/vu-sandbox/feedback.json
           fi
