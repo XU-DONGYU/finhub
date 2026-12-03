@@ -8,6 +8,7 @@ WT_ROOT="${WT_ROOT:-${BASE_DIR}/../${REPO_NAME}-worktrees}"
 LOG_DIR="${BASE_DIR}/.agents/logs/issue-${ISSUE_ID}"
 AGENT_CLI="${AGENT_CLI:-deepseek-harness}"
 MAX_FIX_ROUNDS="${MAX_FIX_ROUNDS:-3}"
+RUN_LOCAL_SEC="${RUN_LOCAL_SEC:-0}"
 mkdir -p "${LOG_DIR}"
 
 if ! command -v "${AGENT_CLI}" >/dev/null 2>&1; then
@@ -36,12 +37,16 @@ run_agent() {
 # 阶段 1：开发与测试架构根据同一份 Issue 验收标准并行启动（TDD/契约并行）
 run_agent "dev" "${MODEL_DEV:-deepseek-coder}" &
 PID_DEV=$!
-run_agent "qa-architect" "${MODEL_QA:-gemini-2.5-pro}" &
+run_agent "qa-architect" "${MODEL_QA:-deepseek-chat}" &
 PID_QA=$!
 
 wait "${PID_DEV}" "${PID_QA}"
 echo "开发与测试架构 PR 已就绪，日志见 ${LOG_DIR}"
 
-# 阶段 2：安全审计针对最新打开的 PR 执行独立静态+语义审查
-run_agent "security" "${MODEL_SEC:-gemini-2.5-pro}"
-echo "安全审计已完成，请查看 GitHub PR Review 状态。"
+# 阶段 2：安全审计（默认交由 Cursor 在 wt-security 中审查，设 RUN_LOCAL_SEC=1 可改为 CLI 自动审查）
+if [ "${RUN_LOCAL_SEC}" = "1" ]; then
+  run_agent "security" "${MODEL_SEC:-deepseek-reasoner}"
+  echo "安全审计已完成，请查看 GitHub PR Review 状态。"
+else
+  echo "[NEXT] 请在 Cursor 打开 ${WT_ROOT}/wt-security，引用 .agents/prompts/security.md 对 Issue #${ISSUE_ID} 关联的 PR 执行安全审查。"
+fi
