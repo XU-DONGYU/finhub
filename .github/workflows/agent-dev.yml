@@ -1,0 +1,61 @@
+name: Async Agent - Dev
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: '要处理的 ready-for-dev Issue 编号'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  dev-implement:
+    if: github.event_name != 'issues' || github.event.label.name == 'ready-for-dev'
+    name: Dev Async Implementation
+    runs-on: ubuntu-latest
+    concurrency:
+      group: agent-dev-issue-${{ github.event.issue.number || inputs.issue_number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Claim issue lock (in-progress) and prepare branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
+        run: |
+          LABELS="$(gh issue view "${ISSUE_NUM}" --json labels --jq '.labels[].name')"
+          if echo "$LABELS" | grep -qx 'in-progress'; then
+            echo "[SKIP] Issue #${ISSUE_NUM} 已被认领（in-progress），跳过重复执行。"
+            exit 0
+          fi
+          gh issue edit "${ISSUE_NUM}" --add-label "in-progress" || true
+          mkdir -p /tmp/dev-ctx
+          {
+            echo "## Issue #${ISSUE_NUM}"
+            gh issue view "${ISSUE_NUM}" --json title,body,labels
+            echo ""
+            echo "## ARCHITECTURE"
+            cat docs/technical/ARCHITECTURE.md
+          } > /tmp/dev-ctx/input.md
+      - name: Run Dev Agent
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
+        run: |
+          if [ ! -f /tmp/dev-ctx/input.md ]; then exit 0; fi
+          python3 .agents/scripts/agent_runner.py \
+            --role dev \
+            --model deepseek-chat \
+            --context-file /tmp/dev-ctx/input.md \
+            --out-file /tmp/dev-ctx/proposal.md
+          if [ -s /tmp/dev-ctx/proposal.md ]; then
+            echo "=== Dev 实现方案（可接入补丁应用与 gh pr create，分支 feat/issue-${ISSUE_NUM}）==="
+            head -n 40 /tmp/dev-ctx/proposal.md
+          fi
