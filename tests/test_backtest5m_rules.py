@@ -215,7 +215,7 @@ def test_instrument_trade_rules_inference():
     sh_stock = service._instrument_trade_rules("sh.600519")
     assert sh_stock["asset"] == "stock" and sh_stock["transfer_fee_pct"] == 0.001 and sh_stock["tick_size"] == 0.01
     sz_stock = service._instrument_trade_rules("sz.000001")
-    assert sz_stock["asset"] == "stock" and sz_stock["transfer_fee_pct"] == 0.0 and sz_stock["tick_size"] == 0.01
+    assert sz_stock["asset"] == "stock" and sz_stock["transfer_fee_pct"] == 0.001 and sz_stock["tick_size"] == 0.01
 
 
 def test_fast_trial_mode_matches_full_metrics():

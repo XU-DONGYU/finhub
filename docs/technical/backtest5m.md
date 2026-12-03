@@ -538,3 +538,6 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
   新增 `report.py`（自包含 HTML，可选 quantstats）与 `/report` 接口。
 - 新增 A 股规则黄金用例与 `scripts/crosscheck_rules.py`，
   并把 RQAlpha 对齐步骤记录在 `docs/RQALPHA-CHECKLIST.md`。
+
+## 2026-12-03 口径对齐
+- `PlateauRequest.min_oos_days` 与 `OptimizeRequest.min_oos_days` 默认值已与 `service.DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS` 对齐为 `30` 个交易日。

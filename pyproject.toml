@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27"]
+dev = ["pytest>=8", "httpx>=0.27", "beautifulsoup4>=4.12"]
 # 参数搜索：optuna TPE（缺失时自动退化为网格穷举，见 backtest5m/optimizer.py）
 optimize = ["optuna>=3.0"]
 # 绩效报告：quantstats HTML（缺失时使用内置自包含渲染器，见 backtest5m/report.py）

@@ -60,7 +60,7 @@ class PlateauRequest(BaseModel):
     window_days: int = 126
     in_sample_ratio: float = 0.70
     final_blind_days: int = 63
-    min_oos_days: int = 252
+    min_oos_days: int = 30
     primary_metric: str = "total_return_pct"
     slippage_pct: float = 0.05
     max_positions: int = 8
@@ -92,7 +92,7 @@ class OptimizeRequest(BaseModel):
     k_step: float = 0.05
     stop_losses: list[float] = Field(default_factory=lambda: [0.0, 3.0, 5.0, 8.0])
     in_sample_ratio: float = 0.70
-    min_oos_days: int = 126
+    min_oos_days: int = 30
     primary_metric: str = "total_return_pct"
     slippage_pct: float = 0.05
     max_positions: int = 8
