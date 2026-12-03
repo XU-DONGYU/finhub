@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   security-review:
+    if: github.actor == 'XU-DONGYU'
     name: Security Async PR Audit
     runs-on: ubuntu-latest
     concurrency:
