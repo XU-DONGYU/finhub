@@ -1,6 +1,8 @@
 name: Virtual User Acceptance Loop
 
 on:
+  push:
+    branches: [ main ]
   schedule:
     - cron: '0 2 * * *' # 每日 UTC 02:00（北京时间 10:00）自动执行一次黑盒验收
   workflow_dispatch:
@@ -23,23 +25,28 @@ jobs:
   virtual-user-check:
     name: Black-Box Virtual User Run
     runs-on: ubuntu-latest
+    concurrency:
+      group: agent-virtual-user
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - name: Isolate USER_GUIDE.md (zero-source sandbox)
         run: |
           mkdir -p /tmp/vu-sandbox
           cp docs/product/USER_GUIDE.md /tmp/vu-sandbox/USER_GUIDE.md
-          cp .agents/prompts/virtual-user.md /tmp/vu-sandbox/prompt.md
           echo "=== 虚拟用户沙箱仅包含 USER_GUIDE.md，禁止访问 src/ ==="
           ls -la /tmp/vu-sandbox
-      - name: Run Virtual User Agent (when API key secret is configured)
+      - name: Run Virtual User Agent
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PERSONA: ${{ inputs.persona || '新手用户' }}
         run: |
-          if [ -z "${DEEPSEEK_API_KEY}" ]; then
-            echo "未配置 DEEPSEEK_API_KEY Secret，跳过云端 LLM 推理，仅验证沙箱与手册存在性。"
-            exit 0
+          python3 .agents/scripts/agent_runner.py \
+            --role virtual-user \
+            --context-file /tmp/vu-sandbox/USER_GUIDE.md \
+            --out-file /tmp/vu-sandbox/feedback.md
+          if [ -s /tmp/vu-sandbox/feedback.md ]; then
+            echo "=== 虚拟用户黑盒验收报告已生成 ==="
+            head -n 30 /tmp/vu-sandbox/feedback.md
           fi
-          echo "已就绪：可在此步骤调用 DeepSeek API / Harness 对 /tmp/vu-sandbox/USER_GUIDE.md 执行黑盒验收并调用 gh issue create --label user-feedback。"
