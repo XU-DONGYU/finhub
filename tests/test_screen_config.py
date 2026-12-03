@@ -114,7 +114,7 @@ def test_indicator_windows_match_legacy():
 
 # ------------------------------------------------------------------ 模块纯度
 def test_core_modules_have_no_banned_imports():
-    core = Path(__file__).resolve().parents[1] / "finhub" / "core"
+    core = Path(__file__).resolve().parents[1] / "src" / "finhub" / "core"
     names = ("indicators_stats.py", "screen_rules.py", "screen_config.py", "cb_engine.py")
     banned = ("pandas", "statsmodels", "fastapi", "requests", "sqlite3")
     for name in names:

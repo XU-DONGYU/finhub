@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB = ROOT / "finhub" / "web"
+WEB = ROOT / "src" / "finhub" / "web"
 PAGE = WEB / "static" / "js" / "pages" / "backtest.js"
 API = WEB / "static" / "js" / "api.js"
 CSS = WEB / "static" / "css" / "app.css"

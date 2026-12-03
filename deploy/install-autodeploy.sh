@@ -4,7 +4,7 @@
 #   sudo bash deploy/install-autodeploy.sh          # 安装并启用
 #   sudo bash deploy/install-autodeploy.sh --disable # 停止并禁用定时器
 #
-# 安装后：main 分支有新提交 → 60 秒内自动部署；失败自动回滚（见 docs/OPERATIONS.md）。
+# 安装后：main 分支有新提交 → 60 秒内自动部署；失败自动回滚（见 docs/technical/DEPLOYMENT.md）。
 set -euo pipefail
 
 REPO="${FINHUB_REPO:-/srv/finhub}"

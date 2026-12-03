@@ -1,0 +1,9 @@
+# 仓库核心规则与工作流仅允许人类维护者审批合并，防止 Agent 篡改门禁
+/.github/                @XU-DONGYU
+/AGENTS.md               @XU-DONGYU
+
+# 业务代码、测试与手册路径归属
+/src/                    @XU-DONGYU
+/tests/                  @XU-DONGYU
+/docs/product/           @XU-DONGYU
+/docs/technical/         @XU-DONGYU

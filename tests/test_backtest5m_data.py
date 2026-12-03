@@ -18,7 +18,7 @@ from test_backtest5m_helpers import (  # noqa: E402
 
 from finhub.backtest5m import data  # noqa: E402
 
-PACKAGE_DIR = Path(__file__).resolve().parents[1] / "finhub" / "backtest5m"
+PACKAGE_DIR = Path(__file__).resolve().parents[1] / "src" / "finhub" / "backtest5m"
 
 
 @pytest.fixture(autouse=True)

@@ -54,8 +54,8 @@ class CodeFormatError(ValueError):
 
 
 def project_root() -> Path:
-    """返回项目根目录（``finhub/backtest5m/data.py`` 的上三级）。"""
-    return Path(__file__).resolve().parents[2]
+    """返回项目根目录（``src/finhub/backtest5m/data.py`` 的上四级）。"""
+    return Path(__file__).resolve().parents[3]
 
 
 def cache_path() -> Path:

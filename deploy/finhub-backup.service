@@ -7,5 +7,5 @@ User=ubuntu
 Group=ubuntu
 WorkingDirectory=/srv/finhub
 EnvironmentFile=/etc/finhub/finhub.env
-Environment=PYTHONPATH=/srv/finhub
+Environment=PYTHONPATH=/srv/finhub/src
 ExecStart=/srv/finhub/.venv/bin/python -m finhub.cli backup

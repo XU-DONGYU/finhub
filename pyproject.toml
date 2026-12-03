@@ -28,8 +28,10 @@ report = ["quantstats>=0.0.60"]
 crosscheck = ["rqalpha>=6.4"]
 
 [tool.setuptools.packages.find]
+where = ["src"]
 include = ["finhub*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 addopts = "-q"

@@ -72,17 +72,19 @@ python -m venv .venv
 .venv/bin/python -m pytest -q
 ```
 
-## 架构 / API
+## 架构 / API / 手册
 
-- `docs/ARCHITECTURE.md`
-- `docs/ARCHITECTURE.svg`（可重生成：`python scripts/gen_architecture.py`）
-- `docs/TECH-ARCHITECTURE.md`（技术架构导读：分层/数据流/开源项目/术语表）
-- `docs/API.md`
-- `docs/METRIC-SOURCES.md`（跨页面指标来源与单位）
-- `docs/backtest5m.md`（独立 5 分钟回测口径）
-- `docs/RQALPHA-CHECKLIST.md`（A 股规则与 RQAlpha 对齐清单）
-- `docs/OPERATIONS.md`
-- 代码模块边界：`finhub/api` → `finhub/services` → `finhub/core` → `finhub/parsing` / `finhub/sources` → `finhub/db`。
+- `docs/product/PRD.md` & `docs/product/USER_GUIDE.md` & `docs/product/ROADMAP.md`
+- `docs/technical/ARCHITECTURE.md`
+- `docs/technical/ARCHITECTURE.svg`（可重生成：`python scripts/gen_architecture.py`）
+- `docs/technical/TECH-ARCHITECTURE.md`（技术架构导读：分层/数据流/开源项目/术语表）
+- `docs/technical/API_SPEC.md`
+- `docs/technical/METRIC-SOURCES.md`（跨页面指标来源与单位）
+- `docs/technical/backtest5m.md`（独立 5 分钟回测口径）
+- `docs/technical/RQALPHA-CHECKLIST.md`（A 股规则与 RQAlpha 对齐清单）
+- `docs/technical/DEPLOYMENT.md`
+- `docs/reports/qa-summary.md` & `docs/reports/security-audit.md`
+- 代码模块边界：`src/finhub/api` → `src/finhub/services` → `src/finhub/core` → `src/finhub/parsing` / `src/finhub/sources` → `src/finhub/db`。
 
 ## 免责声明
 

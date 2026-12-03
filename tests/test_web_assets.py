@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-WEB = Path(__file__).resolve().parents[1] / "finhub" / "web"
+WEB = Path(__file__).resolve().parents[1] / "src" / "finhub" / "web"
 INDEX = WEB / "index.html"
 CSS = WEB / "static" / "css" / "app.css"
 JS_DIR = WEB / "static" / "js"

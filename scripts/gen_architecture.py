@@ -21,7 +21,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCS = ROOT / "docs"
+DOCS = ROOT / "docs" / "technical"
 
 WIDTH, HEIGHT = 1480, 910
 FONT = "'Microsoft YaHei','Noto Sans SC','PingFang SC',sans-serif"

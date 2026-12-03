@@ -1,6 +1,6 @@
 [Unit]
 Description=finhub auto deploy (poll GitHub origin/main, backup, restart, smoke, auto rollback)
-Documentation=file:///srv/finhub/docs/OPERATIONS.md
+Documentation=file:///srv/finhub/docs/technical/DEPLOYMENT.md
 After=network-online.target finhub.service
 Wants=network-online.target
 

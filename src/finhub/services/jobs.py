@@ -33,7 +33,7 @@ STALE_JOB_MINUTES = 30
 
 
 def _project_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    return Path(__file__).resolve().parents[3]
 
 
 def cleanup_stale_running_jobs(repos: Repos, max_age_minutes: int = STALE_JOB_MINUTES) -> int:
@@ -124,7 +124,7 @@ def request_job(name: str, *, repos: Repos, settings: Settings, trigger: str = "
     env = dict(os.environ)
     env["FINHUB_JOB_ID"] = str(job_id)
     env["FINHUB_JOB_NAME"] = name
-    env["PYTHONPATH"] = str(_project_root())
+    env["PYTHONPATH"] = str(_project_root() / "src")
     try:
         log_file = open(log_path, "ab")
         try:
