@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   qa-review:
+    if: github.actor == 'XU-DONGYU'
     name: QA Async PR Review
     runs-on: ubuntu-latest
     concurrency:

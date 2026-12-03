@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   pm-triage:
-    if: github.event_name != 'issues' || github.event.label.name == 'user-feedback'
+    if: github.actor == 'XU-DONGYU' && (github.event_name != 'issues' || github.event.label.name == 'user-feedback')
     name: PM Async Triage & Planning
     runs-on: ubuntu-latest
     concurrency:
