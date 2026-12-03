@@ -1,10 +1,7 @@
-name: Async Agent - PM
+name: Async Agent - PM (Manual Fallback; Primary = Cursor)
 
 on:
-  issues:
-    types: [labeled]
-  schedule:
-    - cron: '0 1 * * *' # 每日 UTC 01:00 异步巡检 user-feedback Issues
+  # PM 角色由本地 Cursor（wt-pm）接管；此处仅保留手动兜底触发，避免自动消耗 DEEPSEEK_API_KEY
   workflow_dispatch:
 
 permissions:
@@ -35,7 +32,7 @@ jobs:
           } > /tmp/pm-ctx/input.md
       - name: Run PM Agent
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 .agents/scripts/agent_runner.py \
