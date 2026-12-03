@@ -268,7 +268,7 @@ def test_grid_page_embedded_5m_backtest():
     assert "mountBacktest(" in grid, "网格分析页缺少整合的 5 分钟回测工作台"
     assert "getSharedParams" in grid and "getSharedParams" in bt
     assert "backtest5mRun(" in api_js
-    assert "参数高原与 TPE 搜索请按需点击运行" in grid
+    assert "来自参数高原锁定" in grid and "来自 TPE 参数搜索" in grid
 
 
 def test_plateau_error_copy_no_baostock_disabled_wording():
