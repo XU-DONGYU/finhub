@@ -1,7 +1,8 @@
-name: Async Agent - Security Audit (Manual Fallback; Primary = Cursor)
+name: Async Agent - Security Audit
 
 on:
-  # Security 角色由本地 Cursor（wt-security）接管；此处仅保留手动兜底触发，避免自动消耗 DEEPSEEK_API_KEY
+  pull_request:
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -15,7 +16,7 @@ permissions:
 
 jobs:
   security-review:
-    if: github.actor == 'XU-DONGYU'
+    if: github.actor == github.repository_owner
     name: Security Async PR Audit
     runs-on: ubuntu-latest
     concurrency:
@@ -23,11 +24,27 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
-      - name: Collect PR diff
+      - name: Check circuit breaker (MAX_FIX_ROUNDS=3) and collect PR diff
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUM: ${{ github.event.pull_request.number || inputs.pr_number }}
+          MAX_FIX_ROUNDS: '3'
         run: |
+          LABELS="$(gh pr view "${PR_NUM}" --json labels --jq '.labels[].name')"
+          if echo "$LABELS" | grep -qx 'needs-human-decision'; then
+            echo "[CIRCUIT BREAKER] PR #${PR_NUM} 已标记 needs-human-decision，停止自动审计。"
+            exit 0
+          fi
+
+          ROUNDS="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [SEC-AUDIT] -->"))] | length')"
+          if [ "${ROUNDS}" -ge "${MAX_FIX_ROUNDS}" ]; then
+            echo "[CIRCUIT BREAKER] 安全审计已达 ${ROUNDS} 轮（上限 ${MAX_FIX_ROUNDS}），触发熔断转交人工。"
+            gh label create "needs-human-decision" --color "d93f0b" --force >/dev/null 2>&1 || true
+            gh pr edit "${PR_NUM}" --add-label "needs-human-decision" || true
+            gh pr comment "${PR_NUM}" --body "🛑 **安全审计熔断**：本 PR 已连续审计 ${ROUNDS} 轮（达到 \`MAX_FIX_ROUNDS=${MAX_FIX_ROUNDS}\` 上限），已自动贴上 \`needs-human-decision\` 标签并停止自动重试，请人类维护者介入裁决。"
+            exit 0
+          fi
+
           mkdir -p /tmp/sec-ctx
           {
             echo "## PR #${PR_NUM} Diff"
@@ -39,10 +56,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUM: ${{ github.event.pull_request.number || inputs.pr_number }}
         run: |
+          if [ ! -f /tmp/sec-ctx/input.md ]; then exit 0; fi
           python3 .agents/scripts/agent_runner.py \
             --role security \
             --context-file /tmp/sec-ctx/input.md \
             --out-file /tmp/sec-ctx/audit.md
           if [ -s /tmp/sec-ctx/audit.md ]; then
-            gh pr comment "${PR_NUM}" --body-file /tmp/sec-ctx/audit.md
+            {
+              echo "<!-- [SEC-AUDIT] -->"
+              cat /tmp/sec-ctx/audit.md
+            } > /tmp/sec-ctx/comment.md
+            gh pr comment "${PR_NUM}" --body-file /tmp/sec-ctx/comment.md
           fi
