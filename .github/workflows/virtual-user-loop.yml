@@ -38,7 +38,7 @@ jobs:
           ls -la /tmp/vu-sandbox
       - name: Run Virtual User Agent
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PERSONA: ${{ inputs.persona || '新手用户' }}
         run: |
