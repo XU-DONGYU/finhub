@@ -2,11 +2,11 @@ name: Async Agent - Dev
 
 on:
   issues:
-    types: [labeled]
+    types: [opened, labeled]
   workflow_dispatch:
     inputs:
       issue_number:
-        description: '要处理的 ready-for-dev Issue 编号'
+        description: '要处理的 Issue 编号'
         required: true
         type: string
 
@@ -17,7 +17,11 @@ permissions:
 
 jobs:
   dev-implement:
-    if: github.event_name != 'issues' || github.event.label.name == 'ready-for-dev'
+    if: >-
+      github.actor == github.repository_owner &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.action == 'opened' && !contains(github.event.issue.labels.*.name, 'user-feedback')) ||
+       (github.event.action == 'labeled' && github.event.label.name == 'ready-for-dev'))
     name: Dev Async Implementation
     runs-on: ubuntu-latest
     concurrency:
@@ -35,6 +39,19 @@ jobs:
             echo "[SKIP] Issue #${ISSUE_NUM} 已被认领（in-progress），跳过重复执行。"
             exit 0
           fi
+
+          # 模块级互斥锁：若带有 area:* 标签，检查是否已有同模块任务正在进行
+          AREA_LABELS="$(echo "$LABELS" | grep '^area:' || true)"
+          for area in $AREA_LABELS; do
+            ACTIVE="$(gh issue list --label "in-progress" --label "$area" --state open --json number --jq '.[].number' | tr '\n' ' ')"
+            if [ -n "$ACTIVE" ]; then
+              echo "[CIRCUIT BREAKER] 模块锁 ${area} 已被 Issue #${ACTIVE} 占用，跳过并发执行以防合并冲突。"
+              gh issue comment "${ISSUE_NUM}" --body "⏸️ **模块互斥锁拦截**：当前已有同模块任务（\`${area}\` / Issue #${ACTIVE}）处于 \`in-progress\`，为避免高频合并冲突，本任务暂缓启动。"
+              exit 0
+            fi
+          done
+
+          gh label create "in-progress" --color "fbca04" --force >/dev/null 2>&1 || true
           gh issue edit "${ISSUE_NUM}" --add-label "in-progress" || true
           mkdir -p /tmp/dev-ctx
           {

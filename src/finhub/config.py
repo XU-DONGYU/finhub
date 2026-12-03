@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -27,6 +28,29 @@ def _env_float(name: str, default: float) -> float:
         return float(os.environ.get(name, str(default)))
     except ValueError:
         return default
+
+
+def ensure_bind_allowed(host: str) -> None:
+    """非回环监听必须显式打开。应用本身没有登录。"""
+    if os.environ.get("FINHUB_ALLOW_LAN", "").strip() == "1":
+        return
+    raw = (host or "").strip()
+    normalized = raw.strip("[]").lower()
+    reason = (
+        f"拒绝启动：监听地址 {raw or '(空)'} 不是回环地址。"
+        "应用没有登录，只允许 127.0.0.1、localhost 或 ::1。"
+        "若确需对局域网开放，设置 FINHUB_ALLOW_LAN=1。"
+    )
+    if normalized in {"localhost", "127.0.0.1", "::1"}:
+        return
+    try:
+        ip = ipaddress.ip_address(normalized)
+    except ValueError as exc:
+        raise SystemExit(reason) from exc
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if not ip.is_loopback:
+        raise SystemExit(reason)
 
 
 def _env_bool(name: str, default: bool) -> bool:

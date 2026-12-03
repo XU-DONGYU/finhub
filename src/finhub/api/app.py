@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
-from ..config import get_settings
+from ..config import ensure_bind_allowed, get_settings
 from ..errors import FinHubError
 from ..logging import configure_logging
 from .deps import get_db, get_repos
@@ -55,6 +55,7 @@ def _index_html(token: str) -> str:
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    ensure_bind_allowed(settings.host)
     configure_logging(settings.log_level)
 
     @asynccontextmanager
