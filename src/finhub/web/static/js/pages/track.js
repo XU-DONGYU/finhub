@@ -11,6 +11,7 @@ import {
 } from '../format.js';
 import {
   sectionCard, stateLoading, stateEmpty, stateError, dataTable, badge, setGlobalDates, sourceFoot,
+  inlineNotice,
 } from '../ui.js';
 import { mainForceTrendChart } from '../charts.js';
 import { memoryFor } from '../memory.js';
@@ -25,6 +26,8 @@ const DETAIL_TABS = [
   { key: 'etf', label: 'ETF 申赎归因' },
   { key: 'dragon', label: '龙虎榜席位' },
 ];
+
+const SYNC_EMPTY_HINT = '当前数据库还没有 ETF 份额或龙虎榜同步记录。请前往「数据与任务」（#/ops）执行「主力追踪同步 / 全量同步」，或在命令行运行 python -m finhub.cli sync track 后刷新。';
 
 function signedYi(value) {
   if (!isNum(value)) return MISSING;
@@ -116,15 +119,54 @@ export function mount(root, ctx) {
     return !arr(state.data.dates).length && !arr(state.data.forces).length;
   }
 
+  // 语义别名：四个区块统一用「空态」概念，避免与接口异常混淆。
+  function isEmptyMainForce() {
+    return notSynced();
+  }
+
   function syncEmptyState() {
     return stateEmpty(
       '尚未同步主力追踪数据',
-      '当前数据库还没有 ETF 申赎或龙虎榜数据。请前往「数据与任务」运行「主力追踪同步 / 全量同步」，或在命令行运行 python -m finhub.cli sync track 后刷新。',
+      SYNC_EMPTY_HINT,
       [
         { label: '前往数据与任务', action: 'goto-ops', kind: 'primary' },
         { label: '重新加载', action: 'retry' },
       ],
     );
+  }
+
+  // 单源同步状态由后端 sources 显式给出；旧响应没有该字段时不做缺失判断。
+  function sourceFlags() {
+    const raw = isObj(state.data && state.data.sources) ? state.data.sources : null;
+    if (!raw) return null;
+    return { etf: raw.etf !== false, dragon: raw.dragon !== false };
+  }
+
+  function missingSourceLabel() {
+    const flags = sourceFlags();
+    if (!flags || !state.data || notSynced()) return '';
+    const missing = [];
+    if (!flags.etf) missing.push('ETF 份额');
+    if (!flags.dragon) missing.push('龙虎榜');
+    return missing.join('、');
+  }
+
+  function sourceNotice() {
+    const missing = missingSourceLabel();
+    if (!missing) return '';
+    return inlineNotice(
+      '当前仅同步了部分数据源：<b>' + esc(missing) + '</b> 尚未同步，相关主力卡片与明细可能为空，请前往「数据与任务」（#/ops）补齐同步。',
+      'warn',
+    );
+  }
+
+  // 仅依赖单一数据源的主力：缺失时显示未同步，而不是把 0 当成真实净流向。
+  function forceSourceMissing(forceId) {
+    const flags = sourceFlags();
+    if (!flags) return false;
+    if (forceId === 'national_team' || forceId === 'bank_insurer') return !flags.etf;
+    if (forceId === 'hot_money') return !flags.dragon;
+    return false;
   }
 
   function renderToolbar() {
@@ -207,7 +249,7 @@ export function mount(root, ctx) {
   function renderForces() {
     const el = root.querySelector('#tf-forces');
     if (!el) return;
-    if (notSynced()) {
+    if (isEmptyMainForce()) {
       el.innerHTML = sectionCard({ title: '四大主力动向总览', body: syncEmptyState() });
       return;
     }
@@ -227,11 +269,20 @@ export function mount(root, ctx) {
 
     const cardsHtml = '<div class="tf-force-grid">' + forces.map((f) => {
       const selected = state.selectedForce === f.id;
-      const netCls = toneClass(f.net_amount);
-      const p5Cls = toneClass(f.prev_5d_amount);
+      const sourceMissing = forceSourceMissing(f.id);
+      const netCls = sourceMissing ? '' : toneClass(f.net_amount);
+      const p5Cls = sourceMissing ? '' : toneClass(f.prev_5d_amount);
       const breakdownParts = [];
       if (f.id !== 'hot_money') breakdownParts.push('ETF ' + signedYi(f.etf_amount) + '亿');
       if (f.id === 'institution' || f.id === 'hot_money') breakdownParts.push('龙虎榜 ' + signedYi(f.dt_amount) + '亿');
+      const statusBadge = sourceMissing
+        ? badge('数据源未同步', 'warn')
+        : badge(f.status_tag || '平稳', statusTone(f.status_tag));
+      const netValue = sourceMissing ? MISSING : esc(signedYi(f.net_amount));
+      const prevValue = sourceMissing ? MISSING : esc(signedYi(f.prev_5d_amount));
+      const foot = sourceMissing
+        ? '<span>需同步 ' + esc(missingSourceLabel()) + ' 后展示</span><span>—</span>'
+        : '<span>' + esc(breakdownParts.join(' · ')) + '</span><span>活跃 ' + int(f.active_count || 0) + ' 标的</span>';
       return (
         '<button type="button" class="tf-force-card' + (selected ? ' is-selected' : '') +
         '" data-force="' + esc(f.id) + '" style="--force-color:' + esc(f.color) + '" aria-pressed="' + (selected ? 'true' : 'false') + '">' +
@@ -240,27 +291,24 @@ export function mount(root, ctx) {
         '      <div class="tf-force-name">' + esc(f.name) + '</div>' +
         '      <div class="tf-force-inst">' + esc(f.institutions) + '</div>' +
         '    </div>' +
-        badge(f.status_tag || '平稳', statusTone(f.status_tag)) +
+        statusBadge +
         '  </div>' +
         '  <div class="tf-force-mid">' +
-        '    <div class="tf-force-val mono ' + netCls + '">' + esc(signedYi(f.net_amount)) + '<span>亿元</span></div>' +
-        '    <div class="tf-force-5d">近5日 <b class="mono ' + p5Cls + '">' + esc(signedYi(f.prev_5d_amount)) + '亿</b></div>' +
+        '    <div class="tf-force-val mono ' + netCls + '">' + netValue + '<span>亿元</span></div>' +
+        '    <div class="tf-force-5d">近5日 <b class="mono ' + p5Cls + '">' + prevValue + '亿</b></div>' +
         '  </div>' +
-        '  <div class="tf-force-foot">' +
-        '    <span>' + esc(breakdownParts.join(' · ')) + '</span>' +
-        '    <span>活跃 ' + int(f.active_count || 0) + ' 标的</span>' +
-        '  </div>' +
+        '  <div class="tf-force-foot">' + foot + '</div>' +
         '</button>'
       );
     }).join('') + '</div>';
 
-    el.innerHTML = cardsHtml;
+    el.innerHTML = sourceNotice() + cardsHtml;
   }
 
   function renderTrend() {
     const el = root.querySelector('#tf-trend');
     if (!el) return;
-    if (notSynced()) {
+    if (isEmptyMainForce()) {
       el.innerHTML = sectionCard({ title: '主力资金趋势', body: syncEmptyState() });
       return;
     }
@@ -272,8 +320,15 @@ export function mount(root, ctx) {
       el.innerHTML = sectionCard({ title: '主力资金趋势', body: stateLoading('正在加载趋势图…', 'chart') });
       return;
     }
-    const series = isObj(state.data && state.data.series) ? state.data.series : {};
     const def = activeForceDef();
+    if (def && forceSourceMissing(def.id)) {
+      el.innerHTML = sectionCard({
+        title: `${def.short_name} · 资金流向趋势`,
+        body: stateEmpty('该主力数据源尚未同步', '请前往「数据与任务」（#/ops）补齐同步后刷新，避免把缺失数据误读为 0。'),
+      });
+      return;
+    }
+    const series = isObj(state.data && state.data.series) ? state.data.series : {};
     const chart = mainForceTrendChart({
       dates: arr(series.dates),
       forces: isObj(series.forces) ? series.forces : {},
@@ -287,7 +342,7 @@ export function mount(root, ctx) {
       subtitle: def
         ? `近 ${state.days} 个交易日累计曲线与每日净流向柱`
         : `近 ${state.days} 个交易日窗口累计净流入对比（亿元）`,
-      body: chart.html,
+      body: sourceNotice() + chart.html,
       foot: state.data && state.data.date ? sourceFoot({ as_of: state.data.date, source: 'etf_flow+fuyao' }) : '',
     });
   }
@@ -295,12 +350,16 @@ export function mount(root, ctx) {
   function renderClues() {
     const el = root.querySelector('#tf-clues');
     if (!el) return;
-    if (notSynced()) {
+    if (isEmptyMainForce()) {
       el.innerHTML = sectionCard({ title: '主力异动线索流', body: syncEmptyState() });
       return;
     }
     if (state.loading && !state.data) {
       el.innerHTML = sectionCard({ title: '主力异动线索流', body: stateLoading('正在整理异动线索…', 'list') });
+      return;
+    }
+    if (state.error && !state.data) {
+      el.innerHTML = sectionCard({ title: '主力异动线索流', body: stateError(state.error, 'main-force', '线索加载失败') });
       return;
     }
     const allClues = arr(state.data && state.data.clues);
@@ -310,6 +369,7 @@ export function mount(root, ctx) {
     const items = filtered.slice(0, 12);
     const def = activeForceDef();
 
+    const missing = missingSourceLabel();
     const body = items.length
       ? '<div class="tf-clue-list">' + items.map((c) => (
         '<div class="tf-clue-item">' +
@@ -328,24 +388,30 @@ export function mount(root, ctx) {
           : '') +
         '</div>'
       )).join('') + '</div>'
-      : stateEmpty('当前筛选下暂无异动线索', '可点击“查看全部主力”或切换其他交易日。');
+      : (missing
+        ? stateEmpty('部分数据源尚未同步', `当前仅同步了部分数据源（${missing} 尚未同步），暂无可展示的异动线索。请前往 #/ops 补齐同步。`)
+        : stateEmpty('当前筛选下暂无异动线索', '可点击“查看全部主力”或切换其他交易日。'));
 
     el.innerHTML = sectionCard({
       title: def ? `${def.short_name} · 异动线索` : '主力异动线索流',
       subtitle: `共 ${filtered.length} 条（融合 ETF 异常申赎与龙虎榜大额席位）`,
-      body,
+      body: sourceNotice() + body,
     });
   }
 
   function renderDetails() {
     const el = root.querySelector('#tf-details');
     if (!el) return;
-    if (notSynced()) {
+    if (isEmptyMainForce()) {
       el.innerHTML = sectionCard({ title: '标的明细下钻', body: syncEmptyState() });
       return;
     }
     if (state.loading && !state.data) {
       el.innerHTML = sectionCard({ title: '标的明细下钻', body: stateLoading('正在加载明细…', 'table') });
+      return;
+    }
+    if (state.error && !state.data) {
+      el.innerHTML = sectionCard({ title: '标的明细下钻', body: stateError(state.error, 'main-force', '明细加载失败') });
       return;
     }
     if (!state.data) {
@@ -364,6 +430,7 @@ export function mount(root, ctx) {
 
     let tableHtml = '';
     let count = 0;
+    const flags = sourceFlags();
 
     if (state.detailTab === 'etf') {
       let rows = arr(state.data.etf_items).slice();
@@ -411,7 +478,9 @@ export function mount(root, ctx) {
         },
       ];
       tableHtml = dataTable(columns, rows, {
-        emptyHtml: stateEmpty('没有符合条件的 ETF 记录', '尝试清空搜索词或切换主力筛选。'),
+        emptyHtml: flags && !flags.etf
+          ? stateEmpty('ETF 份额数据源尚未同步', '请前往 #/ops 执行「主力追踪同步 / 全量同步」后刷新。')
+          : stateEmpty('没有符合条件的 ETF 记录', '尝试清空搜索词或切换主力筛选。'),
       });
     } else {
       let rows = arr(state.data.dragon_items).slice();
@@ -459,12 +528,14 @@ export function mount(root, ctx) {
         },
       ];
       tableHtml = dataTable(columns, rows.slice(0, 60), {
-        emptyHtml: stateEmpty(
-          state.selectedForce === 'national_team' || state.selectedForce === 'bank_insurer'
-            ? '国家队与银行/险资主要通过宽基 ETF 追踪，龙虎榜席位对应机构与游资。'
-            : '没有符合条件的龙虎榜记录',
-          '可切换至“ETF 申赎归因”标签或点击“查看全部主力”。',
-        ),
+        emptyHtml: flags && !flags.dragon
+          ? stateEmpty('龙虎榜数据源尚未同步', '请前往 #/ops 执行「龙虎榜同步 / 全量同步」后刷新。')
+          : stateEmpty(
+            state.selectedForce === 'national_team' || state.selectedForce === 'bank_insurer'
+              ? '国家队与银行/险资主要通过宽基 ETF 追踪，龙虎榜席位对应机构与游资。'
+              : '没有符合条件的龙虎榜记录',
+            '可切换至“ETF 申赎归因”标签或点击“查看全部主力”。',
+          ),
       });
     }
 
@@ -472,7 +543,7 @@ export function mount(root, ctx) {
       title: '标的明细下钻',
       subtitle: `当前展示 ${count} 条记录（按资金规模绝对值降序）`,
       actions: searchHtml,
-      body: tableHtml,
+      body: sourceNotice() + tableHtml,
     });
 
     const searchInput = el.querySelector('#tf-search');

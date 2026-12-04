@@ -303,16 +303,28 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
 空态契约（与 `/screener/items` 的 `has_run=false` 同口径）：
 
 - 刚 `initdb`、`etf_flow_day` 与 `dragon_tiger_day` 都没有任何日期时，返回 **HTTP 200**
-  （不再是 503 `DATA_UNAVAILABLE`），`data.has_sync=false`、`data.has_data=false`
-  （两者同源同值，`has_data` 为兼容 Issue #76 客户端的等价别名）、`data.date=null`，
+  （不再是 503 `DATA_UNAVAILABLE`），`data.has_sync=false`（`has_data` 为同义兼容字段，
+  同值）、`data.sources={"etf":false,"dragon":false}`、`data.date=null`，
   `dates` / `forces` / `clues` / `etf_items` / `dragon_items` 为空数组；
   `series.dates=[]`、`series.forces.<id>=[]`、`series.benchmark.close/ret=[]`，
-  `meta.as_of=null`。`definitions` 仍返回四大主力的静态定义，便于页面展开方法论。
+  `meta.as_of=null`。`definitions` 仍返回四大主力的静态定义（深拷贝，不与核心模块常量
+  共享引用），便于页面展开方法论。
 - 只要 `etf_flow_day` 或 `dragon_tiger_day` 任一存在数据，即返回 `has_sync=true` /
   `has_data=true`，其余字段与旧契约一致；`date` 为所选交易日或最新可用交易日。
-- 前端 `#/track` 依据 `has_sync=false`（或兼容别名 `has_data=false`）展示「尚未同步
-  主力追踪数据」空态，并引导到 `#/ops` 或 `python -m finhub.cli sync track`；只有真实
-  的读库/上游异常才显示「主力数据加载失败」「趋势加载失败」。
+  `data.sources` 显式标记两个来源的可用性：
+
+  ```json
+  {"has_sync": true, "has_data": true, "sources": {"etf": true, "dragon": false}}
+  ```
+
+  单源缺失时缺失来源对应的 `etf_items` 或 `dragon_items` / `hot_money_items` 为空数组；
+  前端必须依据 `sources` 对仅依赖缺失来源的主力卡片（ETF 缺失时 `national_team` /
+  `bank_insurer`，龙虎榜缺失时 `hot_money`）及明细 tab 显示「数据源尚未同步」，不得把
+  缺失数据渲染成 `0.00 亿元` 或普通空列表。
+- 前端 `#/track` 依据 `has_sync=false`（兼容 `has_data=false`）展示「尚未同步主力追踪数据」
+  空态与 `#/ops` 同步入口（含 `python -m finhub.cli sync track` 指引）；只有真实的读库/
+  上游异常才按区块显示「主力数据加载失败」「趋势加载失败」「线索加载失败」「明细加载失败」，
+  不会把故障误写成「当前筛选下暂无异动线索」。
 
 ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 个合格日的稳健 z；
 `signal=L1` 单只异动，`group_l2=true` 组异动。金额不是机构披露，只是推断线索。

@@ -1,9 +1,9 @@
-"""主力追踪空态契约：`has_sync` / `has_data` 区分空库与真正异常。
+"""主力追踪空态/单源契约：`has_sync` 区分空库与异常，`sources` 标记单源缺失。
 
 `initdb` 后从未同步 ETF 申赎/龙虎榜时，`GET /api/v1/track/main-force` 必须返回
-HTTP 200 + `has_sync=false` / `has_data=false` 的结构化空态（与 `/screener/items`
-的 `has_run=false` 同口径），页面据此展示「尚未同步主力追踪数据」引导，而不是
-503 错误驾驶舱。
+HTTP 200 + `has_sync=false` 的结构化空态（与 `/screener/items` 的 `has_run=false`
+同口径），页面据此展示「尚未同步主力追踪数据」引导，而不是 503 错误驾驶舱。
+`has_data` 保留为同义兼容字段；只有两源均空时为 false，单源缺失由 `sources` 表达。
 """
 from __future__ import annotations
 
@@ -61,9 +61,14 @@ def _seed_dragon_tiger(repos) -> None:
         "all",
         {
             "trade_date": "2026-11-24",
+            "count": 1,
+            "stock_count": 1,
             "stock_items": [
                 {"code": "300750", "name": "宁德时代", "net_buy": 2.5e8, "org_net_buy": 1.8e8,
                  "hot_money_net_buy": 0.7e8, "change_pct": 5.2, "reason": "日涨幅达15%"},
+            ],
+            "hot_money_items": [
+                {"code": "300750", "name": "宁德时代", "hot_money_net_buy": 0.7e8},
             ],
         },
     )
@@ -77,6 +82,7 @@ def test_main_force_payload_empty_db_returns_structured_empty_state(client):
 
     assert payload["has_sync"] is False
     assert payload["has_data"] is False
+    assert payload["sources"] == {"etf": False, "dragon": False}
     assert payload["date"] is None
     assert payload["dates"] == []
     assert payload["forces"] == []
@@ -104,6 +110,7 @@ def test_main_force_api_empty_db_returns_200_empty_contract(client):
     data = body["data"]
     assert data["has_sync"] is False
     assert data["has_data"] is False
+    assert data["sources"] == {"etf": False, "dragon": False}
     assert data["date"] is None
     assert data["forces"] == []
     assert data["dates"] == []
@@ -124,6 +131,7 @@ def test_main_force_api_etf_synced_has_sync_true(client):
     data = response.json()["data"]
     assert data["has_sync"] is True
     assert data["has_data"] is True
+    assert data["sources"] == {"etf": True, "dragon": False}
     assert data["date"] == "2026-11-24"
     assert data["series"]["dates"] == ["2026-11-21", "2026-11-24"]
     assert len(data["forces"]) == 4
@@ -131,6 +139,9 @@ def test_main_force_api_etf_synced_has_sync_true(client):
     assert by_id["national_team"]["net_amount"] == 20e8
     assert data["etf_items"]
     assert data["clues"]
+    # 仅 ETF 时龙虎榜来源显式缺失，不能把空明细伪装成正常数据。
+    assert data["dragon_items"] == []
+    assert data["hot_money_items"] == []
 
 
 def test_main_force_payload_dragon_tiger_only_has_sync_true(client):
@@ -142,11 +153,68 @@ def test_main_force_payload_dragon_tiger_only_has_sync_true(client):
 
     assert payload["has_sync"] is True
     assert payload["has_data"] is True
+    assert payload["sources"] == {"etf": False, "dragon": True}
     assert payload["date"] == "2026-11-24"
     assert len(payload["forces"]) == 4
+    assert payload["etf_items"] == []
     assert payload["dragon_items"]
+    assert payload["hot_money_items"]
     # 龙虎榜机构/游资大额席位应进入统一线索流。
     assert {c["force_id"] for c in payload["clues"]} >= {"institution", "hot_money"}
+
+
+def test_main_force_empty_then_sync_then_has_sync(client):
+    """空态 -> 同步 -> 有数据：has_sync/has_data 与 date 随同步状态翻转。"""
+    http, repos = client
+
+    before = http.get("/api/v1/track/main-force").json()["data"]
+    assert before["has_sync"] is False
+    assert before["has_data"] is False
+    assert before["date"] is None
+    assert before["sources"] == {"etf": False, "dragon": False}
+
+    _seed_etf_flow(repos)
+
+    after = http.get("/api/v1/track/main-force").json()["data"]
+    assert after["has_sync"] is True
+    assert after["has_data"] is True
+    assert after["date"] == "2026-11-24"
+    assert after["sources"] == {"etf": True, "dragon": False}
+
+
+def test_main_force_definitions_are_deep_copied_in_empty_and_data_paths(client):
+    """返回的 definitions 不能与核心模块常量共享可变对象。"""
+    _http, repos = client
+    from finhub.core.main_force import FORCE_DEFINITIONS
+    from finhub.services import tracking
+
+    original = FORCE_DEFINITIONS[0]["name"]
+
+    empty_payload = tracking.main_force_payload(repos)
+    empty_payload["definitions"][0]["name"] = "被测试修改"
+    assert FORCE_DEFINITIONS[0]["name"] == original
+
+    _seed_etf_flow(repos)
+    data_payload = tracking.main_force_payload(repos)
+    data_payload["definitions"][0]["name"] = "再次被测试修改"
+    assert FORCE_DEFINITIONS[0]["name"] == original
+
+
+def test_main_force_api_real_failure_still_returns_503(client, monkeypatch):
+    http, _repos = client
+    from finhub.errors import DataUnavailableError
+    from finhub.services import tracking
+
+    def boom(*_args, **_kwargs):
+        raise DataUnavailableError("数据库读取失败")
+
+    monkeypatch.setattr(tracking, "main_force_payload", boom)
+    response = http.get("/api/v1/track/main-force?days=20")
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "DATA_UNAVAILABLE"
 
 
 def test_track_page_renders_not_synced_empty_state():
@@ -161,6 +229,26 @@ def test_track_page_renders_not_synced_empty_state():
     assert "location.hash = '#/ops'" in js
     # 四个区块都复用同一空态引导，而非各自渲染错误态。
     assert js.count("syncEmptyState()") >= 5
-    # 真正的接口异常仍保留原有错误提示。
+    # 真正的接口异常仍保留原有错误提示，线索/明细区块不再伪装成空列表。
     assert "主力数据加载失败" in js
     assert "趋势加载失败" in js
+    assert "线索加载失败" in js
+    assert "明细加载失败" in js
+
+
+def test_track_js_empty_state_branch_priority():
+    text = TRACK_JS.read_text(encoding="utf-8")
+
+    # data 为 null（加载失败）时不得误判为空态/未同步。
+    assert "if (!state.data) return false;" in text
+
+    forces = text[text.index("function renderForces()"):text.index("function renderTrend()")]
+    # 空态优先于「暂无数据」兜底；故障态在 data 为 null 时由 isEmptyMainForce 放行。
+    assert "if (isEmptyMainForce())" in forces
+    assert forces.index("if (isEmptyMainForce())") < forces.index("if (!forces.length)")
+
+    # 单源缺失必须有显式分支，避免空白卡片/明细被当成 0。
+    assert "sources" in text
+    assert "数据源未同步" in text
+    assert "ETF 份额数据源尚未同步" in text
+    assert "龙虎榜数据源尚未同步" in text
