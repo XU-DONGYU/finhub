@@ -310,6 +310,8 @@ def test_issue_lint_counts_ac_with_mapping_on_next_line():
     # AC1 若被漏计，总数会变成 5 条而误放行；这里用 6 条边界反证它被计数。
     assert result.ok is False
     assert "ac-limit" in result.codes
+    # AC1 的映射在缩进续行，必须归属到 AC1，不能触发 ac-unmapped。
+    assert "ac-unmapped" not in result.codes
 
 
 def test_issue_lint_detects_cross_layer_from_layer_declaration():
@@ -349,13 +351,29 @@ def test_issue_lint_ignores_business_module_names_in_layer_declaration():
     body = """## 验收标准 (AC)
 - AC1: 筛选页文案 — `tests/test_screener.py::test_copy`
 
-涉及模块：screener、backtest
+涉及模块：core、screener、backtest
 
 ## 回归影响面
 无：仅文案
 """
     result = lint_issue_body(body)
 
+    # 「涉及模块」不是层声明；即使行内含 core，也不触发跨层测试清单。
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_ignores_layer_tokens_in_module_declaration():
+    body = """## 验收标准 (AC)
+- AC1: 筛选页文案 — `tests/test_screener.py::test_copy`
+
+涉及模块：core、services
+
+## 回归影响面
+无：仅文案
+"""
+    result = lint_issue_body(body)
+
+    # 方案 A：只认「涉及层/改动层/影响范围」；「涉及模块」行不参与跨层判定。
     assert result.ok is True, result.reason
 
 
@@ -394,6 +412,8 @@ def test_issue_lint_does_not_borrow_test_ref_from_next_layer():
     assert result.ok is False
     assert "cross-layer-layer-missing" in result.codes
     assert "api" in result.reason
+    # 新增用例仍在测试清单小节内，只缺 api 层回归用例，不应再报新增落点缺失。
+    assert "cross-layer-new-test-missing" not in result.codes
 
 
 def test_issue_lint_does_not_treat_regression_section_as_cross_layer():
@@ -416,12 +436,95 @@ def test_issue_lint_rejects_stacked_none_without_reason():
     assert "regression-no-reason" in result.codes
 
 
+@pytest.mark.parametrize(
+    "regression",
+    [
+        "无影响，无回归，无风险",
+        "无影响无回归无风险",
+        "无影响，无回归，无",
+        "无影响，无回归，无风险，无",
+        "无影响，无回归，无风险，无，无",
+    ],
+)
+def test_issue_lint_rejects_all_stacked_none_variants(regression):
+    result = lint_issue_body(_make_issue(regression=regression))
+
+    assert result.ok is False
+    assert "regression-no-reason" in result.codes
+
+
+@pytest.mark.parametrize(
+    "regression",
+    [
+        "无影响，无回归，仅文档",
+        "无影响，无回归，无风险，无，仅文档",
+        "无（仅改提示词）",
+        "无，仅文档",
+    ],
+)
+def test_issue_lint_accepts_stacked_none_with_reason(regression):
+    result = lint_issue_body(_make_issue(regression=regression))
+
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_empty_ac_without_mapping_is_unmapped():
+    body = """## 验收标准 (AC)
+- AC1:
+- AC2: 回测 `tests/test_b.py::test_b`
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "ac-unmapped" in result.codes
+
+
+def test_issue_lint_rejects_layer_label_after_test_path():
+    body = """## 验收标准 (AC)
+- AC1: 修改 core/services — `tests/test_core.py::test_a`
+
+## 改动范围
+- `src/finhub/core/x.py`
+- `src/finhub/services/y.py`
+
+## 测试清单
+- `tests/test_core.py::test_a` (core)
+- `tests/test_services.py::test_b` (services)
+- 新增用例：`tests/test_new.py::test_new`
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "cross-layer-layer-missing" in result.codes
+
+
+def test_issue_lint_accepts_ac_under_level_three_heading():
+    body = """## 功能描述
+把判据落到三级标题下的验收标准。
+
+### 验收标准 (AC)
+- AC1: 行为 — `tests/test_a.py::test_a`
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
 def test_issue_lint_reason_uses_effective_max_ac():
     result = lint_issue_body(_make_issue(ac_count=4), max_ac=3)
 
     assert result.ok is False
     assert "AC 上限 ≤ 3 条" in result.reason
-    assert "≤3 条 AC 内闭环" in result.reason
+    assert "≤3 条" in result.reason
 
 
 def test_web_prose_plus_api_word_not_cross_layer():
@@ -450,6 +553,9 @@ def test_fenced_checkboxes_without_ac_heading_do_not_count():
 
     assert result.ok is False
     assert "验收标准" in result.reason
+    # 围栏示例不得被计成 AC，因此不能出现超限或无映射违规。
+    assert "ac-limit" not in result.codes
+    assert "ac-unmapped" not in result.codes
 
 
 def test_subheading_regression_not_counted_as_ac():

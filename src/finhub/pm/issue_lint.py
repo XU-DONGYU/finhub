@@ -44,8 +44,9 @@ _TEST_REF_RE = re.compile(
 )
 _MANUAL_REF_RE = re.compile(r"人工\s*[:：]")
 _LAYER_PATH_RE = re.compile(r"src/finhub/(core|services|api|web)/")
+#: 只认「层 / 范围 / 文件」声明；「涉及模块：screener」是业务模块，不是代码层。
 _LAYER_DECL_RE = re.compile(
-    r"(?:涉及|改动|影响)(?:模块|层|范围|文件)\s*[:：]\s*([^\n]+)"
+    r"(?:涉及|改动|影响)(?:层|范围|文件)\s*[:：]\s*([^\n]+)"
 )
 _LAYER_TOKEN_RE = re.compile(
     r"(?<![A-Za-z])(core|services|api|web|前端)(?![A-Za-z])", re.I
@@ -99,6 +100,8 @@ class _Section:
     level: int
     title: str
     body: str
+    start: int = 0
+    end: int = 0
 
 
 def _split_sections(text: str) -> tuple[_Section, ...]:
@@ -117,6 +120,8 @@ def _split_sections(text: str) -> tuple[_Section, ...]:
                 level=level,
                 title=match.group(2).strip(),
                 body=text[match.end() : end].strip("\n"),
+                start=match.start(),
+                end=end,
             )
         )
     return tuple(sections)
@@ -234,8 +239,10 @@ def _check_cross_layer(
     # 列出可能被破坏的既有功能，出现 services/api 路径不代表本次改动跨层。
     regression = _find_section(sections, _REGRESSION_HEADING_RE)
     layer_source = body
-    if regression is not None and regression.body:
-        layer_source = body.replace(regression.body, "", 1)
+    if regression is not None:
+        # 用标题偏移切片，而不是 replace(body)，避免正文其他位置出现相同
+        # 文字时误删第一处、把回归影响面留在扫描范围内。
+        layer_source = body[: regression.start] + body[regression.end :]
     layers = _detect_layers(layer_source)
     if len(layers) < 2:
         return ()

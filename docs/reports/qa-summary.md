@@ -515,3 +515,42 @@ $ python -m pytest -o addopts="" -q
 
 无：仅 Agent 工作流校验器与文档/测试，不涉及 `src/finhub/` 运行时依赖链、API 契约、
 指标口径、前端行为或 PRD §2/§3 功能 AC。
+
+---
+
+## PR #113 — `fix(pm): 补齐 issue_lint 堆叠「无」/模块声明/测试锚点（PR #111 QA 返工）`
+
+**结论**：PR #111 的 3 个阻塞项与 P3 建议已处理。`涉及模块` 明确不参与跨层判定
+（方案 A）；堆叠「无」补 5 条拒绝 + 4 条放行参数化用例；续行映射用例同时断言
+`ac-unmapped` 不出现；空 AC、层标签位置、三级标题、围栏复选框均有反证用例。
+完整测试锚点见 `docs/technical/ARCHITECTURE.md` §13.5，本节只列阻塞项证据。
+
+### QA 意见与修复映射
+
+| QA 项 | 修复 | 回归用例 |
+|---|---|---|
+| P1 堆叠「无」缺反向用例 | 5 种纯堆叠拒绝 + 4 种「堆叠 + 理由」放行 | `test_issue_lint_rejects_all_stacked_none_variants`、`test_issue_lint_accepts_stacked_none_with_reason` |
+| P1 续行映射掩盖回归 | 断言 `ac-unmapped not in codes`，证明 AC1 映射归属 | `test_issue_lint_counts_ac_with_mapping_on_next_line` |
+| P2 「涉及模块」口径 | 方案 A：`涉及模块` 不参与跨层；只认涉及层/改动层/影响范围/影响文件 | `test_issue_lint_ignores_layer_tokens_in_module_declaration`、`test_issue_lint_ignores_business_module_names_in_layer_declaration` |
+| 空 AC 无映射 | 空标题行 AC 仍判 `ac-unmapped` | `test_issue_lint_empty_ac_without_mapping_is_unmapped` |
+| 层标签在测试路径后 | 判 `cross-layer-layer-missing` | `test_issue_lint_rejects_layer_label_after_test_path` |
+| 三级标题 AC | `### 验收标准` 下仍识别 AC | `test_issue_lint_accepts_ac_under_level_three_heading` |
+| 重复子串误删 | `_Section` 记录 start/end，跨层扫描用偏移切片 | 代码审查 + `test_issue_lint_does_not_treat_regression_section_as_cross_layer` |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -o addopts="" -q tests/test_pm_docs_contract.py
+51 passed in 0.06s
+
+$ python -m pytest -o addopts="" -q
+1166 passed, 1 skipped, 1 warning in 16.45s
+```
+
+### 回归影响面
+
+无：仅 Agent 工作流校验器与文档/测试，不涉及 `src/finhub/` 运行时依赖链、API 契约、
+指标口径、前端行为或 PRD §2/§3 功能 AC。
