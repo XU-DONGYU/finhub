@@ -156,6 +156,33 @@ def test_limit_locked_bar_is_not_matched():
     ), "关闭涨跌停限制后 90 档应成交"
 
 
+def test_limit_down_locked_flat_bar_blocks_stop_liquidation():
+    """一字跌停（high==low）时即使开盘已跌破止损线也不能清仓，开板后才成交。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        # 前收 95 → 85.5 为 -10% 一字跌停；开盘已在止损线 85.5 下方
+        _bar("2024-01-03", "09:35", 85.5, 85.5, 85.5, 85.5),
+        # 次日开板 84，低于止损线，允许清仓
+        _bar("2024-01-04", "09:35", 84.0, 85.0, 83.0, 84.0),
+    ]
+    result = _run(bars, stop_loss_pct=5.0, price_limit_pct=10.0)
+    day2_sells = [
+        trade
+        for trade in result["trades"]
+        if trade["side"] == "sell" and trade["trading_day"] == "2024-01-03"
+    ]
+    assert day2_sells == [], "一字跌停日不应触发止损清仓"
+    assert "2024-01-03" in result["limit_locked_days"]
+    day3_sells = [
+        trade
+        for trade in result["trades"]
+        if trade["side"] == "sell" and trade["trading_day"] == "2024-01-04"
+    ]
+    assert day3_sells, "开板首日应允许止损清仓"
+    # 封死期间没有进入 trading_stopped，开板后按普通止损单处理。
+    assert day3_sells[0]["reason"] == "stop"
+
+
 def test_limit_up_locked_bar_is_not_sold():
     """一字涨停日不能卖出（买盘封死），次日解锁后才能卖。"""
     buy_bars = [
