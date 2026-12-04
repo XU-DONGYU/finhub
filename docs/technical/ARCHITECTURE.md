@@ -194,7 +194,14 @@ finhub/
 参数校验失败统一由 `api/app.py` 的 `RequestValidationError` 处理器映射为 400
 `INVALID_ARGUMENT`：`message` 用中文指出第一个不合法字段（如「代码不能为空」），
 不把 Pydantic `errors()` 的 `type`/`loc`/`input`/`ctx` 或原始结构放进 `detail`。
-查询参数、路径参数、请求体与非法 JSON 共用这条出口。
+查询参数、路径参数、请求体与非法 JSON 共用这条出口；校验层的 `error` 只有
+`code` + `message`，业务层 `FinHubError` 的 `INVALID_ARGUMENT` 才保留 `detail`。
+
+字段中文名集中在 `api/app.py` 的 `_FIELD_LABELS`；`fee`（`backtest5m`）与 `fee_pct`
+（`grid`）都是百分比费率但分属不同接口，分别显示为「回测手续费率」「网格佣金费率」。
+`backtest5m/router.py` 的请求模型在 API 边界先做与 `service` 一致的 `ge/le` 约束
+（资金、K、滑点、涨跌停、印花税、过户费、止损等），非法值不再进入回测；`0` 保留为
+「关闭规则」的合法语义。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

@@ -35,8 +35,10 @@ _FIELD_LABELS: dict[str, str] = {
     "page_size": "每页数量",
     "min_score": "最低评分",
     "capital": "资金",
-    "fee": "手续费率",
-    "fee_pct": "手续费率",
+    # fee（backtest5m，百分比）与 fee_pct（grid，百分比）语义相近但属于不同接口；
+    # 用接口限定词区分，避免用户在两套页面之间看到同一个「手续费率」而无法定位。
+    "fee": "回测手续费率",
+    "fee_pct": "网格佣金费率",
     "min_fee": "最低佣金",
     "k": "网格系数",
     "stop_loss_pct": "破网止损比例",

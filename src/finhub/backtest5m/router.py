@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -26,91 +26,79 @@ DATA_NOTE = (
 )
 
 
-class RunRequest(BaseModel):
+class _CommonRequest(BaseModel):
+    """单次回测 / 参数高原 / 参数搜索共用的参数与边界。
+
+    这些约束刻意与 :func:`finhub.backtest5m.service.resolve_run_params` 等
+    运行时校验保持一致：请求在 API 层就失败时，`:class:`RequestValidationError`
+    处理器会返回中文文案；绕过 API 直接调用 service 仍保留原有 ValueError。
+    """
+
     code: str = Field(..., min_length=2, max_length=16)
-    capital: float = 100_000.0
-    fee: float = 0.025
-    min_fee: float = 5.0
-    k: float = 0.7
-    stop_loss_pct: float = 5.0
-    max_positions: int = 8
-    slippage_pct: float = 0.05
-    price_limit_pct: float = 9.9
-    stamp_tax_pct: float | None = None
-    transfer_fee_pct: float | None = None
-    lower: float | None = None
-    upper: float | None = None
+    capital: float = Field(100_000.0, ge=0.0)
+    fee: float = Field(0.025, ge=0.0)
+    min_fee: float = Field(5.0, ge=0.0)
+    # 百分比口径：0 表示关闭该规则，不是「必须有涨跌停/滑点」。
+    slippage_pct: float = Field(0.05, ge=0.0, le=10.0)
+    max_positions: int = Field(8, ge=0)
+    price_limit_pct: float = Field(9.9, ge=0.0, le=50.0)
+    stamp_tax_pct: float | None = Field(None, ge=0.0, le=1.0)
+    transfer_fee_pct: float | None = Field(None, ge=0.0, le=1.0)
+    lower: float | None = Field(None, ge=0.001)
+    upper: float | None = Field(None, ge=0.001)
     band_mode: str = "60d_hl"
     single_lot: bool = False
     auto_base_position: bool = False
-    equity_granularity: str = "daily"
     start: str | None = None
     end: str | None = None
 
 
-class PlateauRequest(BaseModel):
-    code: str = Field(..., min_length=2, max_length=16)
-    capital: float = 100_000.0
-    fee: float = 0.025
-    min_fee: float = 5.0
-    k_start: float = 0.5
-    k_end: float = 1.5
-    k_step: float = 0.05
-    stop_losses: list[float] = Field(default_factory=lambda: [0.0, 3.0, 5.0, 8.0])
-    window_days: int = 126
-    in_sample_ratio: float = 0.70
-    final_blind_days: int = 63
-    min_oos_days: int = 30
+class RunRequest(_CommonRequest):
+    k: float = Field(0.7, ge=0.05, le=5.0)
+    # 0 表示关闭破网止损；负值或无上限的值在 API 层直接拒绝。
+    stop_loss_pct: float = Field(5.0, ge=0.0, le=50.0)
+    equity_granularity: str = "daily"
+
+
+# 列表项复用同一约束：pydantic 的 loc 会带上下标，文案层可显示「第 N 项」。
+_StopLossPct = Annotated[float, Field(ge=0.0, le=50.0)]
+
+
+class PlateauRequest(_CommonRequest):
+    k_start: float = Field(0.5, ge=0.05)
+    k_end: float = Field(1.5, ge=0.05)
+    k_step: float = Field(0.05, ge=0.001)
+    stop_losses: list[_StopLossPct] = Field(
+        default_factory=lambda: [0.0, 3.0, 5.0, 8.0], min_length=1
+    )
+    window_days: int = Field(126, ge=20, le=1000)
+    in_sample_ratio: float = Field(0.70, ge=0.1, le=0.95)
+    final_blind_days: int = Field(63, ge=0, le=1000)
+    min_oos_days: int = Field(30, ge=0, le=100_000)
     primary_metric: str = "total_return_pct"
-    slippage_pct: float = 0.05
-    max_positions: int = 8
-    price_limit_pct: float = 9.9
-    stamp_tax_pct: float | None = None
-    transfer_fee_pct: float | None = None
-    lower: float | None = None
-    upper: float | None = None
-    band_mode: str = "60d_hl"
-    single_lot: bool = False
-    auto_base_position: bool = False
     sampler: str = "tpe"
     n_trials: int = Field(24, ge=1, le=500)
     seed: int = Field(42, ge=0)
     startup_trials: int = Field(8, ge=1, le=200)
-    start: str | None = None
-    end: str | None = None
 
 
-class OptimizeRequest(BaseModel):
+class OptimizeRequest(_CommonRequest):
     """参数搜索：样本内 TPE / 网格穷举，样本外验证。"""
 
-    code: str = Field(..., min_length=2, max_length=16)
-    capital: float = 100_000.0
-    fee: float = 0.025
-    min_fee: float = 5.0
-    k_start: float = 0.5
-    k_end: float = 1.5
-    k_step: float = 0.05
-    stop_losses: list[float] = Field(default_factory=lambda: [0.0, 3.0, 5.0, 8.0])
-    in_sample_ratio: float = 0.70
-    min_oos_days: int = 30
+    k_start: float = Field(0.5, ge=0.05)
+    k_end: float = Field(1.5, ge=0.05)
+    k_step: float = Field(0.05, ge=0.001)
+    stop_losses: list[_StopLossPct] = Field(
+        default_factory=lambda: [0.0, 3.0, 5.0, 8.0], min_length=1
+    )
+    in_sample_ratio: float = Field(0.70, ge=0.1, le=0.95)
+    min_oos_days: int = Field(30, ge=0, le=100_000)
     primary_metric: str = "total_return_pct"
-    slippage_pct: float = 0.05
-    max_positions: int = 8
-    price_limit_pct: float = 9.9
-    stamp_tax_pct: float | None = None
-    transfer_fee_pct: float | None = None
-    lower: float | None = None
-    upper: float | None = None
-    band_mode: str = "60d_hl"
-    single_lot: bool = False
-    auto_base_position: bool = False
     n_trials: int = Field(40, ge=1, le=500)
     seed: int = Field(42, ge=0)
     sampler: str = "tpe"
     startup_trials: int = Field(8, ge=1, le=200)
     compare_grid: bool = True
-    start: str | None = None
-    end: str | None = None
 
 
 class ReportRequest(RunRequest):
