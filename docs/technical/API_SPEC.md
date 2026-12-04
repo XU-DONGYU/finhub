@@ -174,6 +174,8 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 `in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days 0 ~ 100000`
 （`0` 表示不设最低样本外覆盖）、
 `n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`。
+`min_oos_days=0` 是合法值，表示不设最低样本外覆盖；负数与 `>100000` 由 API 契约拒绝，
+滚动窗口仍必须切出至少 1 天样本外。
 `/backtest5m/report` 的 `ReportRequest` 继承 `RunRequest`，因此 `k`、`stop_loss_pct` 等
 边界同样生效。`PlateauRequest` / `OptimizeRequest` 的 `min_oos_days` 默认值直接引用
 `service.DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS`，不在 router 复制第二套
@@ -219,7 +221,8 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 `ensure` 在应用进程内用 `threading.Lock`（`api/routers/backtest.py::_ENSURE_LOCK`）互斥：
 同一时刻只允许 1 个补数任务，重复请求返回 400 `INVALID_ARGUMENT`，message 为
 「已有回测数据补数任务在运行，请稍后重试」。锁只在单个 uvicorn 进程内有效；
-多 worker 部署时不同进程不会共享该锁。
+多 worker 部署时不同进程不会共享该锁。并发请求串行化与释放后可再次补数的语义见
+`docs/technical/ARCHITECTURE.md` §9.1 的 ensure 并发条目。
 
 空库冷启动的并发验证可运行 `python scripts/verify_concurrency.py --workers 4 --tasks 6`：
 脚本先读 `/backtest5m/options`，`codes` 为空时串行调用一次 `ensure`；`ensure` 返回

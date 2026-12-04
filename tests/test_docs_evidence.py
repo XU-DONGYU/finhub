@@ -1,8 +1,8 @@
-"""ARCHITECTURE §9.1 的证据链自检。
+"""文档引用的测试证据必须真实存在，防止「已完成」变成虚假声明。
 
-§9.1 是 5 分钟回测口径的唯一事实来源；本用例静态解析该表引用的
-``tests/...py::test_...``，确认对应测试函数真实存在，避免文档先于
-实现漂移或改名后无人发现。
+§9.1 是 5 分钟回测口径的唯一事实来源；本用例静态解析该表与
+technical/product/PM prompt 中的 ``tests/...py::test_...`` 引用，
+确认对应测试文件与函数真实存在，避免文档先于实现漂移或改名后无人发现。
 """
 from __future__ import annotations
 
@@ -14,6 +14,10 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ARCHITECTURE = PROJECT_ROOT / "docs" / "technical" / "ARCHITECTURE.md"
+# 同一行/紧邻行常用 `::test_...` 简写承接上一个测试文件；一并校验。
+EVIDENCE_TOKEN = re.compile(
+    r"(tests/[A-Za-z0-9_./-]+\.py)|::((?:test_)[A-Za-z0-9_]+)"
+)
 
 # PRD §2.2 / API_SPEC 映射表要求的 A 股规则黄金用例。
 REQUIRED_RULE_TESTS = {
@@ -92,6 +96,25 @@ def _missing_refs(refs: list[tuple[str, str]]) -> list[str]:
     return missing
 
 
+def _references():
+    """按出现顺序产出 (文档, 测试文件, 函数名, 行号)。
+
+    文件引用后紧跟的 ``::test_...`` 简写（可能跨行）归属最近的测试文件；
+    这样文档里的 ``::test_foo`` 也不能脱离真实文件自证。
+    """
+    for doc in _doc_files():
+        current: str | None = None
+        text = doc.read_text(encoding="utf-8")
+        for line_number, line in enumerate(text.splitlines(), 1):
+            for match in EVIDENCE_TOKEN.finditer(line):
+                rel = match.group(1)
+                if rel:
+                    current = rel
+                    yield doc, rel, None, line_number
+                else:
+                    yield doc, current, match.group(2), line_number
+
+
 def test_architecture_evidence_ids_exist():
     refs = _canonical_refs()
 
@@ -111,6 +134,39 @@ def test_all_doc_test_references_exist():
     assert not missing, "文档引用了不存在的测试：\n" + "\n".join(sorted(set(missing)))
 
 
+def test_all_documented_test_files_exist():
+    """文档里出现的每个测试文件路径都必须真实存在。"""
+    missing = sorted(
+        {
+            f"{doc.relative_to(PROJECT_ROOT)} -> {rel}"
+            for doc, rel, name, _line in _references()
+            if name is None and not (PROJECT_ROOT / rel).is_file()
+        }
+    )
+    assert not missing, "文档引用了不存在的测试文件：\n" + "\n".join(missing)
+
+
+def test_all_documented_test_functions_exist():
+    """文档里每个 ``::test_...`` 都必须绑定真实文件并能在其中找到定义。"""
+    missing: list[str] = []
+    for doc, rel, name, line_number in _references():
+        if not name:
+            continue
+        if not rel:
+            missing.append(
+                f"{doc.relative_to(PROJECT_ROOT)}:{line_number} -> ::{name} 未绑定测试文件"
+            )
+            continue
+        path = PROJECT_ROOT / rel
+        if not path.is_file():
+            continue
+        if name not in _test_functions(path):
+            missing.append(
+                f"{doc.relative_to(PROJECT_ROOT)}:{line_number} -> {rel}::{name}"
+            )
+    assert not missing, "文档引用了不存在的测试函数：\n" + "\n".join(missing)
+
+
 def test_prd_rule_tests_exist_in_rules_suite():
     """PRD §2.2 的 T+1 / 一字板 / 停牌 / 滑点 / 止损证据必须可收集。"""
     names = _test_functions(PROJECT_ROOT / "tests" / "test_backtest5m_rules.py")
@@ -128,7 +184,14 @@ def test_prd_rule_tests_exist_in_rules_suite():
         ("tests/test_backtest5m_rules.py", "test_zero_volume_suspended_bar_does_not_trade"),
         ("tests/test_backtest5m_rules.py", "test_zero_volume_bar_blocks_stop_liquidation"),
         ("tests/test_backtest5m_rules.py", "test_missing_volume_field_keeps_legacy_matching"),
+        ("tests/test_backtest5m_concurrent.py", "test_ensure_endpoint_serializes_concurrent_requests"),
     ],
 )
 def test_key_evidence_is_listed_in_canonical_table(filename, name):
+    """关键证据不得被悄悄从 §9.1 表里删除。
+
+    这条守卫是原 ``tests/static/`` 下的证据链用例合并进本文件时必须保留的
+    语义：``test_architecture_evidence_ids_exist`` 只保证「表里列出的锚点真实」，
+    无法发现「锚点整行被删」。
+    """
     assert (filename, name) in _canonical_refs()

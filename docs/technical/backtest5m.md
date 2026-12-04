@@ -185,7 +185,7 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 | `window_days` | 126 | 单窗口长度（约 6 个月） |
 | `in_sample_ratio` | 0.70 | 前 70% 样本内选参，后 30% 样本外验证 |
 | `final_blind_days` | 63 | 最后约 3 个月完全留作盲测 |
-| `min_oos_days` | 30 | 样本外累计覆盖至少 30 个交易日（约 6 周）；可按数据量调整 |
+| `min_oos_days` | 30 | 样本外累计覆盖至少 30 个交易日（约 6 周）；可按数据量调整，`0` 表示不设最低覆盖（窗口仍须至少 1 天样本外） |
 | `k_start/k_end/k_step` | 0.5 / 1.5 / 0.05 | 21 个 K 扫描点 |
 | `stop_losses` | `[0, 3, 5, 8]` | 破网止损（%，0 表示不止损） |
 | `primary_metric` | `total_return_pct` | 选参主指标；可选 `realized_annual_pct`、`sharpe`、`calmar`、`max_drawdown_pct` 等；`annual_pct` 会映射为 `total_annual_pct` |
@@ -588,7 +588,7 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 
 - 板块默认涨跌停阈值，以及带前缀未知板块、无前缀裸代码、ST 显式 `5.0` / 显式 `0`；
 - 板块默认阈值真正参与一字板判定（端到端），以及 ST 显式 `5%` 的引擎锁死；
-- `min_oos_days` 默认 `30` 且可显式覆盖；
+- `min_oos_days` 默认 `30` 且可显式覆盖；`0` 表示不设最低覆盖（窗口仍须至少 1 天样本外）；
 - 过户费为每边 `0.001%`，买入、卖出各计一次；ETF / 可转债为 `0`；
 - T+1 当日买入不可当日卖出；停牌 `volume=0` 不撮合且阻断止损清仓，
   `volume` 缺省时兼容历史调用方；
@@ -601,7 +601,7 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 
 ```bash
 python -m pytest tests/test_backtest5m_limit_pct.py tests/test_config_defaults.py \
-  tests/test_fees.py tests/unit/test_backoff.py \
+  tests/test_fees.py tests/unit/test_backoff.py tests/test_backtest5m_concurrent.py \
   tests/test_backtest5m_rules.py tests/test_docs_evidence.py -q
 ```
 

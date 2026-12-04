@@ -31,7 +31,9 @@
   证据：`docs/technical/ARCHITECTURE.md` §9.1 的默认值与过户费条目
 - [x] 锁定 ST 显式 5% 的引擎撮合与逐笔过户费每边 0.001%（#79）；
   证据：`docs/technical/ARCHITECTURE.md` §9.1 的 ST 引擎锁死与逐笔过户费条目
-- [x] 补齐空库冷启动数据准备路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本（#70，PR #78）
+- [x] 补齐空库冷启动数据准备路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本（#70，PR #78）；
+  证据：`scripts/verify_concurrency.py` 与 `tests/scripts/test_verify_concurrency.py`，
+  以及 `docs/technical/ARCHITECTURE.md` §9.1 的 4~8 路并发 / ensure 串行锁条目。
 
 ## Sprint 4 (冷启动体验与 CLI 对齐)
 - [x] `#/track` 空库返回 `has_sync: false` 结构化空态，页面提示「尚未同步主力追踪数据」并引导 `#/ops`（#74，PR #83）；

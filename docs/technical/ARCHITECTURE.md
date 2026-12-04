@@ -379,23 +379,25 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 无 `sh.`/`sz.` 前缀的裸代码按股票兼容（同时断言 `transfer_fee_pct == 0.001`） | `tests/test_backtest5m_limit_pct.py::test_bare_code_handling` |
 | ST 显式覆盖为 5.0% | `tests/test_backtest5m_limit_pct.py::test_st_limit_requires_explicit_override` |
 | ST 显式 5.0% 时 -5% 一字板被引擎锁死 | `tests/test_backtest5m_rules.py::test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar` |
-| ST 显式 0 关闭涨跌停 | `tests/test_backtest5m_limit_pct.py::test_st_explicit_zero_disables_limit` |
-| 显式 0 关闭涨跌停（成长板块） | `tests/test_backtest5m_limit_pct.py::test_explicit_zero_disables_limit_even_for_growth_board` |
+| ST 显式 0 关闭涨跌停，同时保留 `default_limit_pct` 供审计 | `tests/test_backtest5m_limit_pct.py::test_st_explicit_zero_disables_limit` |
+| 显式 0 关闭涨跌停（成长板块），同时保留板块默认值 | `tests/test_backtest5m_limit_pct.py::test_explicit_zero_disables_limit_even_for_growth_board` |
 | 板块默认阈值真正用于一字板判定（端到端） | `tests/test_backtest5m_limit_pct.py::test_growth_board_default_limit_blocks_flat_limit_up_bar` |
 | 默认 `min_oos_days=30` 且可覆盖 | `tests/test_config_defaults.py::test_min_oos_days_default_30`、`::test_min_oos_days_can_be_overridden` |
 | API 契约默认值直接引用 service 常量 | `tests/test_config_defaults.py::test_router_defaults_match_service_constants` |
 | `min_oos_days=0` 表示不设最低覆盖；负数/超上限被 API 拒绝，service 运行时拒绝负数 | `tests/test_config_defaults.py::test_min_oos_days_zero_disables_minimum_and_invalid_values_rejected`、`::test_min_oos_days_service_rejects_negative` |
+| 印花税税率锁定为 `0.0005` | `tests/test_fees.py::test_stamp_tax_rate_is_0_0005` |
 | 过户费每边 0.001%、买卖各计一次；`test_transfer_fee_is_not_charged_on_stamp_tax` 显式守卫 `STAMP_TAX == 0.0005`，印花税口径变更时须同步 `0.102` 期望值 | `tests/test_fees.py::test_transfer_fee_single_side`、`::test_transfer_fee_defaults_by_instrument`、`::test_transfer_fee_is_not_charged_on_stamp_tax` |
 | 逐笔成交明细按每边 0.001% 计过户费 | `tests/test_backtest5m_rules.py::test_transfer_fee_is_charged_per_side_at_0_001_pct` |
 | 429/5xx/超时退避、`Retry-After`、429 无头抖动、最多 5 次 | `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered`、`::test_429_without_retry_after_uses_exponential_backoff`、`::test_429_without_retry_after_jitter_stays_within_prd_range`、`::test_max_five_attempts_even_if_caller_asks_more` |
-| 4~8 路并发 `/run` + 429 退避 | `tests/test_backtest5m_concurrent.py::test_4_to_8_parallel_runs_with_backoff` |
-| `ensure` 进程内串行锁拒绝并发补数 | `tests/test_backtest5m_concurrent.py::test_ensure_lock_rejects_concurrent` |
+| 4~8 路并发 `/run` 与客户端 429 退避 | `tests/test_backtest5m_concurrent.py::test_4_to_8_parallel_runs_with_backoff`、`::test_parallel_run_endpoint_handles_4_and_8_workers` |
+| ensure 串行锁拒绝并发补数，释放后可再次补数 | `tests/test_backtest5m_concurrent.py::test_ensure_lock_rejects_concurrent`、`::test_ensure_endpoint_serializes_concurrent_requests` |
 | T+1：当日买入不可当日卖出，逐笔按同档位最近买入日校验 | `tests/test_backtest5m_rules.py::test_same_day_buy_cannot_be_sold` |
 | 停牌 `volume=0` 不撮合，仅记录权益 | `tests/test_backtest5m_rules.py::test_zero_volume_suspended_bar_does_not_trade` |
 | 停牌 bar 阻断止损清仓，复牌后才清仓 | `tests/test_backtest5m_rules.py::test_zero_volume_bar_blocks_stop_liquidation` |
 | `volume` 字段缺失时兼容历史调用方 | `tests/test_backtest5m_rules.py::test_missing_volume_field_keeps_legacy_matching` |
 | 一字板 / 滑点 / 止损 | `tests/test_backtest5m_rules.py`（PRD 逐条映射见 `API_SPEC.md`） |
 | §9.1 自身每条锚点都可解析到真实测试函数 | `tests/test_docs_evidence.py::test_architecture_evidence_ids_exist` |
+| 文档（technical/product/pm prompt）引用的测试文件与函数均真实存在 | `tests/test_docs_evidence.py::test_all_documented_test_files_exist`、`::test_all_documented_test_functions_exist` |
 
 ROADMAP 的「已完成」项、`BACKLOG.md` 的「已合入项」都必须引用本节；
 只有文档、没有可复跑证据的条目不得勾选完成。
