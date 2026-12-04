@@ -1,0 +1,65 @@
+name: Async Agent - Gate Failure Rework Dispatch
+
+on:
+  workflow_run:
+    workflows:
+      - "Multi-Agent PR Gate"
+    types:
+      - completed
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: write
+
+jobs:
+  dispatch-rework-on-gate-fail:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == github.repository_owner
+    name: Dispatch Dev Rework on Gate Failure
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find PR and dispatch agent-dev-rework
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUM_FROM_EVENT: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
+        run: |
+          set -euo pipefail
+
+          PR_NUM="${PR_NUM_FROM_EVENT}"
+          if [ -z "${PR_NUM}" ]; then
+            PR_NUM="$(gh pr list -R "${REPO}" --state open --json number,headRefOid --jq "[.[] | select(.headRefOid == \"${HEAD_SHA}\")][0].number // \"\"")"
+          fi
+
+          if [ -z "${PR_NUM}" ]; then
+            echo "[SKIP] 未找到对应的 Open PR。"
+            exit 0
+          fi
+
+          PR_STATE="$(gh pr view "${PR_NUM}" -R "${REPO}" --json state --jq '.state')"
+          if [ "${PR_STATE}" != "OPEN" ]; then
+            echo "[SKIP] PR #${PR_NUM} 状态为 ${PR_STATE}。"
+            exit 0
+          fi
+
+          LABELS="$(gh pr view "${PR_NUM}" -R "${REPO}" --json labels --jq '.labels[].name')"
+          if echo "${LABELS}" | grep -qx 'needs-human-decision'; then
+            echo "[CIRCUIT BREAKER] PR #${PR_NUM} 已标记 needs-human-decision，跳过。"
+            exit 0
+          fi
+
+          FILES="$(gh pr view "${PR_NUM}" -R "${REPO}" --json files --jq '.files[].path')"
+          if echo "${FILES}" | grep -qE '^(\.github/|AGENTS\.md$|pyproject\.toml$)'; then
+            echo "[SKIP] PR #${PR_NUM} 涉及受保护文件，交由人类维护者处理。"
+            exit 0
+          fi
+
+          FAILED_JOBS="$(gh run view "${RUN_ID}" -R "${REPO}" --json jobs --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")')"
+          gh pr comment "${PR_NUM}" -R "${REPO}" --body "$(printf '<!-- [CI-FAILED] -->\n❌ **Multi-Agent PR Gate 检查失败**（失败任务：%s），已自动派发 Dev 返工修复。\n- 运行日志：%s' "${FAILED_JOBS:-unknown}" "${RUN_URL}")"
+          gh workflow run agent-dev-rework.yml -R "${REPO}" -f pr_number="${PR_NUM}" || true

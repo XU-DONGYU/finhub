@@ -81,9 +81,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,optimize]"
 
-          QA_COMMENT="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [QA-REVIEW] -->"))] | last // ""')"
-          if [ -z "${QA_COMMENT}" ]; then
-            echo "[SKIP] 未找到 <!-- [QA-REVIEW] --> 审查意见，跳过返工。"
+          REWORK_CONTEXT="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [QA-REVIEW] -->") or contains("<!-- [SEC-AUDIT] -->") or contains("<!-- [CI-FAILED] -->"))] | last // ""')"
+          if [ -z "${REWORK_CONTEXT}" ]; then
+            echo "[SKIP] 未找到 QA / Security / CI 返工意见，跳过返工。"
             exit 0
           fi
 
@@ -93,13 +93,13 @@ jobs:
             echo "=== 当前 PR #${PR_NUM}（分支 ${HEAD_REF}，第 $((REWORK_ROUNDS + 1))/${MAX_FIX_ROUNDS} 轮返工）==="
             gh pr view "${PR_NUM}" --json title,body
             echo ""
-            echo "=== 最新 QA 审查打回意见 ==="
-            printf '%s\n' "${QA_COMMENT}"
+            echo "=== 最新 QA / 安全审计 / CI 失败意见 ==="
+            printf '%s\n' "${REWORK_CONTEXT}"
             echo ""
             echo "=== 当前 PR Diff 摘要 ==="
             gh pr diff "${PR_NUM}" | head -n 400
             echo ""
-            echo "请根据 QA 意见直接修改当前分支的 src/、tests/ 与 docs/technical/（如 QA 要求补测），并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。"
+            echo "请根据上述审查或 CI 失败意见直接修改当前分支的 src/、tests/ 与 docs/technical/，并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。"
           } | npx --yes @deepseek-ai/dsh@latest --profile headless --json
 
       - name: Guard protected files, verify tests, and push rework commit
