@@ -106,8 +106,10 @@ def is_gate_protected_path(path: str) -> bool:
         return True
     if candidate.startswith("../") or "/../" in candidate or candidate == "..":
         return True
+    if re.match(r"^[A-Za-z]:/", candidate):
+        return True
     parts = [part for part in candidate.split("/") if part not in ("", ".")]
-    if not parts:
+    if not parts or ".." in parts:
         return True
     normalized = "/".join(parts)
     if normalized in GATE_PROTECTED_FILES:

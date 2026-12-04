@@ -959,7 +959,7 @@ workflow：三类意见并存、`in-progress` 未添加即失败、仅改 `pypro
 
 | 文件 | 覆盖 |
 |---|---|
-| `test_agent_gate_rework.py`（32） | 11 分支判定表、保护路径边界、评论内容、跳过分支零写操作、假 `gh` subprocess 的派发/评论参数 |
+| `test_agent_gate_rework.py`（34） | 11 分支判定表、保护路径边界、评论内容、跳过分支零写操作、假 `gh` subprocess 的派发/评论参数 |
 | `test_agent_dev.py`（12） | 锁释放 5 种计划、未知 trigger、标签缺失不评论、释放+评论一次、已有标记不重复评论、评论失败仍返回 0 |
 | `test_agent_dev_rework.py`（12） | 三类意见并存、按类型取最新、同类型去重、多标记评论去重、空上下文、prompt 拼接包含三条意见、`rework-context` CLI |
 

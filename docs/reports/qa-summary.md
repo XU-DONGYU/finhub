@@ -436,7 +436,7 @@ QA 第 1 轮 Request Changes 无法再追加到原 PR。按 PR #80 的 follow-up
 
 | QA 项 | 处理 | 回归用例 |
 |---|---|---|
-| P1 Gate 返工 6+ 分支无测试 | `decide_gate_rework` 固化 7 步判定顺序（未找到 PR / 非 OPEN / 熔断 / 保护文件 / 失败任务为空 / 正常派发 / 非法编号）；`run_gate_rework` 保证跳过分支零写操作；假 `gh` subprocess 锁定派发与评论参数 | `tests/workflows/test_agent_gate_rework.py`（32） |
+| P1 Gate 返工 6+ 分支无测试 | `decide_gate_rework` 固化 7 步判定顺序（未找到 PR / 非 OPEN / 熔断 / 保护文件 / 失败任务为空 / 正常派发 / 非法编号）；`run_gate_rework` 保证跳过分支零写操作；假 `gh` subprocess 锁定派发与评论参数 | `tests/workflows/test_agent_gate_rework.py`（34） |
 | P2 失败释放锁竞态/误评论 | `plan_lock_release` 先检查 `in-progress` 是否存在：不存在时不 edit、不评论；存在时移除并评论一次；`<!-- [DEV-LOCK-RELEASE] -->` 标记保证并发/重跑不重复评论；评论失败不影响已完成的释放 | `tests/workflows/test_agent_dev.py`（12） |
 | P3 `last` 丢失更早 QA 意见 | `collect_rework_context` 按 QA / Security / CI **各取最新一条**再按固定顺序拼接；新增 `rework-context` 子命令，stdout 即 prompt 段落，退出码 3 表示无意见可跳过 | `tests/workflows/test_agent_dev_rework.py`（12） |
 | S1 workflow YAML/shellcheck 静态校验 | **未采纳**：`PyYAML`、`shellcheck` 均不在 `pyproject.toml` dev extra 中，新增依赖需改受保护的 `pyproject.toml`；`importorskip` 在 CI 会静默跳过，不能当门禁。留待维护者接线时加入 CI 镜像 | — |
@@ -446,7 +446,7 @@ QA 第 1 轮 Request Changes 无法再追加到原 PR。按 PR #80 的 follow-up
 
 | 文件 | 用例数 | 覆盖 |
 |---|---|---|
-| `tests/workflows/test_agent_gate_rework.py` | 32 | 11 分支判定表、保护路径边界（`.github/`/`AGENTS.md`/`pyproject.toml`/回溯/反斜杠）、评论内容、跳过零写操作、假 `gh` subprocess |
+| `tests/workflows/test_agent_gate_rework.py` | 34 | 11 分支判定表、保护路径边界（`.github/`/`AGENTS.md`/`pyproject.toml`/回溯/反斜杠）、评论内容、跳过零写操作、假 `gh` subprocess |
 | `tests/workflows/test_agent_dev.py` | 12 | 锁释放 5 种计划、未知 trigger、标签缺失不评论、释放+评论一次、已有标记不重复评论、评论失败仍返回 0、非法编号 |
 | `tests/workflows/test_agent_dev_rework.py` | 12 | 三类意见并存、按类型取最新、同类型去重、多标记去重、空上下文、prompt 拼接、`rework-context` CLI |
 
@@ -457,10 +457,10 @@ $ python -m compileall -q src tests
 (无输出，PASS)
 
 $ python -m pytest -o addopts="" -q tests/workflows
-56 passed
+58 passed
 
 $ python -m pytest -o addopts="" -q
-1150 passed, 1 skipped
+1156 passed, 1 skipped
 ```
 
 ### 已知限制 / 待维护者动作
