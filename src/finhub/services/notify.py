@@ -74,8 +74,9 @@ def build_weekly_digest(
                     }
                 )
 
+    sources = repos.ops.sources()
     source_alerts: list[dict[str, Any]] = []
-    for src in repos.ops.sources():
+    for src in sources:
         if src.get("stale") or src.get("error"):
             source_alerts.append(
                 {
@@ -93,6 +94,9 @@ def build_weekly_digest(
         "top_picks": top_picks,
         "anomalies": anomalies[:20],
         "source_alerts": source_alerts,
+        # 空库（source_status 无记录）≠ 所有数据源正常；供渲染层区分两种
+        # 空态，缺省该字段的旧摘要按已初始化处理以保持向后兼容。
+        "sources_initialized": bool(sources),
     }
 
 
@@ -124,10 +128,14 @@ def format_digest_markdown(digest: dict[str, Any]) -> str:
     lines.append("")
 
     alerts = digest.get("source_alerts") or []
+    # 兼容没有该字段的旧摘要：默认按“已初始化”渲染，不改变既有调用方行为。
+    sources_initialized = bool(digest.get("sources_initialized", True))
     if alerts:
         lines.append(f"■ 数据源异常告警（{len(alerts)}）：")
         for s in alerts:
             lines.append(f"  - {s['source_id']}({s['name']})：{s.get('error') or '数据陈旧'}")
+    elif not sources_initialized:
+        lines.append("■ 数据源状态：尚未同步（暂无状态记录）")
     else:
         lines.append("■ 数据源状态：全部正常")
     return "\n".join(lines)

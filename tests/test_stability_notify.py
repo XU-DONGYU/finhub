@@ -122,10 +122,15 @@ def test_weekly_digest_and_webhook_payloads(monkeypatch):
     assert "跌破下轨" in digest["anomalies"][0]["reasons"][0]
     assert "ADX=32.0" in digest["anomalies"][0]["reasons"][1]
     assert len(digest["source_alerts"]) == 1
+    assert digest["sources_initialized"] is True
 
     text = notify.format_digest_markdown(digest)
     assert "510300" in text
     assert "BaoStock" in text
+    # 有记录且存在 stale/error：仍走异常告警分支，不能写「全部正常/尚未同步」。
+    assert "■ 数据源异常告警（1）" in text
+    assert "■ 数据源状态：全部正常" not in text
+    assert "尚未同步" not in text
     # 已有筛选运行、股票通过数为 0：仍写“暂无通过筛选的标的”。
     assert "暂无通过筛选的标的" in text
     assert "尚未执行筛选" not in text

@@ -190,3 +190,54 @@ def test_format_digest_without_screen_has_run_defaults_to_executed():
     text = notify.format_digest_markdown(digest)
     assert "尚未执行筛选" in text
     assert "暂无通过筛选的标的" not in text
+
+
+def test_empty_initdb_source_status_not_normal(tmp_path):
+    """空库 source_status 无记录：数据源状态写「尚未同步」，不写「全部正常」。"""
+    _db, repos = _repos(tmp_path / "empty-source-status.db")
+
+    digest = _digest(repos)
+    text = notify.format_digest_markdown(digest)
+
+    assert digest["sources_initialized"] is False
+    assert "■ 数据源状态：尚未同步（暂无状态记录）" in text
+    assert "尚未同步" in text
+    assert "全部正常" not in text
+    assert "数据源异常告警" not in text
+
+
+def test_initialized_healthy_sources_show_all_normal(tmp_path):
+    """source_status 至少一条记录且无告警：才写「全部正常」。"""
+    _db, repos = _repos(tmp_path / "healthy-source-status.db")
+    repos.ops.set_source(
+        "tencent",
+        "腾讯",
+        kind="quote",
+        data_date="2026-11-26",
+        ok=True,
+        latency_ms=42,
+    )
+
+    digest = _digest(repos)
+    text = notify.format_digest_markdown(digest)
+
+    assert digest["sources_initialized"] is True
+    assert digest["source_alerts"] == []
+    assert "■ 数据源状态：全部正常" in text
+    assert "尚未同步" not in text
+
+
+def test_format_digest_without_sources_initialized_defaults_healthy():
+    """旧摘要缺 sources_initialized 时按已初始化渲染，不破坏既有调用方。"""
+    digest = {
+        "generated_at": "2026-12-03T00:00:00",
+        "top_picks": {"etf": []},
+        "anomalies": [],
+        "source_alerts": [],
+    }
+
+    text = notify.format_digest_markdown(digest)
+
+    assert "■ 数据源状态：全部正常" in text
+    assert "尚未同步" not in text
+    assert "数据源异常告警" not in text
