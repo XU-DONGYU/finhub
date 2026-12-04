@@ -27,6 +27,9 @@ HTTP 400 + `INVALID_ARGUMENT`：
   多个字段同时不合法时在末尾追加「（共 N 项参数不合法）」。
 - 校验层响应的 `error` 只有 `code` + `message` 两个键；不包含 Pydantic `errors()` 的原始结构
   （`type`/`loc`/`input`/`ctx`），也不返回 `detail` 字段。
+- 具体到 `/backtest5m/run`，`{"code":""}` 与缺少 `code` 都返回
+  `{"ok":false,"error":{"code":"INVALID_ARGUMENT","message":"参数校验失败：代码不能为空"}}`
+  （#40 已由 PR #44 修复），不再出现 `string_too_short`/`loc`/`input` 原文。
 - 查询参数、路径参数、请求体与非法 JSON 都走同一处理器。路径参数示例：`GET
   /ops/jobs/{job_id}/log` 的 `job_id` 非整数时返回「参数校验失败：任务编号必须是整数」。
 - 字段中文名集中在 `api/app.py` 的 `_FIELD_LABELS`。`fee`（`/backtest5m/*`，百分比）标为
@@ -124,9 +127,18 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 {"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true}}
 ```
 
-缓存缺失或没有达到 `min_bars_5m=2000` 的标的时，`codes=[]`、HTTP 仍为 200，
-`cache_available=false` 且 `message` 说明原因。空 `codes` 只表示本地缓存为空，不表示
-「市场上没有可回测标的」；该接口只读缓存，不会触发下载或补数。
+该接口不接受查询参数；`codes` 是响应字段，不是 `?codes=` 过滤条件。
+`codes=[]` 时 HTTP 仍为 200，`message` 一定给出可自助修复的线索：
+
+- 缓存文件不存在：
+  `5 分钟行情缓存不存在：<path>。请把 intraday.sqlite3 放到 data/ 下，或用环境变量 FINHUB_INTRADAY_CACHE 指定路径。`
+- 缓存可读但没有达到 `min_bars_5m=2000` 的标的：
+  `缓存中没有 5 分钟 bar 数达到 2000 的标的；请补充 intraday.sqlite3 或检查 FINHUB_INTRADAY_CACHE。`
+- 缓存损坏（缺 `bars` 表/字段）：`message` 为底层 `IntradayDataError` 原文，指出需要修复的缓存文件。
+
+`cache_available` 只表示缓存文件存在且 `bars` 表可读，不表示一定有可用标的：文件缺失或
+损坏时为 `false`；文件存在但没有合格标的时为 `true`。空 `codes` 只表示本地缓存为空，
+不表示「市场上没有可回测标的」；该接口只读缓存，不会触发下载或补数。
 
 ### `POST /backtest5m/run`
 
@@ -240,6 +252,25 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤曲线、月度热力），
 否则 `engine="builtin"` 并在 `warnings` 说明回退原因。
 默认写到 `<数据目录>/reports/backtest5m-<code>-<start>-<end>.html`，下载接口对文件名做白名单校验。
+
+### 并发、排队与限流
+
+- `/backtest5m/run` 与 `/backtest5m/report` 不获取全局锁、不排队，也没有应用层并发配额；
+  可以同时发多个「一个代码」的请求。实际并发度受 uvicorn 线程池与机器资源限制。
+- `/backtest5m/plateau` 与 `/backtest5m/optimize` 共用进程内非阻塞锁
+  `_HEAVY_BACKTEST_LOCK`：已有重任务时第二个请求立即返回 HTTP 409，`detail` 为
+  「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」，不会排队等待。
+  该锁是进程级；`finhub.service` 以单 uvicorn 进程运行，因此等价于实例级。若改多 worker，
+  需要把重任务锁下沉到共享存储或任务队列。
+- nginx 边缘限流按客户端 IP（`$binary_remote_addr`）：
+  `deploy/finhub-zones.conf` 定义 `zone=finhub rate=10r/s` 与 `zone=finhub_conn`；
+  `deploy/nginx-finhub.conf` 对 `/hub/` 使用 `limit_req zone=finhub burst=30 nodelay`、
+  `limit_conn finhub_conn 20`，超限均返回 429。应用本身不复制这套配额。
+- 契约测试：`tests/integration/test_backtest5m_options.py`（空缓存文案）、
+  `tests/integration/test_backtest5m_concurrency.py`（单代码请求可并行）、
+  `tests/static/test_nginx_ratelimit.py`（10r/s + burst 30 + 429）、
+  `tests/test_api_smoke.py::test_backtest5m_empty_code_returns_friendly_message`
+  （空 `code` 返回可读中文而非 pydantic 原文）。
 
 ## 主力追踪
 

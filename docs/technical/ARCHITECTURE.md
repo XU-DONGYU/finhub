@@ -237,6 +237,27 @@ finhub/
 - 只允许 POST 的运维路由；其余只读。
 - 参数用 Pydantic 限制范围；代码用白名单正则；SQL 全部参数化。
 
+### 6.1 5 分钟回测的并发与缓存契约
+
+`backtest5m/` 仍是独立包：只读本地 5 分钟/日线 SQLite，不 import
+`core`/`services`/`sources`/`web`，也不在请求路径上下载数据。
+
+- `GET /backtest5m/options` 没有查询参数，`codes` 是响应字段。`codes=[]` 时 HTTP 仍为 200，
+  `message` 必须说明「补 `intraday.sqlite3`」或「检查 `FINHUB_INTRADAY_CACHE`」；
+  `cache_available` 只表示缓存文件与 `bars` 表可读，不表示存在达到 `min_bars_5m` 的标的。
+  这样空库不会被误读成「市场上没有可回测标的」。
+- 并发模型分两档：`/backtest5m/run` 与 `/backtest5m/report` 无全局锁、不排队、无应用层
+  并发配额；`/backtest5m/plateau` 与 `/backtest5m/optimize` 共用进程内非阻塞
+  `_HEAVY_BACKTEST_LOCK`，冲突时立即返回 409，不把请求挂起。该锁是进程级，对应
+  `finhub.service` 的单 uvicorn 进程；改多 worker 时需改为共享锁或任务队列。
+- 边缘限流在 nginx，而不是应用：`deploy/finhub-zones.conf` 定义 `zone=finhub rate=10r/s`
+  与 `finhub_conn`；`deploy/nginx-finhub.conf` 对 `/hub/` 使用 `burst=30 nodelay`、
+  `limit_conn 20`，超限返回 429。应用不复制该配额，避免两处阈值漂移。
+- 文档契约由测试锁定：`tests/integration/test_backtest5m_options.py`、
+  `tests/integration/test_backtest5m_concurrency.py`、`tests/static/test_nginx_ratelimit.py`；
+  空 `code` 的可读文案由 `tests/test_api_smoke.py::test_backtest5m_empty_code_returns_friendly_message`
+  与 `tests/test_validation_message.py` 覆盖。
+
 ## 7. 前端
 
 - `/hub/` 单页应用，Hash 路由：`#/overview`、`#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`。

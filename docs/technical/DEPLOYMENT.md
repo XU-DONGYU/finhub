@@ -113,7 +113,11 @@ systemctl stop finhub.service finhub-screen.timer finhub-track.timer finhub-drag
 - 启动时若 `FINHUB_HOST` 或 `finhub serve --host` 不是回环地址（`127.0.0.1`、`localhost`、`::1`），且没有 `FINHUB_ALLOW_LAN=1`，进程拒绝启动。不要把该变量设为 `0.0.0.0`，除非明确接受局域网直连。
 - 写操作（触发同步/备份）需要登录 + `X-CSRF-Token`（页面自动下发，8 小时有效）。
 - 密钥只在 `/etc/finhub/finhub.env`（root 600）；代码/前端/日志不含密钥。
-- 应用设置 CSP、X-Frame-Options DENY、nosniff、Referrer-Policy；nginx 限流 10r/s、连接数 20。
+- 应用设置 CSP、X-Frame-Options DENY、nosniff、Referrer-Policy。
+- nginx 限流按客户端 IP：`deploy/finhub-zones.conf` 的 `zone=finhub rate=10r/s`，
+  `deploy/nginx-finhub.conf` 的 `burst=30 nodelay` 与 `limit_conn finhub_conn 20`，
+  超出均返回 429。应用层不复制该配额：单代码 `/backtest5m/run` 可并行；参数高原/搜索
+  由进程内非阻塞锁保护，并发提交立即返回 409，不排队。
 - 静态资源无构建 hash，因此 `/static/` 使用 `Cache-Control: no-cache`，升级后普通刷新即可生效。
 
 ## 已知限制
