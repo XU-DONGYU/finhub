@@ -25,6 +25,45 @@ DATA_NOTE = (
     "002541/300888 覆盖，其他标的可能不足 2000 根。"
 )
 
+# 空缓存时给用户可直接复制执行的恢复步骤。这里只生成文案，不 import 应用层、
+# 不触碰缓存文件，也不触发任何联网补数。
+_ENSURE_EXAMPLE = (
+    "curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/ensure "
+    '-H "Content-Type: application/json" '
+    """-d '{"code":"600000"}'"""
+)
+
+
+def _cache_recovery_hint() -> str:
+    """返回缓存路径设置与显式补数的可复制示例（不含网络/文件副作用）。"""
+    return (
+        "可用环境变量指定缓存路径（示例）："
+        f"{data.ENV_CACHE}=/path/to/intraday.sqlite3；"
+        "缓存补齐接口（逐个标的串行执行，示例）："
+        f"{_ENSURE_EXAMPLE}"
+    )
+
+
+def _cache_error_message(status: dict[str, Any]) -> str:
+    """缓存不可用时保留原始原因与探测路径，并追加自助恢复示例。"""
+    detail = str(status.get("error") or "5 分钟行情缓存不可用").strip()
+    if "缓存不存在" not in detail:
+        detail = f"缓存不存在或不可读：{detail}"
+    return (
+        f"{detail} 当前探测路径：{status.get('path')}。"
+        f"{_cache_recovery_hint()}"
+    )
+
+
+def _empty_codes_message(cache_path: str) -> str:
+    """缓存可读但没有达到 min_bars_5m 的标的时，给出同样的补齐示例。"""
+    return (
+        f"缓存中没有 5 分钟 bar 数达到 {service.MIN_BARS_5M} 的标的；"
+        f"当前探测路径：{cache_path}。"
+        "请补充 intraday.sqlite3 或检查 FINHUB_INTRADAY_CACHE。"
+        f"{_cache_recovery_hint()}"
+    )
+
 
 class _CommonRequest(BaseModel):
     """单次回测 / 参数高原 / 参数搜索共用的参数与边界。
@@ -139,7 +178,7 @@ def options() -> dict:
                 "defaults": defaults,
                 "cache_available": False,
                 "cache_path": status["path"],
-                "message": status["error"],
+                "message": _cache_error_message(status),
             },
         }
     try:
@@ -152,15 +191,17 @@ def options() -> dict:
                 "defaults": defaults,
                 "cache_available": False,
                 "cache_path": status["path"],
-                "message": str(exc),
+                "message": _cache_error_message(
+                    {
+                        **status,
+                        "error": str(exc),
+                    }
+                ),
             },
         }
     message = None
     if not codes:
-        message = (
-            f"缓存中没有 5 分钟 bar 数达到 {service.MIN_BARS_5M} 的标的；"
-            "请补充 intraday.sqlite3 或检查 FINHUB_INTRADAY_CACHE。"
-        )
+        message = _empty_codes_message(str(status["path"]))
     return {
         "ok": True,
         "data": {
