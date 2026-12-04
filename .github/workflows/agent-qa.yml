@@ -66,6 +66,10 @@ jobs:
             --context-file /tmp/qa-ctx/input.md \
             --out-file /tmp/qa-ctx/review.md
           if [ -s /tmp/qa-ctx/review.md ]; then
+            if grep -qE 'DSML｜|<invoke name=' /tmp/qa-ctx/review.md; then
+              echo "::warning::QA 输出包含伪造工具调用标记，已拦截，不写入 PR 评论也不计入熔断轮次。"
+              exit 0
+            fi
             {
               echo "<!-- [QA-REVIEW] -->"
               cat /tmp/qa-ctx/review.md
