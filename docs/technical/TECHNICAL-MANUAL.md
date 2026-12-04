@@ -85,7 +85,7 @@
 - **资产级交易成本**（支持前端显式覆盖，缺省按代码自动推断）：
   - **佣金**：$\max(\text{成交额} \times \text{fee\%}, \text{最低佣金})$；
   - **印花税（仅卖出）**：A 股股票默认 `0.05%`，ETF 与可转债 `0.0%`；
-  - **过户费（双边）**：沪市股票默认 `0.001%`（万 0.1），深市股票、ETF 与可转债 `0.0%`。
+  - **过户费（每边）**：沪深股票默认 `0.001%`（万 0.1），买入、卖出各计一次；ETF 与可转债 `0.0%`。`transfer_fee_pct` 是每边费率，显式传 `0` 可关闭。
 - **A 股约束**：
   - **T+1**：按 `trading_day` 严格限制当日买入仓位当日不可卖出；
   - **涨跌停**：一字板（`high == low` 且相对前收涨跌幅达阈值）整根 bar 不撮合；开盘即封死跌停时禁止按开盘价止损强平，延迟至后续开板再清算；
@@ -131,7 +131,11 @@ python -m pytest tests -q
 ```
 关键测试守卫包括：
 - `tests/test_backtest5m_data.py`：AST 静态扫描禁止 `backtest5m` 跨包 import；
-- `tests/test_backtest5m_rules.py`：T+1、佣金、ETF 免印花税、沪市过户费、涨跌停锁死、轻量寻优一致性、单网格 1 手/自动底仓、`pct_250`/`median_atr` 区间算法；
+- `tests/test_backtest5m_rules.py`：T+1、佣金、ETF 免印花税、沪深股票过户费、一字板涨跌停锁死、`volume=0` 停牌不撮合且阻断止损清仓、`volume` 缺失兼容、双边滑点、跳空止损与滑点叠加、逐笔费用只计一次、轻量寻优一致性、单网格 1 手/自动底仓、`pct_250`/`median_atr` 区间算法；
+- `tests/test_backtest5m_limit_pct.py`：未指定 `price_limit_pct` 时按主板/创业板/科创板/ETF/可转债/北交所推导，未知板块降级 9.9%，ST 显式 5.0%，显式 0 关闭；
+- `tests/test_config_defaults.py`：`min_oos_days` 默认 30（service 与 API 契约一致）且可覆盖；
+- `tests/test_fees.py`：过户费单边 0.001%、买卖各计一次，沪深股票与 ETF/可转债默认值；
+- `tests/unit/test_backoff.py`：429/5xx/超时退避矩阵、`Retry-After` 封顶与抖动、最多 5 次、4xx 不重试；
 - `tests/test_screen_rules.py` & `tests/test_metrics_canonical.py`：硬过滤边界、250 日位置安全分、Tick 对齐、1 手门槛校验与跨模块指标口径一致；
 - `tests/test_grid_api.py`：股票与 ETF（`510300`/`159915`）接口与 `secid` 路由；
 - `tests/test_stability_notify.py`：BaoStock 全局 socket 超时恢复、周报 Webhook 推送，以及 `screen_has_run` 与 `/health.last_screen_run` 的交叉断言（空库/运行中/失败/成功任务/脏数据、旧摘要默认值与多资产独立渲染）；
@@ -140,4 +144,3 @@ python -m pytest tests -q
 - `tests/test_backtest5m_no_cache.py`：空缓存 `options.codes=[]`、未缓存代码回测明确失败且零补数；
 - `tests/test_web_assets.py` & `tests/test_web_backtest_page.py`：前端静态资源完整性、无外链/无内联事件、页面结构与路由契约检查；
 - `tests/test_packaging.py`：wheel/sdist 均含与源码逐字节一致、表清单完整的 `db/schema.sql`；隔离 `pip --target` 安装后 `initdb`（幂等）、`weekly-notify --dry-run`（全部业务表逐行无写库）与真实 `serve` 健康探测（空库 + active run 读路径）；删除 schema 后 `initdb`/`weekly-notify`/`serve` 均负向失败。
-- `tests/test_backtest5m_rules.py`：T+1、一字板涨跌停、`volume=0` 停牌不撮合且阻断止损清仓、`volume` 缺失兼容、双边滑点、跳空止损与滑点叠加、逐笔费用只计一次。

@@ -1,6 +1,7 @@
 # finhub Product Roadmap
 
 > 本文件由 **产品经理 Agent (`pm.md`)** 根据 `user-feedback` Issue 持续更新。
+> 勾选「已完成」时必须同时给出可复跑的验收证据（测试文件::用例名或人工验收记录）。
 
 ## Sprint 0 (多 Agent 架构冷启动)
 - [x] 将源码迁移至 `src/finhub/`，对齐 Docs-as-Code 目录规范
@@ -11,7 +12,7 @@
 ## Sprint 1 (安全边界，先于新功能)
 - [x] 周报 HTTP 接口只使用 `FINHUB_NOTIFY_WEBHOOK`，页面不再接受任意地址（PR #10）
 - [x] 非回环监听必须显式设置 `FINHUB_ALLOW_LAN=1`（PR #11）
-- [ ] 技术手册中的 `min_oos_days` 示例与深市过户费口径改成与代码一致
+- [x] 技术手册中的 `min_oos_days` 示例与深市过户费口径改成与代码一致（2026-12-04；证据：`docs/technical/backtest5m.md`、`API_SPEC.md`、`TECHNICAL-MANUAL.md`）
 - [x] pip 安装必须带上 `finhub/db/schema.sql`（#18，PR #26）
 
 ## Sprint 2 (空库不要装成筛选结果)
@@ -21,10 +22,18 @@
 - [x] 参数校验失败不再把 pydantic 原文返回给客户端（#40）
 
 ## Sprint 3 (金融真实性与可靠性提升)
-- [x] 按虚拟用户 #54 补齐 5 分钟缓存结构、串行预热、并发边界与 429 指数退避指引（#57）
-- [x] 5 分钟回测未指定 `price_limit_pct` 时按标的板块自动使用 `default_limit_pct`（#55，PR #61）
-- [ ] 按虚拟用户 #70 补齐空库冷启动最短路径与 4~8 路并发 `/run` 示例（手册 PR），并修复 `#/track` 空库引导（#76）与 `cli sync` 子命令崩溃（#77）
-- [x] 补齐空库冷启动数据准备路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本（#70）
+- [x] 按虚拟用户 #54 补齐 5 分钟缓存结构、串行预热、并发边界与 429 指数退避指引（#57）；
+  证据：`tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered`、
+  `::test_429_without_retry_after_uses_exponential_backoff`、`tests/test_backtest5m_no_cache.py`
+- [x] 5 分钟回测未指定 `price_limit_pct` 时按标的板块自动使用 `default_limit_pct`（#55，PR #61）；
+  证据：`tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board`（主板 / 创业板 / 科创板 /
+  ETF / 可转债 / 北交所）、`::test_unknown_board_falls_back_to_main_board`（未知板块降级 9.9%）、
+  `::test_st_limit_requires_explicit_override`（ST 需显式 5.0%）、
+  `::test_explicit_zero_disables_limit_even_for_growth_board`（显式 0 关闭）
+- [x] 锁定默认 `min_oos_days=30` 与过户费单边 0.001% 的代码/手册一致性；
+  证据：`tests/test_config_defaults.py::test_min_oos_days_default_30`、
+  `tests/test_fees.py::test_transfer_fee_single_side`
+- [x] 补齐空库冷启动数据准备路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本（#70，PR #78）
 
 ## Sprint 4 (冷启动体验与 CLI 对齐)
 - [ ] `#/track` 空库首次使用提示「尚未同步，请先执行同步」而不是报错驾驶舱（#74，父反馈单 #70）
