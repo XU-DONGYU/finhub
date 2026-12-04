@@ -283,14 +283,17 @@ finhub/
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、
   `initdb` 幂等、`weekly-notify --dry-run` 全表逐行无写库、真实 `serve` 健康探测与
   active run 读路径，以及 schema 缺失时 `initdb`/`weekly-notify`/`serve` 的负向失败。
-- CI 辅助：`tests/unit/test_close_linked_issues.py`、`tests/integration/test_gh_issue_close.py`
-  覆盖关联 Issue 解析、`gh` 失败分类与部分失败退出码；`tests/frontend/test_workflow_yaml.py`
-  静态校验工作流最小权限。工作流文件本身受保护，需维护者审批后接线。
+- CI 辅助：`tests/unit/test_close_linked_issues_parsing.py`、`tests/integration/test_gh_issue_close.py`
+  覆盖关联 Issue 解析、`gh` 失败分类与部分失败退出码；`tests/scripts/test_close_linked_issues.py`
+  覆盖 workflow 接线、owner/标签授权护栏、授权退出码矩阵与 7 个端到端场景；`tests/frontend/test_workflow_yaml.py`
+  静态校验工作流最小权限与同仓库 head 门禁。工作流文件本身受保护，需维护者审批后修改。
 
 ## 10. CI 辅助：PR 合并后关闭关联 Issue
 
 实现：`src/finhub/ci/close_linked_issues.py`；CLI 包装：`scripts/close_linked_issues.py`；
 工作流：`.github/workflows/close-linked-issues.yml`（维护者维护，开发 Agent 不修改）。
+PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不再内联 Python；
+授权护栏（owner / `auto-close` 标签）位于脚本侧，因此无需改动受保护的 workflow 即可生效。
 
 ### 10.1 输入与候选规则
 
@@ -301,6 +304,8 @@ finhub/
 | `PR_NUM` | `github.event.pull_request.number` | 关闭评论中的 PR 编号；缺失时脚本退出码 2 |
 | `HEAD_REF` | `github.event.pull_request.head.ref` | 分支名候选 |
 | `PR_TITLE` / `PR_BODY` | 同名事件字段 | 关键字候选 |
+| `GITHUB_ACTOR` | Actions 内置 | 合入者登录名（owner 授权） |
+| `GITHUB_REPOSITORY` | Actions 内置（`owner/repo`） | 解析 owner；缺失且非本地时 fail-closed |
 
 `extract_candidates(head_ref, title, body) -> set[str]` 的规则：
 
@@ -316,7 +321,15 @@ finhub/
 
 ### 10.2 `gh` 调用与失败语义
 
-对每个候选依次执行：
+先做授权探测（仅当合入者不是 owner 时）：
+
+1. `gh pr view <PR_NUM> --json labels,mergedBy`
+   - `mergedBy.login == owner`（Auto-Merge 机器人替 owner 合入）→ 允许；
+   - PR 带 `auto-close` 标签 → 允许；
+   - 命令失败、JSON 非法或既非 owner 也无标签 → 拒绝并跳过全部 Issue；
+     元数据读取失败时退出码 1（fail-closed），避免无法校验时误关。
+
+授权通过后，对每个候选依次执行：
 
 1. `gh issue view <n> --json number,state,title,isPullRequest`
    - `isPullRequest=true` → 跳过，绝不 `close`；
@@ -329,15 +342,88 @@ finhub/
 3. `gh issue close <n> --comment "已随 PR #<num> 合入 main，自动关闭。"`
    - 单个失败不中断循环，全部处理完后汇总失败编号并退出 1（P1-2）。
 
-退出码：`0` 全部成功/无可关闭项；`1` 存在查询/解析/关闭失败；`2` 缺少 `PR_NUM`。
+退出码语义（区分“有权但无权关闭”和“无法校验授权”）：
+
+- `0`：全部成功、无可关闭项，或**授权判断完成但合入者无权**（owner 存在、协作者无
+  `auto-close` 标签）而安静跳过——协作者正常合入不应让 workflow 失败；
+- `1`：**授权无法完成**（缺 `GITHUB_REPOSITORY`、`gh pr view` 非零/非法 JSON）或
+  查询/解析/关闭失败；
+- `2`：缺少 `PR_NUM`。
 
 ### 10.3 权限与可测性
 
-- 工作流最小权限为 `issues: write`（关闭/改标签）与 `pull-requests: read`；
-  不 checkout 代码、不读仓库内容。若改为调用 `scripts/close_linked_issues.py`，
-  需要由维护者增加 `actions/checkout` 并显式声明 `contents: read`。
-- 执行器可注入：`close_linked_issues(..., runner=...)`，默认 `subprocess.run`；
-  测试用 `unittest.mock.patch("subprocess.run")` 模拟 `gh`，不访问网络。
+- `close-linked-issues.yml` 的最小权限：`contents: read`（checkout）、
+  `issues: write`（关闭/改标签）、`pull-requests: read`（读取标签与 mergedBy）。
+  **checkout 是必需的**：workflow 执行的是仓库内的 `scripts/close_linked_issues.py`，
+  且该脚本通过 `Path(__file__)` 定位并导入 `src/finhub/ci/close_linked_issues.py`；
+  不 checkout 时 runner 上没有这两个文件，直接 `FileNotFoundError`。这与旧版内联
+  Python（无需 checkout）不同。
+- `auto-merge.yml` 需要 `contents: write` + `pull-requests: write` 才能开启
+  auto-merge；`tests/scripts/test_close_linked_issues.py` 对其做静态断言。
+- 执行器可注入：`close_linked_issues(..., runner=...)`、`main(..., actor=...,
+  repository=...)`，默认读环境变量 / `subprocess.run`；测试用
+  `unittest.mock.patch("subprocess.run")` 模拟 `gh`，不访问网络。
+- **禁止注入授权依据**：`main()` 不接受 `labels` / `merged_by` 参数；非 owner
+  的标签与合入者信息只能由 `_load_pr_metadata()` 调用 `gh pr view` 获得，
+  防止测试或调用方用注入值绕过 fail-closed 分支。
+- `parse_pr_metadata` 严格校验 `labels` 元素（必须是字符串或含非空 `name` 的对象）
+  与 `mergedBy.login` 类型；`null`/缺失 `mergedBy` 按未合入处理，其它非法类型抛
+  `ValueError`，由 `_load_pr_metadata` 转为退出码 1。
 - 已知限制：`isPullRequest` 依赖较新的 GitHub CLI；字段缺失时按 `false` 处理，
   因此 CI 应固定/升级 `gh` 版本。代码块内关键字按设计不解析，需在正文外的
   显式 `Closes #N` 中声明关联。
+
+### 10.4 授权模型（PR #47 P0-3）
+
+`authorize_close(actor=..., repository=..., labels=..., merged_by=...)` 的判定顺序：
+
+1. `GITHUB_ACTOR` 等于 `owner` → 允许；
+2. PR 的 `mergedBy` 等于 `owner` → 允许（覆盖 Auto-Merge 机器人替 owner 合入）；
+3. PR 显式带 `auto-close` 标签 → 允许（协作者需显式 opt-in，便于审计）；
+4. 其余拒绝；缺少 `GITHUB_REPOSITORY` 或授权元数据读取失败时 fail-closed（退出 1）。
+
+这样即使 `close-linked-issues.yml` 的 `if` 只校验同仓库分支（不再校验
+`github.actor == repo_owner`），脚本侧仍保留等价护栏：协作者在 PR 正文写
+`closes #123` 不会关闭他人负责的 Issue。
+
+本地排障仅在**未设置 `CI` 且缺少 `GITHUB_ACTOR`/`GITHUB_REPOSITORY`** 时放行并
+打印“本地运行”告警；若 `CI=true` 但身份变量缺失，仍按 fail-closed 返回 1，
+避免 CI 误配置时静默越权。该行为由
+`test_local_troubleshooting_is_allowed_with_warning` 与
+`test_ci_without_identity_fails_closed` 锁定。
+
+`authorize_close(..., local=True)` 的 `local` 分支**只在无法从 `repository`
+解析 owner 时生效**；一旦提供合法 `owner/repo`，即使 `local=True` 也必须走
+owner / `mergedBy` / `auto-close` 校验，由
+`test_authorize_close_local_true_with_repository_still_checks_owner` 锁定。
+
+**治理边界（PR #48 QA P2-2）**：本节描述的 CI 授权模型属于研发流程自动化，
+由本文件独立治理，PRD §2 的 AC-1～AC-4（网格筛选 / T+1 回测 / 增量同步 /
+数据源状态）不覆盖、也不作为本模块的验收锚点；涉及产品功能的授权变更仍需
+回到 PRD 补充 AC。
+
+### 10.5 `GH_PAT` 策略（`auto-merge.yml`）
+
+`auto-merge.yml` 使用 `GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}`：
+
+- **为什么需要 PAT**：用 `GITHUB_TOKEN` 执行 `gh pr merge --auto` 后，由该 token
+  触发的后续事件不会再次触发下游 workflow（GitHub 防止递归触发的官方限制），
+  CI/通知会静默失效；因此优先使用 `GH_PAT`。
+- **最小 scope**：`GH_PAT` 只授予 `contents: write`（删除合入分支）与
+  `pull-requests: write`（开启 auto-merge）；不得授予 `repo` 全权限、`admin:*`
+  或组织级权限。建议使用 fine-grained PAT，仅限本仓库。
+- **回退**：`GH_PAT` 未配置时回退 `GITHUB_TOKEN`，auto-merge 仍可用，但下游
+  workflow 可能不触发；这是可接受的降级，不应把回退当作 PAT 的替代。
+- **维护者动作**：workflow 受 `.github/CODEOWNERS` 保护，开发 Agent 不修改；
+  维护者需在 `auto-merge.yml` 顶部补充下述注释并定期轮换 PAT：
+
+  ```yaml
+  # PAT required to trigger downstream workflows: events created with GITHUB_TOKEN
+  # never trigger another workflow. GH_PAT is fine-grained and limited to this
+  # repository with contents: write + pull-requests: write only.
+  env:
+    GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+  ```
+
+  本节的静态断言（`tests/scripts/test_close_linked_issues.py`）会校验文档中的
+  `GH_PAT`、`contents: write`、`pull-requests: write` 与“下游 workflow”说明。
