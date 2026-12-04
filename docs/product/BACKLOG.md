@@ -11,7 +11,7 @@ gh issue list --state open --label ready-for-dev
 gh issue list --state open --label user-feedback
 ```
 
-- 2026-12-04 15:20 UTC / 23:20 香港时间复核：`ready-for-dev` 产品开发单为 `#74`（`#/track` 空库引导，父反馈单 `#70`）与 `#75`（`cli sync` 崩溃，父反馈单 `#70`）；`user-feedback` `#70` 待两单收口后关闭。另有 CI 返工单 `#81` 与本次 QA 返工跟踪 `#79`，不属于产品功能队列。
+- 2026-12-04 15:20 UTC / 23:20 香港时间复核：`#74`（PR #83，`#/track` 空库 `has_sync=false` 结构化空态）与 `#75`（PR #87，`cli sync` 子命令修复）均已合入；`#70` 的两张子单闭环，待本手册 PR 合入后关闭。另有 CI 返工单 `#81` 与本次 QA 返工跟踪 `#79`，不属于产品功能队列。
 - 若命令输出与本条不一致，以 GitHub 为准，更新本条时间戳与结论；**禁止沿用旧快照，禁止写死 `open=0`**。
 
 ## 已合入项与验收证据
@@ -24,7 +24,14 @@ gh issue list --state open --label user-feedback
   `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered`、
   `::test_429_without_retry_after_uses_exponential_backoff`、`::test_max_five_attempts_even_if_caller_asks_more`、
   `tests/test_backtest5m_no_cache.py`。
-- **#70**（PR #78）：空库冷启动最短路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本；剩余 `#74` / `#75` 见 ROADMAP Sprint 4。
+- **#74**（PR #83）：`#/track` 空库返回 `has_sync=false` 的 HTTP 200 结构化空态，页面提示「尚未同步主力追踪数据」并引导 `#/ops`；证据：
+  `tests/test_track_empty_state.py::test_main_force_api_empty_db_returns_200_empty_contract`、
+  `tests/api/test_track_main_force_empty_state.py::test_track_empty_db_returns_structured_empty_state`、
+  `tests/frontend/test_track_page_empty_state.py::test_track_empty_state_uses_has_sync_flag`。
+- **#75**（PR #87）：`finhub.cli sync` 与 `services/sync.py` 真实签名对齐，失败时返回结构化 JSON 与非零退出码；证据：
+  `tests/test_cli_sync.py::test_sync_screen_uses_live_bars_and_run_screen`、
+  `tests/cli/test_cli_sync_contract.py::test_cli_sync_screen_exit_zero`。
+- **#70**（PR #78）：空库冷启动最短路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本；子单 #74 / #75 均已闭环。
 - **PRD 3.1 的 #54 衍生口径**：默认 `min_oos_days=30`、沪深股票过户费单边 `0.001%`；证据：
   `tests/test_config_defaults.py::test_min_oos_days_default_30`、
   `tests/test_fees.py::test_transfer_fee_single_side`、`::test_transfer_fee_defaults_by_instrument`。

@@ -210,14 +210,22 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 {"code":"688767","start":null}
 ```
 
-返回 `{code,bars_5m,bars_daily,start,end}`；之后 `/run` 可直接读取缓存。
+返回 `{code,bars_5m,bars_daily,start,end}`；字段名固定为 `bars_5m` / `bars_daily`，
+**不是**单数 `bars`（`bars` 仅指缓存 SQLite 的 `bars` 表）。之后 `/run` 可直接读取缓存。
 该接口**不会**被独立回测页或 CLI 自动调用；页面/`/run` 在缓存缺失时直接失败并
 列出已有缓存代码，由运维显式决定是否补数。对应地，`/run` 不会自动下载。
+响应字段与 200/400/503 边界由 `tests/api/test_backtest5m_ensure_contract.py` 离线锁定。
 
 `ensure` 在应用进程内用 `threading.Lock`（`api/routers/backtest.py::_ENSURE_LOCK`）互斥：
 同一时刻只允许 1 个补数任务，重复请求返回 400 `INVALID_ARGUMENT`，message 为
 「已有回测数据补数任务在运行，请稍后重试」。锁只在单个 uvicorn 进程内有效；
 多 worker 部署时不同进程不会共享该锁。
+
+空库冷启动的并发验证可运行 `python scripts/verify_concurrency.py --workers 4 --tasks 6`：
+脚本先读 `/backtest5m/options`，`codes` 为空时串行调用一次 `ensure`；`ensure` 返回
+非 2xx（含 503 `DATA_UNAVAILABLE`）时退出码为 1 且不发起 `/run`，全部并发请求成功
+退出码为 0，任一 `/run` 失败退出码为 2。离线单测见
+`tests/scripts/test_verify_concurrency.py`。
 
 ### `POST /backtest5m/plateau`
 
@@ -312,6 +320,11 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
 
 ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 个合格日的稳健 z；
 `signal=L1` 单只异动，`group_l2=true` 组异动。金额不是机构披露，只是推断线索。
+
+回归测试：`tests/test_track_empty_state.py` 覆盖 `has_sync` 的 false/true 与龙虎榜
+单独有数据三种路径；`tests/api/test_track_main_force_empty_state.py` 与
+`tests/frontend/test_track_page_empty_state.py` 分别从 API、前端静态层锁定
+200 空态与 `#/ops` 引导入口。
 
 ## 指数重叠
 

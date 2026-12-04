@@ -39,5 +39,9 @@
 - [x] 补齐空库冷启动数据准备路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本（#70，PR #78）
 
 ## Sprint 4 (冷启动体验与 CLI 对齐)
-- [ ] `#/track` 空库首次使用提示「尚未同步，请先执行同步」而不是报错驾驶舱（#74，父反馈单 #70）
-- [ ] 修复 `finhub.cli sync` 子命令调用已失效函数导致的崩溃，补齐 CLI 同步测试（#75，父反馈单 #70）
+- [x] `#/track` 空库返回 `has_sync: false` 结构化空态，页面提示「尚未同步主力追踪数据」并引导 `#/ops`（#74，PR #83）；
+  证据：`tests/test_track_empty_state.py::test_main_force_api_empty_db_returns_200_empty_contract`、
+  `tests/api/test_track_main_force_empty_state.py::test_track_empty_db_returns_structured_empty_state`
+- [x] 修复 `finhub.cli sync` 子命令调用已失效函数导致的崩溃，补齐 CLI 同步测试（#75，PR #87）；
+  证据：`tests/test_cli_sync.py::test_sync_screen_uses_live_bars_and_run_screen`、
+  `tests/cli/test_cli_sync_contract.py::test_cli_sync_screen_exit_zero`

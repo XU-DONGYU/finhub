@@ -238,7 +238,9 @@ exit "${failed}"
 - 退避期间不要新开并发；重试请求同样占用 `10r/s` 和 20 个连接配额，重试风暴会让 429 持续更久。
 - 批量预热只串行；批量单次回测用 4~8 路，单路失败只重试该路。
 
-仓库已把同一口径实现为 `finhub/utils/retry.py::post_with_backoff`，离线脚本可直接复用；下面是等价的独立示例（不依赖 finhub 包），并附 **4 路并发 `/api/v1/backtest5m/run` 验证脚本**：
+仓库已把同一口径实现为 `finhub/utils/retry.py::post_with_backoff`，离线脚本可直接复用；下面是等价的独立示例（不依赖 finhub 包），并附 **4 路并发 `/api/v1/backtest5m/run` 验证脚本**。
+
+> **可直接运行的仓库脚本**：同一逻辑已抽为 `scripts/verify_concurrency.py`，默认 4 路并发、6 个任务；可用 `python scripts/verify_concurrency.py --workers 4 --tasks 6` 运行。脚本在 `codes` 为空时先串行 `ensure` 至少 1 个代码，`ensure` 返回 503 时以非 0 退出且不进入并发阶段，便于 CI/运维复现空库冷启动边界。
 
 > **空库验证前置**：若 `GET /api/v1/backtest5m/options` 返回 `codes: []`，请先用上面的串行脚本对至少 1 个代码（例如 `600000`）调用 `POST /api/v1/backtest5m/ensure` 预热成功，并确认 `/options` 已返回该代码后，再运行下方的并发 `/run` 脚本（可对同一已预热代码传不同 `k` 值，或对多个已预热代码并发验证）。
 
