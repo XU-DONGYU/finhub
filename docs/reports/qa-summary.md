@@ -2,6 +2,58 @@
 
 > 由测试架构师 / 返工开发按 PR 归档。仅记录可复现的离线验证结果，不代替 GitHub Checks。
 
+## PR #61 — `fix(backtest5m): 未指定 price_limit_pct 时按标的板块自动推导`
+
+**结论**：QA 第 1/3 轮 `REQUEST CHANGES` 的四项阻塞已处理：实现与测试落地、
+包隔离澄清、ST/未知代码口径补齐、三入口一致性锁定。本轮为开发者返工记录，
+最终以 QA 复核为准。
+
+### 实现与契约
+
+- `backtest5m/service.py` 新增包内 `_default_price_limit_pct(code)`，按代码前缀
+  返回 9.9/19.9/29.9；`_instrument_trade_rules()` 复用同一函数，保持
+  `backtest5m` 不 import `core/services/sources/web`。
+- `RunRequest/PlateauRequest/OptimizeRequest/ReportRequest.price_limit_pct` 缺省
+  `None`；service 解析后回填 `config` 与 `context`，`/run`、`/plateau`、`/optimize`
+  三入口一致。显式 `0` 关闭，显式正数覆盖。
+- ST 5% 无法从代码识别，文档明确需显式传 `price_limit_pct=5`；未知代码回退 9.9%
+  且不报错。
+- 响应新增 `context.price_limit_pct` 为向后兼容增量字段，旧客户端可忽略。
+
+### 新增/调整用例（52 个新用例）
+
+| 文件 | 用例数 | 覆盖点 |
+|---|---:|---|
+| `tests/test_backtest5m_price_limit_auto.py` | 42 | 主板/创业板/科创板/科创 ETF/可转债/北交所自动阈值；显式 0/5/15/50；`50.1/-1/nan/inf` 拒绝；代码写法归一；四请求模型默认值 |
+| `tests/test_backtest5m_price_limit_boundary.py` | 6 | 主板 -9.91%、创业板 -19.91% 一字板；未知代码回退；ST 显式 5；停牌 `volume<=0`；T+1 与自动阈值叠加 |
+| `tests/test_backtest5m_plateau_optimize_consistency.py` | 4 | `/run`/`/plateau`/`/optimize` 对 `None/0/15` 的 `config` 与 `context` 一致 |
+| `tests/test_backtest5m_router.py` | +2 断言 | plateau/optimize 响应 `context.price_limit_pct` 回填 |
+
+### 验证与覆盖率
+
+```text
+python -m compileall -q src tests          # PASS
+python -m pytest -q                        # 778 collected, 777 passed, 1 skipped
+coverage run --branch --source=src/finhub/backtest5m -m pytest -q
+coverage report                            # TOTAL 83%
+```
+
+| 模块 | 语句 | 分支 | 综合覆盖率 |
+|---|---:|---:|---:|
+| `backtest5m/service.py` | 618 | 236 | 80% |
+| `backtest5m/engine.py` | 347 | 130 | 81% |
+| `backtest5m/router.py` | 144 | 14 | 92% |
+| **backtest5m 合计** | **2369** | **850** | **83%** |
+
+### 文档同步
+
+`docs/technical/API_SPEC.md`（推导表/ST/未知回退/三入口/响应字段）、
+`docs/technical/backtest5m.md`（3.3/3.4 节、测试清单、限制）、
+`docs/technical/ARCHITECTURE.md` 与 `TECH-ARCHITECTURE.md`（包内归属与口径）、
+`docs/technical/RQALPHA-CHECKLIST.md`（9.9/19.9/29.9 与 ST 显式覆盖）已同步。
+
+---
+
 ## PR #38 — `feat(ci): auto-close linked issues on PR merge`
 
 **结论**：PR #38 的关联 Issue 解析与 `gh` 编排已抽为可单测模块，P0-2/P1-1/P1-2/P2-2
