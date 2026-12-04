@@ -18,10 +18,13 @@
 
 对 ``gh`` 失败的处理：
 
-* ``not found`` 类错误视为“不是 Issue”，跳过；
-* ``Unknown JSON field``（当前 runner 的 ``gh`` 不认识 ``isPullRequest``）时，
-  去掉该字段重试，再用 ``gh pr view`` 判断编号是不是 Pull Request；
+* ``gh issue view`` 的 ``not found`` 类错误视为“不是 Issue”，跳过；这组宽泛标记
+  只用于 Issue 查询，不能用于 ``gh pr view``；
+* ``Unknown JSON field`` 且字段名为 ``isPullRequest``（当前 runner 的 ``gh`` 不认识
+  该字段）时，去掉该字段重试，再用 ``gh pr view`` 判断编号是不是 Pull Request；
   判断不了则 fail-closed，避免把 PR 当 Issue 关掉，也不要把 CLI 字段拒绝当成限流；
+* ``gh pr view`` 只有 GraphQL 的 ``Could not resolve to a PullRequest`` 才表示
+  “这个编号不是 PR”；网关 ``HTTP 404``、鉴权、限流、网络等一律 fail-closed；
 * 限流、鉴权、网络等其它错误会让最终退出码为 1，避免静默漏关；
 * 单个 Issue 关闭失败不会中断后续 Issue，最后统一返回非零。
 
@@ -329,8 +332,10 @@ def is_not_found_error(stderr: str) -> bool:
 def is_pr_not_found_error(stderr: str) -> bool:
     """判断 ``gh pr view`` 失败是否表示“这个编号不是 Pull Request”。
 
-    只认 GraphQL 的 ``Could not resolve to a PullRequest``。
+    只认 GraphQL 的 ``Could not resolve to a PullRequest``（大小写不敏感）。
     ``HTTP 404: Not Found`` 可能是网关或代理页面，不能当成“不是 PR”。
+    带空格的 ``could not resolve to a pull request`` 是另一种文案，故意不识别：
+    宁可 fail-closed 记失败，也不冒险把仍可能是 PR 的编号关掉。
     """
     return "could not resolve to a pullrequest" in (stderr or "").lower()
 
@@ -338,11 +343,11 @@ def is_pr_not_found_error(stderr: str) -> bool:
 def is_unsupported_json_field(stderr: str) -> bool:
     """当前 ``gh`` 是否拒绝了 ``isPullRequest`` 这个 JSON 字段。
 
-    必须同时看到 ``Unknown JSON field`` 和字段名。其它字段的拼写错误
-    不能走兼容降级，否则会被当成 runner 版本问题。
+    必须同时看到 ``Unknown JSON field`` 和字段名（大小写不敏感，引号可有可无）。
+    其它字段的拼写错误不能走兼容降级，否则会被当成 runner 版本问题。
     """
     text = (stderr or "").lower()
-    return "unknown json field" in text and "ispullrequest" in text
+    return "unknown json field" in text and re.search(r"\bispullrequest\b", text) is not None
 
 
 def parse_issue_view(stdout: str) -> IssueView:

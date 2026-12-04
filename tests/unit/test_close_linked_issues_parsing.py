@@ -100,9 +100,24 @@ def test_pr_view_miss_is_not_an_issue_not_found() -> None:
 @pytest.mark.parametrize(
     "stderr",
     [
+        "GraphQL: Could not resolve to a PullRequest with the number of 55.",
+        "graphql: could not resolve to a pullrequest with the number of 55.",
+        "COULD NOT RESOLVE TO A PULLREQUEST",
+        'GraphQL: Could not resolve to a PullRequest. (repository.pullRequest)',
+    ],
+)
+def test_pr_not_found_is_case_insensitive(stderr: str) -> None:
+    assert is_pr_not_found_error(stderr) is True
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
         "HTTP 404: Not Found",
         "HTTP 401: Bad credentials",
         "API rate limit exceeded",
+        # 带空格是另一种文案，实现故意不识别，走 fail-closed。
+        "GraphQL: Could not resolve to a pull request with the number of 55.",
         "",
     ],
 )
@@ -116,6 +131,35 @@ def test_unknown_json_field_is_not_a_missing_issue() -> None:
     assert is_not_found_error(stderr) is False
     assert is_unsupported_json_field("API rate limit exceeded") is False
     assert is_unsupported_json_field('Unknown JSON field: "foo"') is False
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        'Unknown JSON field: "isPullRequest"',
+        "Unknown JSON field: isPullRequest",
+        "unknown json field 'isPullRequest'",
+        "UNKNOWN JSON FIELD: ISPULLREQUEST",
+    ],
+)
+def test_unsupported_json_field_variants(stderr: str) -> None:
+    """真实 gh 输出的引号/大小写变体都要命中，才能安全降级。"""
+    assert is_unsupported_json_field(stderr) is True
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        'Unknown JSON field: "labels"',
+        "Unknown JSON field: isPullRequestCount",
+        "Unknown JSON field",
+        "isPullRequest is not supported",
+        "",
+    ],
+)
+def test_unsupported_json_field_requires_field_name(stderr: str) -> None:
+    """只看到 ``Unknown JSON field`` 或只看到字段名都不够，避免误降级。"""
+    assert is_unsupported_json_field(stderr) is False
 
 
 def test_parse_issue_view() -> None:

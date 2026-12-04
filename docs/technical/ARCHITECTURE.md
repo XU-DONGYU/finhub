@@ -340,10 +340,14 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
    - 退出码非零且 stderr 属于 Issue not found（`not found` / `could not resolve to an issue` /
      `no issue with number` / HTTP 404）→ 视为非 Issue，跳过。这组标记只用于
      `gh issue view`，不用于 `gh pr view`；
-   - stderr 同时含 `Unknown JSON field` 与 `isPullRequest`（GitHub-hosted runner 的
-     `gh` 不认识该字段，整条命令失败，JSON 里不会出现该键）→ 用
-     `number,state,title` 重试，再用 `gh pr view <n> --json number` 区分 PR：
-     PR 存在则跳过；stderr 含 `could not resolve to a PullRequest` 才按普通 Issue 继续；
+   - stderr 同时含 `Unknown JSON field` 与字段名 `isPullRequest`（大小写不敏感，
+     引号可有可无；GitHub-hosted runner 的 `gh` 不认识该字段，整条命令失败，
+     JSON 里不会出现该键）→ 用 `number,state,title` 重试，再用
+     `gh pr view <n> --json number` 区分 PR：
+     PR 存在则跳过；stderr 含 `could not resolve to a PullRequest`（大小写不敏感）
+     才按普通 Issue 继续；带空格的 `could not resolve to a pull request` 是另一种
+     文案，**故意不识别**，会走 fail-closed 记失败、不关闭，避免把网关/代理错误
+     误判为“不是 PR”；
      `HTTP 404: Not Found`、鉴权、限流、网络或其它文案一律记失败，不关闭（fail-closed）。
      其它字段的 `Unknown JSON field` 不触发这次降级；
    - 其它非零（限流、401、网络）→ 记录失败并继续处理其余候选，最终退出码 1，

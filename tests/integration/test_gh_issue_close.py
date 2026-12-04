@@ -157,6 +157,59 @@ def test_unsupported_field_still_skips_pull_request() -> None:
     assert any("Pull Request" in line for line in out)
 
 
+def test_other_unknown_field_does_not_trigger_compat_path() -> None:
+    """非 isPullRequest 的 Unknown JSON field 应走普通失败路径，不降级、不关闭。"""
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "issue", "view"]:
+            return completed(returncode=1, stderr='Unknown JSON field: "labels"')
+        return completed()
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 1
+    assert _subcommand(calls, "close") == []
+    # 只应查询一次：不能去掉字段重试，更不能进入 gh pr view 兼容分支。
+    assert [cmd[5] for cmd in calls if cmd[:3] == ["gh", "issue", "view"]] == [
+        "number,state,title,isPullRequest"
+    ]
+    assert not any(cmd[:3] == ["gh", "pr", "view"] for cmd in calls)
+    assert any("查询 Issue #42 失败" in line for line in out)
+
+
+def test_unsupported_field_pr_probe_graphql_miss_closes_issue() -> None:
+    """兼容路径下 pr view 返回 GraphQL “not a PR”文案时，应正常关闭 Issue。
+
+    这里用全小写文案，额外锁定实现的大小写不敏感行为。
+    """
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "issue", "view"]:
+            if "isPullRequest" in command[5]:
+                return completed(returncode=1, stderr=_UNKNOWN_FIELD)
+            return completed(stdout=issue_json(command[3]))
+        if command[:3] == ["gh", "pr", "view"]:
+            return completed(
+                returncode=1,
+                stderr="graphql: could not resolve to a pullrequest with the number of 42.",
+            )
+        return completed()
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 0
+    assert [cmd[3] for cmd in _subcommand(calls, "close")] == ["42"]
+    assert any("不支持 isPullRequest" in line for line in out)
+
+
 def test_unsupported_field_pr_probe_404_gateway_does_not_close() -> None:
     """网关/代理的 HTTP 404 不是 GraphQL 的“不是 Pull Request”，不能关闭。"""
     calls: list[list[str]] = []
