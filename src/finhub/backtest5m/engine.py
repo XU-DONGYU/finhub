@@ -11,10 +11,12 @@
 - 最低佣金、卖出印花税（0.05%，2023-08-28 后税率）与双边滑点计入；
 - 涨跌停：``price_limit_pct`` > 0 时，若某根 bar 高开低收完全走平（high == low）
   且相对**前一交易日收盘价**的涨跌幅已达到该阈值，视为一字板锁死，
-  该 bar 不撮合（A 股主板 10%、创业板/科创板 20%、ST 5%）。
+  该 bar 不撮合（A 股主板 10%、创业板/科创板 20%、ST 5%）；
+- 停牌/无成交：``volume <= 0`` 的 bar 只记录权益，不撮合买卖；
+  ``volume`` 缺失时保持旧行为（按正常 bar 撮合），兼容历史调用方。
 
 bar 字段：``timestamp`` / ``trading_day`` / ``open`` / ``high`` / ``low`` /
-``close``（日线可只有 ``date``，用 ``trading_day`` 或 ``date`` 均可）。
+``close`` / ``volume``（日线可只有 ``date``，用 ``trading_day`` 或 ``date`` 均可）。
 """
 from __future__ import annotations
 
@@ -139,6 +141,7 @@ def run_backtest(
     - ``slippage_pct``：单边滑点（%），买入成交价 ×(1+滑点)，卖出 ×(1-滑点)；
     - ``max_positions``：最大同时持仓格数（<=0 表示不限制）；
     - ``price_limit_pct``：涨跌停阈值（%），<=0 关闭；一字板锁死的 bar 不撮合；
+    - ``volume``：bar 成交量为 0/负值时视为停牌/无成交，该 bar 只记权益不撮合；
     - ``stamp_tax_rate``：卖出印花税率（小数，默认 A 股股票 0.0005；ETF/可转债传 0.0）；
     - ``transfer_fee_pct``：双边过户费率（%，A 股股票 0.001，ETF/可转债传 0.0）；
     - 返回字段与 ``finhub/core/backtest.py`` 保持一致，并新增 ``trades`` 明细。
@@ -519,11 +522,12 @@ def run_backtest(
     limit_locked_days: list[str] = []
 
     unpacked = [
-        (bar["open"], bar["close"], bar["high"], bar["low"], _bar_day(bar), _bar_stamp(bar))
+        (bar["open"], bar["close"], bar["high"], bar["low"], bar.get("volume"),
+         _bar_day(bar), _bar_stamp(bar))
         for bar in klines
     ]
 
-    for o, c, h, low, current_day, stamp in unpacked:
+    for o, c, h, low, volume, current_day, stamp in unpacked:
 
         if last_day is None:
             last_day = current_day
@@ -533,6 +537,12 @@ def run_backtest(
             last_day = current_day
             day_close = None
         day_close = c
+
+        # 停牌/无成交 bar：只记录权益，不撮合。volume 缺失（历史调用方）保持兼容。
+        if volume is not None and float(volume) <= 0:
+            record_bar(c, current_day, stamp)
+            prev_close = c
+            continue
 
         # 涨跌停一字板：相对前一交易日收盘已到阈值且整根 bar 无振幅 → 无法撮合
         if limit_pct > 0 and prev_day_close and prev_day_close > 0:

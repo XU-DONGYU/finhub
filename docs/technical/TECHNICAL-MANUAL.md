@@ -134,4 +134,6 @@ python -m pytest tests -q
 - `tests/test_screen_rules.py` & `tests/test_metrics_canonical.py`：硬过滤边界、250 日位置安全分、Tick 对齐、1 手门槛校验与跨模块指标口径一致；
 - `tests/test_grid_api.py`：股票与 ETF（`510300`/`159915`）接口与 `secid` 路由；
 - `tests/test_stability_notify.py`：BaoStock 全局 socket 超时恢复与周报 Webhook 推送；
-- `tests/test_web_assets.py` & `tests/test_web_backtest_page.py`：前端静态资源完整性、无外链/无内联事件、页面结构与路由契约检查。
+- `tests/test_web_assets.py` & `tests/test_web_backtest_page.py`：前端静态资源完整性、无外链/无内联事件、页面结构与路由契约检查；
+- `tests/test_packaging.py`：wheel/sdist 均含与源码逐字节一致、表清单完整的 `db/schema.sql`；隔离 `pip --target` 安装后 `initdb`（幂等）、`weekly-notify --dry-run`（全部业务表逐行无写库）与真实 `serve` 健康探测（空库 + active run 读路径）；删除 schema 后 `initdb`/`weekly-notify`/`serve` 均负向失败。
+- `tests/test_backtest5m_rules.py`：T+1、一字板涨跌停、`volume=0` 停牌不撮合且阻断止损清仓、`volume` 缺失兼容、双边滑点、跳空止损与滑点叠加、逐笔费用只计一次。
