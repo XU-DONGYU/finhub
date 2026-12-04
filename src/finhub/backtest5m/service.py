@@ -875,8 +875,24 @@ def run_single(
     summary = metrics.compute_metrics(backtest, effective_capital)
     summary.update(
         {
+            # 交易规则快照：把本次实际生效的资产类型/税费/Tick/涨跌停口径
+            # 直接放进 summary，调用方无需再从 context/config 拼接，也便于
+            # 黑盒验收对费率与精度做硬断言。
+            "code": normalized,
+            "asset": trade_rules["asset"],
+            "t_plus": trade_rules["t_plus"],
+            "tick_size": trade_rules["tick_size"],
+            "lot_size": trade_rules["lot_size"],
+            "stamp_tax_rate": trade_rules["stamp_tax_rate"],
+            "transfer_fee_pct": trade_rules["transfer_fee_pct"],
+            "price_limit_pct": config["price_limit_pct"],
+            "limit_locked_bars": backtest["limit_locked_bars"],
+            "limit_locked_days": backtest["limit_locked_days"],
+            "limit_locked_buys": backtest["limit_locked_buys"],
+            "limit_locked_sells": backtest["limit_locked_sells"],
             "buy_count": backtest["buy_count"],
             "sell_count": backtest["sell_count"],
+            "rounds": backtest["rounds"],
             "skipped_buys": backtest["skipped_buys"],
             "end_holding_qty": backtest["end_holding_qty"],
             "end_holding_value": backtest["end_holding_value"],
@@ -895,7 +911,8 @@ def run_single(
         summary["metrics_engine"] = "quantstats"
     else:
         summary["metrics_engine"] = "builtin"
-    # 兼容不同前端字段名：年化收益与止损次数
+    # 兼容不同前端/黑盒探针字段名：总收益、年化收益与止损次数
+    summary["return_pct"] = summary["total_return_pct"]
     for alias in (
         "annual_pct",
         "annual_return_pct",

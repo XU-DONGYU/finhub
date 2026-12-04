@@ -11,7 +11,15 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
+
+# 本地去重阈值：0.55 对短中文标题过于激进（「收益率为负」vs「为正」≈0.86），
+# 会把真实缺陷误判成重复。0.90 只拦截近乎同名的标题，并由「数值令牌」二次护栏
+# 进一步避免把不同错误码/不同数值的反馈合并。
+SIMILARITY_THRESHOLD = 0.90
+CLOSED_RECENT_DAYS = 7
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 
 
 def _call_deepseek(system_prompt: str, user_prompt: str, model: str) -> str:
@@ -59,7 +67,7 @@ def _extract_json(raw: str) -> dict:
 
 def _list_recent_feedback(repo: str) -> list[dict]:
     res = subprocess.run(
-        ["gh", "issue", "list", "-R", repo, "--label", "user-feedback", "--state", "all", "--limit", "40", "--json", "number,title,state"],
+        ["gh", "issue", "list", "-R", repo, "--label", "user-feedback", "--state", "all", "--limit", "40", "--json", "number,title,state,closedAt"],
         capture_output=True, text=True, check=False,
     )
     if res.returncode != 0 or not res.stdout.strip():
@@ -70,13 +78,57 @@ def _list_recent_feedback(repo: str) -> list[dict]:
         return []
 
 
-def _find_similar_issue(title: str, recent_issues: list[dict], threshold: float = 0.55) -> int | None:
-    norm_new = re.sub(r"\[VU\]\[[^\]]+\]\s*", "", title).strip().lower()
+def _normalize_issue_title(title: str) -> str:
+    """去掉画像前缀与多余空白，减少格式差异对相似度的影响。"""
+    return re.sub(r"\s+", " ", re.sub(r"\[VU\]\[[^\]]+\]\s*", "", str(title or ""))).strip().lower()
+
+
+def _issue_in_dedup_pool(item: dict, *, now: datetime | None = None) -> bool:
+    """已关闭 Issue 仅在关闭后 7 天内仍参与相似度池；open 一律参与。"""
+    state = str(item.get("state") or "").strip().upper()
+    if state != "CLOSED":
+        return True
+    raw = str(item.get("closedAt") or "").strip()
+    if not raw:
+        return False
+    try:
+        closed_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if closed_at.tzinfo is None:
+        closed_at = closed_at.replace(tzinfo=timezone.utc)
+    reference = now or datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    return (reference - closed_at).days <= CLOSED_RECENT_DAYS
+
+
+def _find_similar_issue(
+    title: str,
+    recent_issues: list[dict],
+    threshold: float = SIMILARITY_THRESHOLD,
+    *,
+    now: datetime | None = None,
+) -> int | None:
+    """返回高度相似的 Issue 编号；数值不同的反馈不会被判重。
+
+    两道门槛：
+    1. 归一化标题的 ``difflib`` 相似度 >= ``threshold``（默认 0.90）；
+    2. 若新旧标题都含数字（如错误码、百分比、金额），数字集合必须有交集，
+       避免「-5%」与「-50%」这类仅数值不同的真实缺陷被误杀。
+    """
+    norm_new = _normalize_issue_title(title)
     if not norm_new:
         return None
+    new_numbers = set(_NUMBER_RE.findall(norm_new))
     for item in recent_issues:
-        existing_title = re.sub(r"\[VU\]\[[^\]]+\]\s*", "", str(item.get("title", ""))).strip().lower()
+        if not _issue_in_dedup_pool(item, now=now):
+            continue
+        existing_title = _normalize_issue_title(item.get("title", ""))
         if not existing_title:
+            continue
+        existing_numbers = set(_NUMBER_RE.findall(existing_title))
+        if new_numbers and existing_numbers and new_numbers.isdisjoint(existing_numbers):
             continue
         ratio = difflib.SequenceMatcher(None, norm_new, existing_title).ratio()
         if ratio >= threshold:

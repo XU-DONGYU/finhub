@@ -36,8 +36,12 @@ finhub/backtest5m/
 `test_backtest5m_metrics.py`、`test_backtest5m_service.py`、
 `test_backtest5m_router.py`、`test_backtest5m_rules.py`（A 股规则黄金用例）、
 `test_backtest5m_limit_pct.py`（板块涨跌停推导）、`test_config_defaults.py`（默认值）、
-`test_fees.py`（过户费口径）、`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`
-（离线，使用临时 SQLite）。
+`test_fees.py`（过户费口径）、`test_backtest5m_fees.py`（股票/ETF 税费与 Tick 的
+summary 回传）、`test_backtest5m_limit.py`（一字板端到端与 `skipped_buys`）、
+`test_backtest5m_selfconsistency.py`（权益/盈亏/费用自洽）、
+`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`（离线，使用临时 SQLite）。
+`scripts/verify_realism.py` 是面向运行中服务的硬断言脚本，离线契约由
+`tests/scripts/test_verify_realism.py` 覆盖。
 
 ---
 
@@ -141,11 +145,16 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
   （`high == low`）且相对**前一交易日收盘**涨跌幅达到阈值，视为一字板锁死，该 bar 不撮合，
   计入 `limit_locked_bars` / `limit_locked_days`；未指定时按标的代码自动取阈值：
   主板/普通 ETF 9.9%、创业板/科创板/科创 ETF/可转债 19.9%、北交所 29.9%；
-  显式传 `0` 关闭判断，显式传其它数值可覆盖自动阈值；
+  显式传 `0` 关闭判断，显式传其它数值可覆盖自动阈值。一字板封死时，路径上本应触发的
+  买单/卖单分别计入 `limit_locked_buys` / `limit_locked_sells`；被封死的买单同时并入
+  `skipped_buys`（与资金不足、持仓上限共用「未成交买单」口径），因此跌停一字板不再出现
+  「锁死 bar 有记录但 `skipped_buys` 恒为 0」的假绿；
 - 停牌/无成交：`volume <= 0` 的 bar 只记录权益，不撮合买卖，也不会触发止损清仓；
   复牌后的 bar 恢复正常撮合；`volume` 字段缺失时按正常 bar 处理，兼容历史调用方；
 - 现金约束：买入必须由可用现金支付，不足则跳过并计入 `skipped_buys`；
 - 佣金：`max(金额 × fee%, min_fee)`；卖出另计印花税 `0.05%`（2023-08-28 后税率）；
+- 过户费：A 股股票每边 `0.001%`（买入、卖出各一次）；ETF/可转债印花税与过户费均为 `0`；
+  Tick：股票 `0.01`、ETF/可转债 `0.001`，网格档位按该精度取整；
 - 滑点：买入 `成交价 × (1 + slippage%)`，卖出 `× (1 - slippage%)`，双边；
 - 破网止损：价格跌破 `lower × (1 - stop_loss%)` 时清仓并停止新交易；
   当日买入仓位受 T+1 限制，后续交易日按开盘价继续清仓；
@@ -156,6 +165,33 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
   - 已实现盈亏含买卖两边佣金与印花税；未实现盈亏为扣未平仓买入佣金后的净额。
 
 费用、滑点、最低佣金全部显式计入，不做“零成本”假设。
+
+单次回测（`POST /backtest5m/run`）的 `summary` 同时回传本次实际生效的规则快照，
+供前端、审计和虚拟用户黑盒脚本直接核对，不必从 `context/config` 猜字段：
+
+| 字段 | 股票 | ETF | 说明 |
+|---|---|---|---|
+| `asset` | `stock` | `etf` | 资产类型 |
+| `stamp_tax_rate` | `0.0005` | `0` | 仅卖出印花税（小数） |
+| `transfer_fee_pct` | `0.001` | `0` | **每边**过户费百分比 |
+| `tick_size` | `0.01` | `0.001` | 最小变动价位 |
+| `t_plus` | `1` | `1` | T+1 |
+| `price_limit_pct` | `9.9`（主板） | `9.9`（普通 ETF） | 解析后的有效涨跌停阈值 |
+| `limit_locked_bars/days` | — | — | 一字板锁死的 bar 数/交易日 |
+| `limit_locked_buys/sells` | — | — | 被封死而无法撮合的买单/卖单数 |
+| `skipped_buys` | — | — | 资金不足、持仓上限、跌停封死三类未成交买单合计 |
+
+自洽性硬约束（`scripts/verify_realism.py` 与
+`tests/test_backtest5m_selfconsistency.py` 同时守卫）：
+
+- `total_fees >= 0`，有成交时 `total_fees > 0`；
+- `rounds <= min(buy_count, sell_count)`；
+- 零成交时 `return_pct == 0` 且 `total_fees == 0`；
+- `0 <= max_drawdown_pct <= 100`，收益/年化/费用均为有限数值；
+- `cash + holdings == capital + net_profit`，`realized_pnl + unrealized_pnl == net_profit`。
+
+`scripts/verify_realism.py` 对运行中的服务分别跑 A 股与 ETF，并对空代码边界要求
+HTTP 400；任一规则不符即以非 0 退出。工作流文件由维护者维护，接线需人类审批。
 
 ---
 

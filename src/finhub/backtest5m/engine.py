@@ -4,6 +4,8 @@
 ``finhub.core`` / ``finhub.services`` 等模块。保持以下不变量：
 
 - 买入不能透支现金（不足则跳过该格买单，计入 ``skipped_buys``）；
+- 一字板封死导致无法撮合的买单也并入 ``skipped_buys``，并单独记录在
+  ``limit_locked_buys``；封死的卖单记录在 ``limit_locked_sells``；
 - T+1：按 ``trading_day`` 判断，当日买入的仓位当日不可卖出；
 - 权益恒等式 ``cash + holdings == capital + net_profit``；
 - 已实现盈亏 + 未实现盈亏（扣除未平仓买入佣金）== 净利润；
@@ -97,6 +99,8 @@ def _empty_backtest() -> dict:
         "price_limit_pct": 0.0,
         "limit_locked_bars": 0,
         "limit_locked_days": [],
+        "limit_locked_buys": 0,
+        "limit_locked_sells": 0,
         "equity_curve": [],
         "trades": [],
     }
@@ -524,6 +528,8 @@ def run_backtest(
     prev_day_close: float | None = None
     limit_locked_bars = 0
     limit_locked_days: list[str] = []
+    limit_locked_buys = 0
+    limit_locked_sells = 0
 
     unpacked = [
         (bar["open"], bar["close"], bar["high"], bar["low"], bar.get("volume"),
@@ -556,6 +562,32 @@ def run_backtest(
                 limit_locked_bars += 1
                 if current_day not in limit_locked_days:
                     limit_locked_days.append(current_day)
+                # 一字板锁死时，路径上本应触发的档位无法撮合：
+                # 跌停封死会阻止买单，涨停封死会阻止卖单。两类都显式计数，
+                # 其中被锁死的买单同时并入 ``skipped_buys``（与资金不足/持仓上限
+                # 跳过共用同一「未成交买单」口径），避免边界只记录 bar 数却看不到
+                # 真实被阻塞的委托。
+                if c < prev_day_close:
+                    for i, level in enumerate(buyable):
+                        if i not in positions and c < level <= prev_day_close:
+                            limit_locked_buys += 1
+                            skipped_buys += 1
+                elif c > prev_day_close:
+                    for j in range(1, len(levels)):
+                        i = j - 1
+                        pos = positions.get(i)
+                        if (
+                            pos
+                            and can_sell_day(pos["buy_day"], current_day)
+                            and prev_day_close < levels[j] <= c
+                        ):
+                            limit_locked_sells += 1
+                    if (
+                        base_lot
+                        and can_sell_day(base_lot["buy_day"], current_day)
+                        and prev_day_close < base_lot["target"] <= c
+                    ):
+                        limit_locked_sells += 1
                 record_bar(c, current_day, stamp)
                 prev_close = c
                 continue
@@ -691,6 +723,8 @@ def run_backtest(
             "price_limit_pct": limit_pct,
             "limit_locked_bars": limit_locked_bars,
             "limit_locked_days": limit_locked_days,
+            "limit_locked_buys": limit_locked_buys,
+            "limit_locked_sells": limit_locked_sells,
             "equity_curve": equity_curve,
             "trades": trades,
         }

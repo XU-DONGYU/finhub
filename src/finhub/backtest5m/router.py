@@ -245,7 +245,12 @@ def run(request: RunRequest) -> dict:
         payload = service.run_single(request.code, request.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"ok": True, "data": payload}
+    # 兼容只读取顶层 ``summary`` 的轻量探针/虚拟用户脚本：与 data.summary
+    # 同源同值，不改变原有 {ok,data} 契约，也避免探针误把 data 当成 summary。
+    response = {"ok": True, "data": payload}
+    if isinstance(payload, dict) and isinstance(payload.get("summary"), dict):
+        response["summary"] = payload["summary"]
+    return response
 
 
 @router.post("/backtest5m/plateau")

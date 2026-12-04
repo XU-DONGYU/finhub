@@ -206,6 +206,26 @@ curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
 `resolved.price_limit_pct`、`config.price_limit_pct`、`context.price_limit_pct`
 三者必须同值；显式 `price_limit_pct=5.0` 时 `price_limit_source="explicit"`。
 该字段不改变已有 `context` / `config` 契约，新增字段按向后兼容处理。
+`POST /backtest5m/run` 的响应除标准 `{ok,data}` 外，还额外提供与 `data.summary`
+同源同值的顶层 `summary` 兼容别名，方便只读取顶层 `summary` 的轻量探针/虚拟用户脚本；
+原有 `{ok,data}` 契约不变。`summary` 另外回传本次实际生效的规则快照（新增于 PR #105 返工）：
+
+```json
+{"summary":{"code":"600000","asset":"stock","stamp_tax_rate":0.0005,
+ "transfer_fee_pct":0.001,"tick_size":0.01,"t_plus":1,"price_limit_pct":9.9,
+ "limit_locked_bars":0,"limit_locked_days":[],"limit_locked_buys":0,
+ "limit_locked_sells":0,"skipped_buys":0,
+ "total_return_pct":1.23,"return_pct":1.23,"max_drawdown_pct":2.34,
+ "buy_count":4,"sell_count":3,"rounds":3}}
+```
+
+ETF（如 `510300`）为 `asset="etf"`、`stamp_tax_rate=0`、`transfer_fee_pct=0`、
+`tick_size=0.001`；股票为 `0.0005/0.001/0.01`。`skipped_buys` 累计资金不足、
+持仓上限以及**跌停一字板封死**导致的未成交买单；`limit_locked_buys/sells` 单独给出
+被封死的委托数，避免出现「锁死 bar 有记录但跳过买单恒为 0」的假绿。
+`return_pct` 是 `total_return_pct` 的兼容别名（同源同值），供只读取短字段名的探针使用。
+`summary` 的 `rounds <= min(buy_count, sell_count)`、零成交时收益/费用为 0、
+`0 <= max_drawdown_pct <= 100` 等自洽性约束由 `scripts/verify_realism.py` 硬断言。
 
 `/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、
 `k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、
@@ -234,9 +254,13 @@ PRD §2.2 验收项与 `tests/test_backtest5m_rules.py` 黄金用例的映射：
 | 5 分钟回测模块口径（板块涨跌停、`min_oos_days`、过户费、退避等） | **完整清单只维护在 `docs/technical/ARCHITECTURE.md` §9.1「测试锚点（唯一事实来源）」**，本文不复制第二份列表 |
 
 返回 `context/config/summary/equity/trades`；`summary` 含总收益、年化、最大回撤、Sharpe、
-Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_engine` 标记指标口径：
-`quantstats`（装了 quantstats，252 日年化）或 `builtin`（本引擎 243 日口径）。
-`context.limit_locked_bars/limit_locked_days` 给出涨跌停锁死的 bar 数与交易日。
+Calmar、胜率、交易次数、费用、止损次数、以及上文规则快照；`summary.metrics_engine`
+标记指标口径：`quantstats`（装了 quantstats，252 日年化）或 `builtin`（本引擎 243 日口径）。
+`context.limit_locked_bars/limit_locked_days` 与 `summary.limit_locked_bars/limit_locked_days`
+同源，均给出涨跌停锁死的 bar 数与交易日。黑盒验收可运行
+`python scripts/verify_realism.py --base-url http://127.0.0.1:8200/api/v1`：
+脚本对 A 股/ETF 税费、Tick、T+1、涨跌停、费用与收益自洽性做硬断言，并在空代码
+边界要求 HTTP 400；任一条失败以非 0 退出。该脚本不修改工作流，工作流接线由维护者审批。
 上述 PRD 规则之外的模块级口径（板块推导、ST/未知板块/裸代码降级、默认值、过户费、
 退避）统一以 `docs/technical/ARCHITECTURE.md` §9.1 为唯一事实来源。
 

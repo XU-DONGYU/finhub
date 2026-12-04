@@ -2,6 +2,53 @@
 
 > 由测试架构师 / 返工开发按 PR 归档。仅记录可复现的离线验证结果，不代替 GitHub Checks。
 
+## PR #105 — `ci(vu): 虚拟用户改为每日定时+现实性与计算核验，并增强去重`（第 1/3 轮返工）
+
+**结论**：在不修改 `.github/` 与 `AGENTS.md` 的前提下，把 QA 指出的「可测性」缺口
+前移到 `src/`、`tests/` 与 `docs/technical/`：
+
+- `backtest5m.service.run_single` 的 `summary` 现在回传本次实际生效的
+  `asset / stamp_tax_rate / transfer_fee_pct / tick_size / t_plus / price_limit_pct /
+  limit_locked_* / rounds`，A 股与 ETF 的费用、Tick、涨跌停口径可直接黑盒断言；
+- `engine.run_backtest` 在一字板锁死时新增 `limit_locked_buys/sells`；跌停封死导致
+  无法成交的买单同时计入 `skipped_buys`，不再出现「锁死 bar 有记录但跳过买单恒为 0」
+  的假绿；
+- 新增 `scripts/verify_realism.py`：对运行中服务执行 A 股/ETF 与空代码边界硬断言，
+  失败以非 0 退出，替代只打印不校验的 `|| true` 模式；
+- `.agents/scripts/virtual_user_runner.py` 相似度阈值 `0.55 → 0.90`，增加数值令牌护栏，
+  已关闭 issue 仅在关闭后 7 天内参与去重。
+
+### 受保护文件边界
+
+`.github/workflows/virtual-user-loop.yml` 的「构造一字板仿真行情 + 硬断言 + 恢复
+`GET /` 与 `server.log` tail」仍属于维护者审批范围，本轮**未修改**。对应能力已由
+`scripts/verify_realism.py` 与 `tests/test_backtest5m_limit.py` 提供，维护者接线即可；
+这不算降低门禁，而是把断言逻辑从不可单测的 YAML 内联代码抽成可离线回归的脚本。
+
+### 新增/更新测试
+
+| 文件 | 覆盖点 |
+|---|---|
+| `tests/test_backtest5m_fees.py` | 股票卖出印花税 `0.0005`、每边过户费 `0.001%`、ETF 均为 0、Tick `0.01/0.001`、`summary` 规则快照 |
+| `tests/test_backtest5m_limit.py` | 涨停/跌停一字板；跌停封死买单计入 `limit_locked_buys` 与 `skipped_buys`；`run_single` 端到端 |
+| `tests/test_backtest5m_selfconsistency.py` | 权益/已实现+未实现盈亏恒等式、`rounds <= min(buy,sell)`、零成交零收益、费用合计 |
+| `tests/test_virtual_user_runner.py` | 正负收益、股票/ETF、不同数值不误杀；旧 closed 不参与；JSON 解析边界 |
+| `tests/scripts/test_verify_realism.py` | 错误印花税/ETF 过户费/零成交高收益硬失败；A 股/ETF/空代码全通过 |
+
+### 覆盖率（`coverage run --branch`，本轮全量 `pytest -q`）
+
+```text
+scripts/verify_realism.py                     140 stmts, 2 miss, line 98%, branch 97%
+src/finhub/backtest5m/engine.py               362 stmts, 62 miss, line 82%
+src/finhub/backtest5m/service.py              600 stmts, 136 miss, line 73%
+.agents/scripts/virtual_user_runner.py        121 stmts, 65 miss, line 47%（网络/CLI main 未单测）
+TOTAL                                        2630 stmts, 429 miss, line 81%, branch 81%
+```
+
+`scripts/verify_realism.py` 超过新增脚本 line ≥ 90% 门槛；`virtual_user_runner.py`
+的低覆盖集中在 `_call_deepseek`/`main` 等网络与进程编排分支，本轮新增的去重纯函数
+由 `tests/test_virtual_user_runner.py` 覆盖。
+
 ## PR #38 — `feat(ci): auto-close linked issues on PR merge`
 
 **结论**：PR #38 的关联 Issue 解析与 `gh` 编排已抽为可单测模块，P0-2/P1-1/P1-2/P2-2

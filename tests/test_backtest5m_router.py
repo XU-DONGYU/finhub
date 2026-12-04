@@ -117,6 +117,11 @@ def test_run_endpoint_returns_full_payload(client):
     assert result["config"]["price_limit_pct"] == 9.9
     assert result["context"]["lookahead_free"] is True
     assert result["summary"]["trade_count"] >= 1
+    # 顶层 summary 兼容别名：与 data.summary 同源同值，供轻量探针直接读取。
+    assert payload["summary"] is not None
+    assert payload["summary"]["asset"] == "stock"
+    assert payload["summary"]["tick_size"] == 0.01
+    assert payload["summary"] == result["summary"]
     assert len(result["equity"]) == result["context"]["trading_days"]
     assert result["trades"]
 

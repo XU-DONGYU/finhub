@@ -367,6 +367,10 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
   RQAlpha 费用/T+1 数值对齐：`python scripts/crosscheck_rqalpha_daily.py` 5/5 通过
   （需 `pip install rqalpha` + `rqalpha download-bundle --confirm`）；
   对齐清单见 [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)。
+- 现实规则黑盒硬断言：服务启动且本地缓存可用时运行
+  `python scripts/verify_realism.py --base-url http://127.0.0.1:8200/api/v1`，
+  A 股/ETF 的印花税、每边过户费、Tick、T+1、涨跌停与收益/费用自洽性任一不符即非 0 退出；
+  空代码边界必须 HTTP 400。该脚本只做 HTTP 调用，不修改工作流；工作流接线需维护者审批。
 - 旧 screener 5,324 只股票可迁移并复现四类资产通过数；单票分析在固定夹具上复现旧指标。
 - 页面可打开六个页签；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据。
 - 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
@@ -410,6 +414,12 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 印花税税率锁定为 `0.0005` | `tests/test_fees.py::test_stamp_tax_rate_is_0_0005` |
 | 过户费每边 0.001%、买卖各计一次；`test_transfer_fee_is_not_charged_on_stamp_tax` 显式守卫 `STAMP_TAX == 0.0005`，印花税口径变更时须同步 `0.102` 期望值 | `tests/test_fees.py::test_transfer_fee_single_side`、`::test_transfer_fee_defaults_by_instrument`、`::test_transfer_fee_is_not_charged_on_stamp_tax` |
 | 逐笔成交明细按每边 0.001% 计过户费 | `tests/test_backtest5m_rules.py::test_transfer_fee_is_charged_per_side_at_0_001_pct` |
+| 服务层 `summary` 回传股票/ETF 的印花税、过户费、Tick、T+1 与涨跌停阈值 | `tests/test_backtest5m_fees.py::test_service_summary_exposes_effective_trade_rules` |
+| 跌停一字板封死的买单计入 `limit_locked_buys` 与 `skipped_buys`（端到端） | `tests/test_backtest5m_limit.py::test_run_single_end_to_end_limit_down_is_not_false_green` |
+| 权益恒等式、已实现/未实现盈亏与费用自洽 | `tests/test_backtest5m_selfconsistency.py::test_equity_and_pnl_identities_hold_with_open_position` |
+| 零成交时收益/费用为 0 | `tests/test_backtest5m_selfconsistency.py::test_empty_backtest_is_all_zero_and_metrics_self_consistent` |
+| 现实规则脚本：错误印花税硬失败、A 股/ETF/空代码全通过 | `tests/scripts/test_verify_realism.py::test_wrong_stock_stamp_tax_fails_hard`、`::test_main_passes_with_valid_payloads` |
+| 虚拟用户去重不误杀正负收益/股票ETF差异，旧 closed 不参与 | `tests/test_virtual_user_runner.py::test_positive_and_negative_return_are_not_deduplicated`、`::test_stock_and_etf_fee_issue_are_not_deduplicated`、`::test_old_closed_issue_no_longer_deduplicates` |
 | 429/5xx/超时退避、`Retry-After`、429 无头抖动、最多 5 次 | `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered`、`::test_429_without_retry_after_uses_exponential_backoff`、`::test_429_without_retry_after_jitter_stays_within_prd_range`、`::test_max_five_attempts_even_if_caller_asks_more` |
 | 4~8 路并发 `/run` 与客户端 429 退避 | `tests/test_backtest5m_concurrent.py::test_4_to_8_parallel_runs_with_backoff`、`::test_parallel_run_endpoint_handles_4_and_8_workers` |
 | `ensure` 进程内串行锁拒绝并发补数，释放后可再次补数 | `tests/test_backtest5m_concurrent.py::test_ensure_lock_rejects_concurrent`、`::test_ensure_endpoint_serializes_concurrent_requests` |
