@@ -59,6 +59,10 @@ jobs:
           fi
 
           LABELS="$(gh issue view "${ISSUE_NUM}" --json labels --jq '.labels[].name')"
+          if echo "$LABELS" | grep -qx 'needs-human-decision'; then
+            echo "[CIRCUIT BREAKER] Issue #${ISSUE_NUM} 已标记 needs-human-decision，跳过自动开发。"
+            exit 0
+          fi
           if echo "$LABELS" | grep -qx 'in-progress'; then
             echo "[SKIP] Issue #${ISSUE_NUM} 已被认领（in-progress），跳过重复执行。"
             exit 0
@@ -84,7 +88,9 @@ jobs:
           ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
         run: |
           if [ -z "$(git status --porcelain)" ]; then
-            echo "[INFO] 未检测到代码改动，跳过提交 PR。"
+            echo "[INFO] 未检测到代码改动，释放 in-progress 并跳过提交 PR。"
+            gh issue edit "${ISSUE_NUM}" --remove-label "in-progress" || true
+            gh issue comment "${ISSUE_NUM}" --body "ℹ️ **Dev 自动执行未产生代码改动**：已自动释放 \`in-progress\` 标签，请检查 Issue 描述是否足够明确或稍后重试。" || true
             exit 0
           fi
 
@@ -107,3 +113,12 @@ jobs:
               --title "feat: resolve issue #${ISSUE_NUM}" \
               --body "Closes #${ISSUE_NUM}\n\n由 GitHub Actions DeepSeek Harness (\`@deepseek-ai/dsh --profile headless\`) 自动生成并通过本地 pytest 验证。"
           fi
+
+      - name: Release in-progress lock on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
+        run: |
+          gh issue edit "${ISSUE_NUM}" --remove-label "in-progress" || true
+          gh issue comment "${ISSUE_NUM}" --body "⚠️ **Dev 自动执行失败或超时**：已自动释放 \`in-progress\` 标签以便重试，请查看本次 Action 运行日志。" || true
