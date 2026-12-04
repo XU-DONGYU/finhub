@@ -37,10 +37,11 @@ Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
 > `backtest5m/` 是独立包，不在主依赖链上，在图中右列中部单独绘制。
 `core` 不导入 FastAPI、requests、sqlite3；`api` 不写 SQL；`web` 不复制业务公式。
 
-`ci/` 是**工程基建辅助包**（当前为 PR 合并后关闭关联 Issue 的解析与 `gh` 编排），
-只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services` 引用；
-它不操作数据库、不读取业务配置。GitHub Actions 的 YAML 仍由维护者维护，开发 Agent
-按仓库宪法不得修改 `.github/workflows/`。
+`ci/` 是**工程基建辅助包**（PR 合并后关闭关联 Issue、Dev 返工推送/冲突解决、
+Issue/PR 生命周期守护的解析与 `gh` 编排），只依赖 Python 标准库，不在上述运行时
+依赖链上，也不被 `web` / `api` / `services` 引用；它不操作数据库、不读取业务配置。
+GitHub Actions 的 YAML 仍由维护者维护，开发 Agent 按仓库宪法不得修改
+`.github/workflows/`。
 
 ## 2. 设计模式
 
@@ -68,6 +69,7 @@ finhub/
 │  ├─ ci/
 │  │  ├─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
 │  │  ├─ conflict_resolution.py # Dev 冲突解决：标记/保护路径/熔断/lease/输入校验
+│  │  ├─ lifecycle.py      # Issue/PR 生命周期：Gate 返工/意见聚合/in-progress 释放
 │  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
@@ -831,3 +833,143 @@ python -m pytest -q
 > 并补充上述边界回归（`staticmethod` 显式 `self`、常规 `classmethod`、全角路径分隔符、
 > NFKC 后的 `.githubx` / `AGENTS.md.bak` / `docs/AGENTS.md`）。这些用例只加强
 > 回归覆盖，不改变 §12.2 的判定语义。
+
+## 13. CI 辅助：Issue/PR 生命周期守护的可测核心
+
+实现：`src/finhub/ci/lifecycle.py`；CLI：`scripts/lifecycle_guard.py`；
+测试：`tests/workflows/`。
+
+**接线状态（PR #89 第 1/3 轮返工）**：PR #89 已合入 `main`，但 QA 打回的
+P1/P2/P3 仍只存在于 `.github/workflows/` 的内联 shell 中。三个 workflow
+（`agent-gate-rework.yml`、`agent-dev.yml`、`agent-dev-rework.yml`）受
+`.github/CODEOWNERS` 与仓库宪法保护，开发 Agent **不修改**。本轮把判定/聚合/
+释放逻辑抽成可单测核心，并在 `tests/workflows/` 建立回归保护；P1/P2/P3 要在
+生产路径生效仍需维护者按 §13.5 接线，本 PR **不声称生产已修复**。
+
+### 13.1 Gate 失败返工判定（P1）
+
+`decide_gate_rework(*, pr_number, pr_state, labels, files, failed_jobs) ->
+GateReworkDecision` 的判定顺序是硬约束，任何 `gh` 写操作都必须在全部通过后
+才发生：
+
+| 顺序 | 条件 | `dispatch` | 理由 |
+|---|---|---|---|
+| 1 | PR 编号为空 | false | 未找到对应的 Open PR |
+| 2 | 编号不匹配 `^[1-9][0-9]{0,9}$` | false | 防 `gh` 参数注入；不调用任何 `gh` |
+| 3 | `state != OPEN` | false | 已合并/关闭的 PR 无需返工 |
+| 4 | labels 含 `needs-human-decision` | false | 熔断，转人工 |
+| 5 | 任一文件命中保护清单 | false | 交由人类维护者处理 |
+| 6 | `failed_jobs` 为空 | false | 无法定位失败原因，避免盲目返工 |
+| 7 | 其它 | true | 评论 `<!-- [CI-FAILED] -->` 并派发 `agent-dev-rework.yml` |
+
+`run_gate_rework(...)` 先执行 `gh workflow run` 派发，成功后才发评论，避免
+“评论说已派发、实际派发失败”的误导。只读查询失败返回 1（fail-closed），
+编号非法/缺少 `--repo`/`--run-id` 返回 2 且不执行写操作。
+
+### 13.2 返工上下文聚合（P3）
+
+原 shell 用 `[.comments[] | select(A or B or C)] | last`，只保留三类标记中
+**时间最晚的一条**；若最新是 `[CI-FAILED]`，更早且未解决的 `[QA-REVIEW]`
+会丢失。`collect_rework_context(comments)` 改为：
+
+1. 对 `QA_REVIEW_MARKER` / `SEC_AUDIT_MARKER` / `CI_FAILED_MARKER` **各自**
+   取最后一条；
+2. 按 `QA -> Security -> CI` 固定顺序拼接；
+3. 同一正文含多个标记时只保留一次。
+
+`format_rework_context(comments)` 输出
+`=== 最新 QA / 安全审计 / CI 失败意见 ===` 段落，供维护者接线后的 prompt 复用；
+无任何标记时返回空串，调用方应跳过返工（与原 `[SKIP]` 行为一致）。CLI 入口
+`python3 scripts/lifecycle_guard.py rework-context --repo <owner/repo> --pr <n>`
+把该段落写到 stdout，退出码 3 表示无意见可跳过。
+
+### 13.3 `in-progress` 锁释放（P2）
+
+`plan_lock_release(*, labels, comments, trigger) -> LockReleasePlan`：
+
+| 条件 | `release` | `comment` | 行为 |
+|---|---|---|---|
+| label 不存在 | false | false | 不调用 `gh issue edit`、**不评论**（修掉“标签未添加就失败仍评论”的误报） |
+| label 存在、无释放评论 | true | true | 移除 label 并评论一次 |
+| label 存在、已有 `<!-- [DEV-LOCK-RELEASE] -->` | true | false | 只重试移除 label，避免并发/重跑重复评论 |
+
+`run_lock_release(...)` 先 `gh issue view --json labels,comments`，再决定是否
+`gh issue edit --remove-label`；释放成功但评论失败只告警并返回 0，不把可恢复
+问题升级成 job 失败。`trigger` 只接受 `no-changes` / `failure`，其它值在调用
+`gh` 前拒绝（返回 2）。并发场景由 `agent-dev.yml` 现有的
+`concurrency.group = agent-dev-issue-<n>`（`cancel-in-progress: false`）串行化，
+标记评论负责幂等兜底。
+
+### 13.4 保护路径与 `docs/technical/` 取舍
+
+Gate 返工跳过清单：`.github/` 前缀、仓库根 `AGENTS.md`、仓库根
+`pyproject.toml`。判定 fail-closed：空路径、绝对路径、`..` 回溯、反斜杠
+（`.github\workflows\x.yml`）都视为受保护，防止用 `src/../.github/x` 绕过。
+
+**`docs/technical/` 有意不纳入保护清单**。原因是返工 Agent 被明确要求同步
+更新技术文档（仓库 Docs-as-Code 契约），若把该目录当保护文件，文档同步类
+失败会陷入“改文档 → gate 再失败 → 再返工”的死循环。`multi-agent-gate.yml`
+的 docs-sync 门禁只检查 `src/` 变更是否伴随 `docs/technical/` 变更，不校验
+文档内容，因此不会因文档内容本身反复失败。
+
+### 13.5 维护者接线（生产生效前提）
+
+三个 workflow 受保护，本轮不修改。维护者接线时：
+
+1. `agent-gate-rework.yml` 增加 `actions/checkout@v4`（脚本在仓库内），把
+   “Find PR and dispatch agent-dev-rework” step 的内联逻辑替换为：
+
+   ```bash
+   python3 scripts/lifecycle_guard.py gate-rework \
+     --repo "${REPO}" --run-id "${RUN_ID}" --run-url "${RUN_URL}" \
+     --head-sha "${HEAD_SHA}" --pr-number "${PR_NUM_FROM_EVENT}"
+   ```
+
+2. `agent-dev.yml` 的 “Release in-progress lock on failure” step 替换为：
+
+   ```bash
+   python3 scripts/lifecycle_guard.py release-lock \
+     --issue "${ISSUE_NUM}" --trigger failure
+   ```
+
+   未产生代码改动的分支同理使用 `--trigger no-changes`。
+
+3. `agent-dev-rework.yml` 把 `REWORK_CONTEXT=... | last` 段替换为：
+
+   ```bash
+   if ! REWORK_CONTEXT="$(python3 scripts/lifecycle_guard.py rework-context \
+        --repo "${GITHUB_REPOSITORY}" --pr "${PR_NUM}")"; then
+     echo "[SKIP] 未找到 QA / Security / CI 返工意见，跳过返工。"
+     exit 0
+   fi
+   ```
+
+   `rework-context` 退出码 3 表示没有任何返工标记（命令替换失败），0 表示
+   stdout 即聚合后的 prompt 段落；保留 3 轮 `[DEV-REWORK]` 熔断与
+   `needs-human-decision` 逻辑不变。
+
+权限保持最小：gate 派发需要 `actions: write` + `pull-requests: write`；
+锁释放需要 `issues: write`。接线后应至少用 QA 用例 A/B/C 跑一次真实
+workflow：三类意见并存、`in-progress` 未添加即失败、仅改 `pyproject.toml`
+的保护文件跳过。
+
+### 13.6 测试覆盖
+
+`tests/workflows/` 全部离线，`gh` 由注入 runner 或 PATH 上的假脚本替代：
+
+| 文件 | 覆盖 |
+|---|---|
+| `test_agent_gate_rework.py`（32） | 11 分支判定表、保护路径边界、评论内容、跳过分支零写操作、假 `gh` subprocess 的派发/评论参数 |
+| `test_agent_dev.py`（12） | 锁释放 5 种计划、未知 trigger、标签缺失不评论、释放+评论一次、已有标记不重复评论、评论失败仍返回 0 |
+| `test_agent_dev_rework.py`（12） | 三类意见并存、按类型取最新、同类型去重、多标记评论去重、空上下文、prompt 拼接包含三条意见、`rework-context` CLI |
+
+```bash
+python -m compileall -q src tests
+python -m pytest -q tests/workflows
+python -m pytest -q
+```
+
+**S1（workflow YAML 语法 / shellcheck 静态校验）本轮未采纳**：`PyYAML` 与
+`shellcheck` 都不在 `pyproject.toml` 的 dev extra 中，新增依赖需要修改受保护
+的 `pyproject.toml`；以 `importorskip` 写的校验在 CI 会静默跳过，不能作为
+门禁。留待维护者在 workflow 接线时一并加入 CI 镜像。

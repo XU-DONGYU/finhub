@@ -419,3 +419,57 @@ $ python -m pytest
 - 不修改 `.github/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
 - 生产 `.github/workflows/agent-dev-conflict.yml` 仍未接线；需维护者按
   `docs/technical/ARCHITECTURE.md` §12.7 接入后能力才在生产路径生效。
+
+---
+
+## PR #89 — `ci(agents): 补齐 Issue/PR 全生命周期异常处理与自动返工闭环`（第 1/3 轮返工）
+
+**状态说明**：PR #89 已在 `2026-12-04T15:28:23Z` 合入 `main`（merge `e55fcd0`），
+QA 第 1 轮 Request Changes 无法再追加到原 PR。按 PR #80 的 follow-up 先例，
+本条在 `main` 之上承接返工。**不修改** `.github/workflows/`（受
+`.github/CODEOWNERS` 与仓库宪法保护）：把 P1/P2/P3 的判定逻辑抽到
+`src/finhub/ci/lifecycle.py` + `scripts/lifecycle_guard.py`，并补齐
+`tests/workflows/`；生产 workflow **尚未接线**，本报告不把“模块测试通过”
+写成“生产已修复”。
+
+### QA 意见处理
+
+| QA 项 | 处理 | 回归用例 |
+|---|---|---|
+| P1 Gate 返工 6+ 分支无测试 | `decide_gate_rework` 固化 7 步判定顺序（未找到 PR / 非 OPEN / 熔断 / 保护文件 / 失败任务为空 / 正常派发 / 非法编号）；`run_gate_rework` 保证跳过分支零写操作；假 `gh` subprocess 锁定派发与评论参数 | `tests/workflows/test_agent_gate_rework.py`（32） |
+| P2 失败释放锁竞态/误评论 | `plan_lock_release` 先检查 `in-progress` 是否存在：不存在时不 edit、不评论；存在时移除并评论一次；`<!-- [DEV-LOCK-RELEASE] -->` 标记保证并发/重跑不重复评论；评论失败不影响已完成的释放 | `tests/workflows/test_agent_dev.py`（12） |
+| P3 `last` 丢失更早 QA 意见 | `collect_rework_context` 按 QA / Security / CI **各取最新一条**再按固定顺序拼接；新增 `rework-context` 子命令，stdout 即 prompt 段落，退出码 3 表示无意见可跳过 | `tests/workflows/test_agent_dev_rework.py`（12） |
+| S1 workflow YAML/shellcheck 静态校验 | **未采纳**：`PyYAML`、`shellcheck` 均不在 `pyproject.toml` dev extra 中，新增依赖需改受保护的 `pyproject.toml`；`importorskip` 在 CI 会静默跳过，不能当门禁。留待维护者接线时加入 CI 镜像 | — |
+| S3 `qa-summary.md` 未更新 | 本节即 S3 归档，列出测试文件、用例数与验证结果 | 本文件 |
+
+### 测试文件清单
+
+| 文件 | 用例数 | 覆盖 |
+|---|---|---|
+| `tests/workflows/test_agent_gate_rework.py` | 32 | 11 分支判定表、保护路径边界（`.github/`/`AGENTS.md`/`pyproject.toml`/回溯/反斜杠）、评论内容、跳过零写操作、假 `gh` subprocess |
+| `tests/workflows/test_agent_dev.py` | 12 | 锁释放 5 种计划、未知 trigger、标签缺失不评论、释放+评论一次、已有标记不重复评论、评论失败仍返回 0、非法编号 |
+| `tests/workflows/test_agent_dev_rework.py` | 12 | 三类意见并存、按类型取最新、同类型去重、多标记去重、空上下文、prompt 拼接、`rework-context` CLI |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -o addopts="" -q tests/workflows
+56 passed
+
+$ python -m pytest -o addopts="" -q
+1150 passed, 1 skipped
+```
+
+### 已知限制 / 待维护者动作
+
+1. **P1/P2/P3 未在生产生效**：三个 workflow 受 `.github/CODEOWNERS` 保护，
+   本轮保持原状；需维护者按 `docs/technical/ARCHITECTURE.md` §13.5 接入
+   `scripts/lifecycle_guard.py` 的 `gate-rework` / `release-lock` /
+   `rework-context` 三个子命令。
+2. **PR #89 已合入且无开放跟踪 Issue**：本次 follow-up 以 `Refs #89` 关联；
+   若维护者要求强制 `Closes #<id>`，请先创建生命周期返工 Issue 并替换正文。
+3. **S1 未采纳**：理由见上表；如需 shellcheck/PyYAML 门禁，应由维护者改
+   `pyproject.toml` 或 CI 镜像，开发 Agent 不越权修改。
