@@ -338,9 +338,11 @@ stdout 保持为一段可直接 `json.loads` 的 JSON，便于 systemd/定时器
 `python -m finhub.cli run-job --id <id> --name <name>` 供 Web 后台任务进程调用，
 `--id` 与 `--name` 均必填，`name` 必须是 `JOBS` 之一；返回
 `{"ok": true, "result": ...}` 或 `{"ok": false, "error": ...}`，失败时退出码 1。
-`tests/test_cli_sync.py` 使用替身、不访问网络，覆盖：五个 `sync` 目标的路由与调用顺序；
-`sync all` 只传 `(db, repos)` 且部分阶段失败返回 1；领域异常/未知异常都转成结构化
-JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标清单；
+`tests/test_cli_sync.py` 使用替身、不访问网络，覆盖：`_dispatch_sync` 对
+`screen|track|overlap|dragon` 的路由与调用顺序，以及 `all` 只传 `(db, repos)`；
+`sync all` 部分阶段失败返回 1 且保留各阶段 `error`；领域异常（含 `detail`）转成结构化
+JSON，未知异常转 `INTERNAL_ERROR` 且 traceback 仅写 stderr，stdout 始终可解析；
+`sync --help` 的目标清单；`sync track` 空库返回 `DATA_UNAVAILABLE`；
 以及 `run-job` 成功/失败时的返回值与退出码。
 
 ## 9. 验收

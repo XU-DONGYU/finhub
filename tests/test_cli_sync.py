@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from finhub import cli
-from finhub.errors import SourceError
+from finhub.errors import DataUnavailableError, SourceError
 
 
 @pytest.fixture()
@@ -26,6 +26,34 @@ def wired(monkeypatch):
     monkeypatch.setattr(cli, "get_db", lambda: db)
     monkeypatch.setattr(cli, "get_repos", lambda: repos)
     return db, repos
+
+
+@pytest.fixture()
+def empty_db(tmp_path, monkeypatch):
+    """真实 ``initdb`` 空库，同时把 CLI 的全局依赖指向它。"""
+    monkeypatch.setenv("FINHUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FINHUB_HOME", str(tmp_path))
+    from finhub.api.deps import get_db as real_get_db
+    from finhub.api.deps import get_repos as real_get_repos
+    from finhub.api.deps import reset_state
+    from finhub.config import get_settings
+
+    get_settings.cache_clear()
+    reset_state()
+    db = real_get_db()
+    db.init()
+    repos = real_get_repos()
+
+    monkeypatch.setattr(
+        cli, "get_settings",
+        lambda: SimpleNamespace(log_level="INFO", db_path=str(tmp_path / "data" / "finhub.db")),
+    )
+    monkeypatch.setattr(cli, "configure_logging", lambda level: None)
+    monkeypatch.setattr(cli, "get_db", lambda: db)
+    monkeypatch.setattr(cli, "get_repos", lambda: repos)
+    yield db, repos
+    reset_state()
+    get_settings.cache_clear()
 
 
 def _stdout_json(capsys) -> dict:
@@ -253,3 +281,97 @@ def test_dispatch_sync_rejects_unknown_target(wired):
     db, repos = wired
     with pytest.raises(ValueError, match="未知同步目标"):
         cli._dispatch_sync("nope", db, repos)
+
+
+@pytest.mark.parametrize(
+    ("what", "expected_calls"),
+    [
+        ("screen", ["sync.sync_live_bars", "screening.run_screen"]),
+        ("track", ["tracking.sync_overlap_weights", "tracking.rebuild_all"]),
+        ("overlap", ["tracking.sync_overlap_weights", "tracking.rebuild_overlap"]),
+        ("dragon", ["tracking.dragon_tiger_sync"]),
+    ],
+)
+def test_dispatch_sync_routes_and_order(wired, monkeypatch, what, expected_calls):
+    db, repos = wired
+    calls: list[str] = []
+
+    def make(name):
+        def _stub(*args, **kwargs):
+            calls.append(name)
+            return {"ok": True}
+        return _stub
+
+    monkeypatch.setattr(cli.sync, "sync_live_bars", make("sync.sync_live_bars"))
+    monkeypatch.setattr(cli.screening, "run_screen", make("screening.run_screen"))
+    monkeypatch.setattr(cli.tracking, "sync_overlap_weights",
+                        make("tracking.sync_overlap_weights"))
+    monkeypatch.setattr(cli.tracking, "rebuild_all", make("tracking.rebuild_all"))
+    monkeypatch.setattr(cli.tracking, "rebuild_overlap", make("tracking.rebuild_overlap"))
+    monkeypatch.setattr(cli.tracking, "dragon_tiger_sync", make("tracking.dragon_tiger_sync"))
+
+    result = cli._dispatch_sync(what, db, repos)
+    assert calls == expected_calls
+    assert result["ok"] is True
+
+
+def test_sync_all_signature_is_db_repos_only(wired, monkeypatch):
+    """``sync all`` 只接受 (db, repos)，防止未来误加 settings 等参数。"""
+    db, repos = wired
+    captured: dict = {}
+
+    def fake(db_, repos_):
+        captured["args"] = (db_, repos_)
+        return {"ok": True}
+
+    monkeypatch.setattr(cli.sync, "sync_all", fake)
+
+    cli._dispatch_sync("all", db, repos)
+    assert captured["args"] == (db, repos)
+
+
+def test_sync_all_partial_failure_returns_1_and_keeps_stage_errors(
+        wired, monkeypatch, capsys):
+    """PRD §3.2 #70：部分阶段失败仍输出各阶段摘要，但退出码为 1。"""
+    monkeypatch.setattr(cli.sync, "sync_all", lambda db, repos: {
+        "screen": {"ok": True},
+        "track": {"ok": False,
+                  "error": {"code": "DATA_UNAVAILABLE", "message": "ETF 份额缺失"}},
+        "dragon": {"ok": True},
+    })
+
+    assert cli.main(["sync", "all"]) == 1
+    payload = _stdout_json(capsys)
+    assert payload["track"]["error"]["code"] == "DATA_UNAVAILABLE"
+    assert payload["screen"]["ok"] is True
+
+
+def test_sync_domain_error_includes_detail(wired, monkeypatch, capsys):
+    """领域异常的 detail 是诊断关键，必须原样带进错误信封。"""
+    def broken(db, repos):
+        raise DataUnavailableError("ETF 份额缺失", detail={"missing": ["510300"]})
+
+    monkeypatch.setattr(cli.sync, "sync_live_bars", broken)
+
+    assert cli.main(["sync", "screen"]) == 1
+    payload = _stdout_json(capsys)
+    assert payload["error"]["code"] == "DATA_UNAVAILABLE"
+    assert payload["error"]["detail"] == {"missing": ["510300"]}
+
+
+def test_sync_track_empty_db_reports_data_unavailable(empty_db, monkeypatch, capsys):
+    """空库 ``sync track`` 锁定为 DATA_UNAVAILABLE，与 USER_GUIDE 样例一致。"""
+    _, repos = empty_db
+
+    # 空库/离线时权重接口会逐只跳过，不应让测试访问网络。
+    monkeypatch.setattr(cli.tracking, "sync_overlap_weights",
+                        lambda repos_: {"updated": [], "count": 0})
+
+    assert cli.main(["sync", "track"]) == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["command"] == "sync"
+    assert payload["what"] == "track"
+    assert payload["error"]["code"] == "DATA_UNAVAILABLE"
+    assert "ETF 份额" in payload["error"]["message"]

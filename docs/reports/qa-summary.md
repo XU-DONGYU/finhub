@@ -380,3 +380,48 @@ $ python -m pytest -q
 1. `#/track` 空库结构化空态（`has_sync=false`）由 PR #83 / Issue #74 实现，本 PR 补充 API 与前端静态回归。
 2. `finhub.cli sync` 与 `services/sync.py` 签名对齐由 PR #87 / Issue #75 实现，本 PR 补充最小 CLI 契约。
 3. `#74` / `#75` 均已闭环，`#70` 可在本手册 PR 合入后关闭；不再有预期失败用例。
+
+---
+
+## PR #91 — `fix(cli): keep sync JSON output parseable and document targets (#77)`
+
+**结论**：第 1/3 轮返工按 QA 补齐 `sync` 路由顺序、`sync all` 部分失败、`FinHubError.detail`
+与空库 `sync track` 回归测试；PRD §3.2、`ARCHITECTURE.md` §8.1、`USER_GUIDE.md` 已与实现对齐。
+
+### 第 1/3 轮返工（QA REQUEST CHANGES）
+
+| QA 项 | 处理 | 用例 / 文档 |
+|---|---|---|
+| 1 `overlap` 缺 PRD 依据、路由测试 | PRD §3.2 明确 `overlap` 只重建指数权重与重叠矩阵；4 个目标路由与调用顺序参数化断言 | `test_dispatch_sync_routes_and_order`、`docs/product/PRD.md` |
+| 2 `sync all` 部分失败/签名 | 保留各阶段 `error` 摘要并返回 1；锁定只传 `(db, repos)` | `test_sync_all_partial_failure_returns_1_and_keeps_stage_errors`、`test_sync_all_signature_is_db_repos_only` |
+| 3 `FinHubError.detail` | 断言 `DataUnavailableError.detail` 原样进入错误 JSON | `test_sync_domain_error_includes_detail` |
+| 4 ARCHITECTURE 过度声明 | 按实际用例改写覆盖说明，不再声称未实现的断言 | `docs/technical/ARCHITECTURE.md` §8.1 |
+| 5 `sync track` 空库错误码 | 真实 `initdb` 空库锁定 `DATA_UNAVAILABLE`，与 USER_GUIDE 一致 | `test_sync_track_empty_db_reports_data_unavailable` |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -q tests/test_cli_sync.py
+21 passed
+
+$ python -m pytest -q
+全绿
+```
+
+### 覆盖率（全量 `pytest`，仅统计 `src/finhub/cli.py`）
+
+```text
+Name                Stmts   Miss Branch BrPart  Cover   Missing
+src/finhub/cli.py     135     34     42      8    73%   27->29, 36->38, 45->47,
+                                                        142-144, 146-148, 150-154,
+                                                        165-188, 192
+```
+
+- 整文件 branch-aware 73%，line 101/135 = 74.8%；未覆盖语句均在本次未改动的
+  `initdb` / `backup` / `migrate` / `serve` / `weekly-notify` 分支。
+- 本次新增 `_dispatch_sync` / `_sync_*`（`cli.py` L19-L95）：**53/53 statements = 100% line coverage**，
+  满足新增分支 ≥90% 行覆盖要求；剩余 branch partial 仅为 `isinstance(result, dict)`
+  的防御性 false 边，真实 `services` 返回均为 dict。
