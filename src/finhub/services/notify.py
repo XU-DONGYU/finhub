@@ -16,6 +16,20 @@ from ..errors import ValidationError
 log = logging.getLogger(__name__)
 
 
+def _screen_has_run(repos: Repos) -> bool:
+    """判断是否已有筛选运行，与 ``GET /api/v1/health`` 的 ``last_screen_run`` 同口径。
+
+    空库既没有成功的 screen 任务，也没有任何 ``screen_run``，此时周报必须写
+    「尚未执行筛选」；不能把“还没跑过筛选”误报成“筛选后没有合格标的”。
+    """
+    last_screen = repos.ops.last_success("screen")
+    if not last_screen:
+        run = repos.screen.latest_run()
+        if run:
+            last_screen = {"finished_at": run.get("finished_at") or run.get("started_at")}
+    return bool((last_screen or {}).get("finished_at"))
+
+
 def build_weekly_digest(
     repos: Repos,
     *,
@@ -88,6 +102,7 @@ def build_weekly_digest(
 
     return {
         "generated_at": now_iso(),
+        "screen_has_run": _screen_has_run(repos),
         "top_picks": top_picks,
         "anomalies": anomalies[:20],
         "source_alerts": source_alerts,
@@ -97,11 +112,13 @@ def build_weekly_digest(
 def format_digest_markdown(digest: dict[str, Any]) -> str:
     """将周报摘要格式化为可读文本/Markdown。"""
     lines = [f"【finhub 每周网格与异常巡检】({digest.get('generated_at', '')[:10]})", ""]
+    # 兼容没有该字段的旧摘要：默认按“已运行过筛选”渲染。
+    screen_has_run = bool(digest.get("screen_has_run", True))
     for asset, picks in (digest.get("top_picks") or {}).items():
         label = screen_config.ASSET_LABELS.get(asset, asset)
         lines.append(f"■ {label} Top {len(picks)}：")
         if not picks:
-            lines.append("  - 暂无通过筛选的标的")
+            lines.append("  - 暂无通过筛选的标的" if screen_has_run else "  - 尚未执行筛选")
         for p in picks:
             step = f"{p['step_pct'] * 100:.2f}%" if p.get("step_pct") else "--"
             lot_tag = "" if p.get("lot_affordable", True) else " [不足1手]"

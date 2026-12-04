@@ -111,6 +111,7 @@
 ### 5.3 CLI 与每周巡检推送（`cli.py` & `services/notify.py`）
 - 数据同步与备份：`python -m finhub.cli sync [screen|track|dragon|all]`、`backup`（保留最近 7 份）、`initdb`。
 - 每周巡检推送：`python -m finhub.cli weekly-notify [--webhook URL] [--top-n 5] [--dry-run]`。HTTP `POST /api/v1/ops/notify/send` 只使用环境变量 `FINHUB_NOTIFY_WEBHOOK`，忽略请求体里的地址。`send_webhook` 只接受 `https`，并拒绝解析到回环、链路本地、私网或云元数据的地址；命令行 `--webhook` 走同一套校验。支持飞书、企业微信、钉钉与通用 JSON Webhook。
+- 周报空状态：`build_weekly_digest` 产出 `screen_has_run`，与 `GET /api/v1/health` 的 `last_screen_run` 同口径——优先看最后一次成功的 `screen` 任务，否则看最新 `screen_run`。空库两者皆无时，各类别写「尚未执行筛选」；已有筛选运行但通过列表为空时，仍写「暂无通过筛选的标的」，避免把“还没跑筛选”误报成“筛选后没有合格标的”。
 
 ### 5.4 主力资金归因引擎与指数重叠增强（`core/main_force.py` & `core/overlap.py`）
 - **四大主力归因（`core/main_force.py`）**：

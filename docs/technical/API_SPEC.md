@@ -25,7 +25,7 @@
 | GET | `/overview` | 首页聚合 |
 | GET | `/market/quote?code=&asset=` | 实时快照（腾讯优先，fuyao/iFinD 降级） |
 | GET | `/market/bars?code=&days=&asset=` | 日 K（本地 DB） |
-| GET | `/ops/notify/preview` | 周报预览；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK` |
+| GET | `/ops/notify/preview` | 周报预览；`digest.screen_has_run` 与 `/health.last_screen_run` 同口径（空库为 false，此时正文写「尚未执行筛选」）；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK` |
 | POST | `/ops/notify/send` | 只向 `FINHUB_NOTIFY_WEBHOOK` 发送。请求体里的 `webhook_url` 被忽略。地址必须是 `https`，解析结果不能是回环、链路本地、私网或云元数据。未配置环境变量时返回 400。需要 `X-CSRF-Token` |
 
 ## 网格筛选
