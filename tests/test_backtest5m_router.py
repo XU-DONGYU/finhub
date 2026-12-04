@@ -111,7 +111,7 @@ def test_run_endpoint_returns_full_payload(client):
     payload = response.json()
     assert payload["ok"] is True
     result = payload["data"]
-    assert set(result) == {"context", "config", "summary", "equity", "trades"}
+    assert set(result) == {"context", "config", "resolved", "summary", "equity", "trades"}
     assert result["context"]["code"] == "sh.600000"
     assert result["context"]["price_limit_pct"] == 9.9
     assert result["config"]["price_limit_pct"] == 9.9

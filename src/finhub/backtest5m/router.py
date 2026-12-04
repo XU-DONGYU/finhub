@@ -221,9 +221,26 @@ def options() -> dict:
     }
 
 
+@router.get("/backtest5m/trade-rules")
+def trade_rules(code: str, price_limit_pct: float | None = None) -> dict:
+    """解析标的板块交易规则；不读取 5 分钟缓存，供冒烟/调用方自检。
+
+    ``price_limit_pct`` 缺省（``None``）表示按板块自动推导；显式 ``0`` 表示
+    关闭涨跌停。该接口是 ``/run`` 响应中 ``resolved.price_limit_pct`` 的
+    无行情依赖版本，因此可对本地未缓存的创业板/北交所代码做回归断言。
+    """
+    try:
+        payload = service.resolve_trade_rules(
+            code, {"price_limit_pct": price_limit_pct}
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "data": payload}
+
+
 @router.post("/backtest5m/run")
 def run(request: RunRequest) -> dict:
-    """单次 5 分钟回测。"""
+    """单次 5 分钟回测；响应回显解析后的 ``resolved`` 交易规则。"""
     try:
         payload = service.run_single(request.code, request.model_dump())
     except ValueError as exc:

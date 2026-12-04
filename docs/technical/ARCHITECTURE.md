@@ -235,10 +235,12 @@ finhub/
 （资金、K、滑点、涨跌停、印花税、过户费、止损等），非法值不再进入回测；`0` 保留为
 「关闭规则」的合法语义。`price_limit_pct` 缺省为 `None`，service 按标的代码调用
 `_instrument_trade_rules()` 推导真实板块阈值（主板/普通 ETF 9.9%、创业板/科创板/
-科创 ETF/可转债 19.9%、北交所 29.9%），并回填到响应的 `context/config`；显式传
-`0` 仍关闭涨跌停判断。ST 无法仅凭代码前缀识别，默认按主板 `9.9`，需要时显式传
-`5.0`；未知板块同样降级为主板 `9.9`，不会静默关闭规则。`backtest5m` 仍只依赖自身包，
-不 import `core/services/sources/web`。
+科创 ETF/可转债 19.9%、北交所 29.9%），并回填到响应的 `context/config` 与新增的
+`resolved`（含 `board`、`board_detected`、`price_limit_source`）；显式传 `0` 仍关闭
+涨跌停判断。`GET /backtest5m/trade-rules` 复用同一解析函数但不读行情缓存，部署冒烟
+可据此验证本地未缓存的创业板/北交所代码。ST 无法仅凭代码前缀识别，默认按主板
+`9.9`，需要时显式传 `5.0`；未知板块同样降级为主板 `9.9`，`board_detected=false`，
+不会静默关闭规则。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
 
 5 分钟回测的进程内任务边界：`api/routers/backtest.py::_ENSURE_LOCK` 保证
 `POST /backtest5m/ensure` 同一时刻只跑一个补数任务，重复请求返回 400
@@ -264,7 +266,8 @@ finhub/
 | POST | `/grid/sweep` | 参数扫描（gap_scale × stop_loss），返回热力图 |
 | POST | `/grid/plateau` | ATR 归一化参数高原（实验）：k 扫描 + 5 分钟触线撮合 |
 | GET | `/backtest5m/options` | 独立 5 分钟回测可用代码/默认参数 |
-| POST | `/backtest5m/run` | 独立 5 分钟单次回测（T+1/费用/涨跌停/止损/权益） |
+| GET | `/backtest5m/trade-rules` | 按代码解析涨跌停/费用规则（不读行情缓存，供冒烟/自检） |
+| POST | `/backtest5m/run` | 独立 5 分钟单次回测（T+1/费用/涨跌停/止损/权益；回显 `resolved`） |
 | POST | `/backtest5m/plateau` | 独立 5 分钟滚动参数高原（k × 止损；默认 TPE 采样 / grid 穷举） |
 | POST | `/backtest5m/optimize` | 参数搜索（optuna TPE，缺包退化网格）+ 样本外验证 |
 | POST | `/backtest5m/report` | 生成绩效 HTML 报告（内置渲染 / quantstats） |
@@ -384,6 +387,10 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 口径 | 测试用例 |
 |---|---|
 | 未指定 `price_limit_pct` 时按板块推导 | `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board` |
+| 交易规则纯解析覆盖主板/创业板/科创板/北交所/ETF/可转债与未知代码 | `tests/test_price_limit_resolve.py::test_resolve_trade_rules_by_board` |
+| `/run` 回显 `resolved.price_limit_pct` 且与 `context/config` 同值 | `tests/test_backtest5m_run_price_limit.py::test_run_response_echoes_resolved_board_default` |
+| 无行情缓存时 `/trade-rules` 仍可验证各板块阈值 | `tests/test_backtest5m_run_price_limit.py::test_trade_rules_endpoint_works_without_market_cache` |
+| `/run` 使用解析后的板块阈值锁死一字涨停日 | `tests/test_backtest5m_run_price_limit.py::test_run_uses_resolved_limit_for_one_word_limit_up` |
 | 带前缀未知板块降级为主板 9.9% | `tests/test_backtest5m_limit_pct.py::test_unknown_prefixed_code_falls_back` |
 | 无 `sh.`/`sz.` 前缀的裸代码按股票兼容（同时断言 `transfer_fee_pct == 0.001`） | `tests/test_backtest5m_limit_pct.py::test_bare_code_handling` |
 | ST 显式覆盖为 5.0% | `tests/test_backtest5m_limit_pct.py::test_st_limit_requires_explicit_override` |

@@ -283,6 +283,26 @@ curl http://127.0.0.1:8200/api/v1/backtest5m/options
 `codes=[]`，`message` 保留「没有 5 分钟」并附带相同示例。该接口只读探测，不创建
 缓存文件、不触发下载，方便前端降级。
 
+### 6.1.1 交易规则解析（不读行情缓存）
+
+```bash
+curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
+```
+
+```json
+{"ok":true,"data":{"code":"sz.300750","asset":"stock","board":"chinext",
+ "board_detected":true,"price_limit_pct":19.9,"price_limit_source":"board_default",
+ "stamp_tax_pct":0.05,"transfer_fee_pct":0.001,"tick_size":0.01,
+ "lot_size":100,"t_plus":1}}
+```
+
+该接口不打开 `intraday.sqlite3`，只做代码 → 板块 → 交易规则的纯计算，因此
+部署冒烟可以回归 `600000` / `300750` / `688981` / `830799` / `430047` 等
+标的，即使冒烟机只缓存了 `600000`。`price_limit_pct` 缺省（不传该查询参数）
+为 `price_limit_source="board_default"`，显式值（含 `0`）为 `explicit`；
+未知格式返回 400，未知但合法的 `999999` 降级主板 `9.9` 且
+`board_detected=false`。
+
 ### 6.2 单次回测
 
 ```bash
@@ -322,6 +342,13 @@ curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/run \
       "capital_constrained": false, "round_trip_cost_pct": 0.13,
       "levels": [8.4, 8.52], "lookahead_free": true
     },
+    "resolved": {
+      "code": "sh.600000", "asset": "stock", "board": "main",
+      "board_detected": true, "price_limit_pct": 9.9,
+      "price_limit_source": "board_default", "stamp_tax_pct": 0.05,
+      "transfer_fee_pct": 0.001, "tick_size": 0.01,
+      "lot_size": 100, "t_plus": 1
+    },
     "summary": {
       "total_return_pct": 3.2, "total_annual_pct": 7.1,
       "annual_pct": 7.1, "annual_return_pct": 7.1,
@@ -358,6 +385,9 @@ curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/run \
 说明：`equity` 每个 5 分钟 bar 一个点，含 `date/timestamp/trading_day/equity/price/close/position_value`；
 `trades` 的 `reason` 取值 `grid` / `grid_gap` / `stop` / `stop_liquidation` / `init`；
 `summary.metrics_engine` 为 `quantstats`（已安装，252 日年化）或 `builtin`（本引擎 243 日口径）。
+`resolved` 与 `context.price_limit_pct` / `config.price_limit_pct` 同值，并额外给出
+`board` / `board_detected` / `price_limit_source` 与交易成本口径（印花税、每边过户费、
+最小变动价位、手数、T+0/T+1），供前端展示、审计与部署冒烟断言。
 参数/数据错误返回 HTTP 400：`{"detail": "..."}`。
 
 ### 6.3 参数高原

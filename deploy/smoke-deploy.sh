@@ -29,21 +29,71 @@ assert defaults["plateau"]["sampler"] == "tpe", defaults["plateau"]
 PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
+step "trade rules by board（无 5 分钟数据依赖）"
+# 冒烟机通常只缓存 600000 等少数标的，不能用 /run 验证 300750/830799。
+# /trade-rules 复用与 /run 相同的 service 推导函数，专门回归「按板块推导」。
+while IFS='|' read -r code expected board asset detected; do
+  [ -z "$code" ] && continue
+  curl -s --max-time 30 "$BASE/api/v1/backtest5m/trade-rules?code=$code" -o "$TMP/rules.json"
+  "$PY" - "$TMP/rules.json" "$code" "$expected" "$board" "$asset" "$detected" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+r = d["data"]
+assert r["price_limit_pct"] == float(sys.argv[3]), r
+assert r["board"] == sys.argv[4], r
+assert r["asset"] == sys.argv[5], r
+assert r["board_detected"] is (sys.argv[6] == "1"), r
+assert r["price_limit_source"] == "board_default", r
+print("rules", r["code"], r["board"], r["price_limit_pct"])
+PY
+  [ $? -ne 0 ] && FAIL=$((FAIL+1))
+done <<'EOF'
+600000|9.9|main|stock|1
+000001|9.9|main|stock|1
+300750|19.9|chinext|stock|1
+688981|19.9|star|stock|1
+830799|29.9|bse|stock|1
+430047|29.9|bse|stock|1
+sh.588000|19.9|star_etf|etf|1
+sh.510300|9.9|etf|etf|1
+sh.113050|19.9|convertible_bond|cb|1
+999999|9.9|main|stock|0
+EOF
+
+curl -s --max-time 30 "$BASE/api/v1/backtest5m/trade-rules?code=300750&price_limit_pct=5.0" \
+  -o "$TMP/rules_override.json"
+"$PY" - "$TMP/rules_override.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+r = d["data"]
+assert r["price_limit_pct"] == 5.0, r
+assert r["price_limit_source"] == "explicit", r
+assert r["board"] == "chinext", r
+print("rules override", r["code"], r["price_limit_pct"], r["price_limit_source"])
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
 step "run 600000"
 curl -s --max-time 120 -X POST "$BASE/api/v1/backtest5m/run" \
   -H 'Content-Type: application/json' \
-  -d '{"code":"600000"}' -o "$TMP/run.json"
+  -d '{"code":"600000","price_limit_pct":null}' -o "$TMP/run.json"
 "$PY" - "$TMP/run.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d["ok"], d
 r = d["data"]
-assert {"context", "config", "summary", "equity", "trades"} <= set(r)
+assert {"context", "config", "resolved", "summary", "equity", "trades"} <= set(r)
+assert r["resolved"]["price_limit_pct"] == 9.9, r.get("resolved")
+assert r["resolved"]["board"] == "main", r.get("resolved")
+assert r["resolved"]["price_limit_source"] == "board_default", r.get("resolved")
 assert r["config"]["price_limit_pct"] == 9.9, r["config"].get("price_limit_pct")
 assert r["summary"].get("metrics_engine") in {"quantstats", "builtin"}, r["summary"].get("metrics_engine")
 assert "limit_locked_bars" in r["context"], "context 缺少涨跌停诊断"
 print("bars", r["context"]["bars_5m"], "days", r["context"]["trading_days"],
-      "trades", len(r["trades"]), "locked", r["context"]["limit_locked_bars"])
+      "trades", len(r["trades"]), "locked", r["context"]["limit_locked_bars"],
+      "resolved", r["resolved"]["price_limit_pct"])
 PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
