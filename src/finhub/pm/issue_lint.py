@@ -13,9 +13,9 @@
 * 每条 AC 的正文（含其缩进续行）必须出现
   ``tests/<path>::test_<name>`` 或 ``人工：``；
 * 正文出现两个及以上 ``src/finhub/{core,services,api,web}/`` 路径（或在
-  「涉及层 / 改动层 / 影响范围」行声明多个层）时，视为跨层，必须包含
-  「测试清单 / 受影响测试 / 测试文件」小节，为每个层列出至少一条测试用例，
-  并写明「新增用例落点」；
+  「涉及层 / 改动层 / 影响范围 / 涉及模块」行声明多个层）时，视为跨层，必须
+  包含「测试清单 / 受影响测试 / 测试文件」小节，为每个层列出至少一条测试用例，
+  并写明「新增用例落点」；「回归影响面」小节不参与跨层判定；
 * 必须包含非空「回归影响面」小节；写「无」时必须附理由，例如
   ``无（仅改提示词与测试）``。
 
@@ -50,7 +50,7 @@ _LAYER_DECL_RE = re.compile(
 _LAYER_TOKEN_RE = re.compile(
     r"(?<![A-Za-z])(core|services|api|web|前端)(?![A-Za-z])", re.I
 )
-_NONE_TOKEN_RE = re.compile(r"(?:无影响|无回归|无风险|无)")
+_NONE_TOKEN_RE = re.compile(r"^(?:无影响|无回归|无风险|无)+$")
 
 _AC_ITEM_RE = re.compile(
     r"^(?P<indent>[ \t]*)"
@@ -99,6 +99,10 @@ class _Section:
     level: int
     title: str
     body: str
+    #: 小节标题在原文中的起止偏移（含标题），用于按位置剔除某小节，
+    #: 避免 ``str.replace`` 误删正文中重复出现的同一段文字。
+    start: int
+    end: int
 
 
 def _split_sections(text: str) -> tuple[_Section, ...]:
@@ -117,6 +121,8 @@ def _split_sections(text: str) -> tuple[_Section, ...]:
                 level=level,
                 title=match.group(2).strip(),
                 body=text[match.end() : end].strip("\n"),
+                start=match.start(),
+                end=end,
             )
         )
     return tuple(sections)
@@ -126,6 +132,13 @@ def _find_section(
     sections: Sequence[_Section], pattern: re.Pattern[str]
 ) -> _Section | None:
     return next((section for section in sections if pattern.search(section.title)), None)
+
+
+def _exclude_section(body: str, section: _Section | None) -> str:
+    """按标题偏移整段剔除一个小节，保留正文中其他位置的相同文字。"""
+    if section is None:
+        return body
+    return body[: section.start] + body[section.end :]
 
 
 def _indent_width(line: str) -> int:
@@ -182,10 +195,10 @@ def _only_none(text: str) -> bool:
     例如「无」「无影响。」「无影响，无回归」都算没有理由；
     「无，仅文档」「无（仅改提示词）」包含理由，应放行。
     """
-    compact = re.sub(r"[\s。；;.!！,，、]", "", text)
+    compact = re.sub(r"[\s。；;.!！,，、：:（）()【】\[\]]", "", text)
     if not compact:
         return False
-    return _NONE_TOKEN_RE.sub("", compact) == ""
+    return _NONE_TOKEN_RE.match(compact) is not None
 
 
 def _detect_layers(body: str) -> tuple[str, ...]:
@@ -233,9 +246,9 @@ def _check_cross_layer(
     # 跨层判定只看「改动声明」，不扫描「回归影响面」：后者按提示词要求
     # 列出可能被破坏的既有功能，出现 services/api 路径不代表本次改动跨层。
     regression = _find_section(sections, _REGRESSION_HEADING_RE)
-    layer_source = body
-    if regression is not None and regression.body:
-        layer_source = body.replace(regression.body, "", 1)
+    # 按标题偏移切片剔除整节，而不是 replace(body, "", 1)：后者在正文
+    # 其他位置出现相同文字时会误删第一处，留下回归影响面里的层路径。
+    layer_source = _exclude_section(body, regression)
     layers = _detect_layers(layer_source)
     if len(layers) < 2:
         return ()

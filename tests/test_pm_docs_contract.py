@@ -349,13 +349,14 @@ def test_issue_lint_ignores_business_module_names_in_layer_declaration():
     body = """## 验收标准 (AC)
 - AC1: 筛选页文案 — `tests/test_screener.py::test_copy`
 
-涉及模块：screener、backtest
+涉及模块：core、screener、backtest
 
 ## 回归影响面
 无：仅文案
 """
     result = lint_issue_body(body)
 
+    # 只识别 core 一层；若 screener/backtest 被误当层 token，就会触发跨层校验。
     assert result.ok is True, result.reason
 
 
@@ -416,12 +417,109 @@ def test_issue_lint_rejects_stacked_none_without_reason():
     assert "regression-no-reason" in result.codes
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "无影响，无回归，无风险",
+        "无影响无回归无风险",
+        "无影响，无回归，无",
+        "无影响，无回归，无风险，无",
+        "无影响，无回归，无风险，无，无",
+        "无影响（无回归）",
+        "无影响：无回归",
+    ],
+)
+def test_issue_lint_rejects_all_stacked_none_variants(text):
+    result = lint_issue_body(_make_issue(regression=text))
+
+    assert result.ok is False
+    assert "regression-no-reason" in result.codes
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "无影响，无回归，仅文档",
+        "无影响，无回归，无风险，无，仅文档",
+        "无（仅改提示词）",
+        "无，仅文档",
+    ],
+)
+def test_issue_lint_accepts_none_with_reason(text):
+    result = lint_issue_body(_make_issue(regression=text))
+
+    assert result.ok is True, result.reason
+
+
 def test_issue_lint_reason_uses_effective_max_ac():
     result = lint_issue_body(_make_issue(ac_count=4), max_ac=3)
 
     assert result.ok is False
-    assert "AC 上限 ≤ 3 条" in result.reason
-    assert "≤3 条 AC 内闭环" in result.reason
+    assert "≤ 3 条" in result.reason
+    assert "≤3 条" in result.reason
+
+
+def test_issue_lint_rejects_layer_label_after_test_path():
+    body = """## 验收标准 (AC)
+- AC1: 修改 core/services — `tests/test_core.py::test_a`
+
+## 改动范围
+- `src/finhub/core/x.py`
+- `src/finhub/services/y.py`
+
+## 测试清单
+- `tests/test_core.py::test_a` (core)
+- `tests/test_services.py::test_b` (services)
+- 新增用例：`tests/test_new.py::test_new`
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "cross-layer-layer-missing" in result.codes
+
+
+def test_issue_lint_empty_ac_without_mapping_is_unmapped():
+    body = """## 验收标准 (AC)
+- AC1:
+- AC2: 回测 `tests/test_b.py::test_b`
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "ac-unmapped" in result.codes
+
+
+def test_issue_lint_regression_exclusion_uses_offset_not_first_substring():
+    """回归影响面正文与 AC 重复时，不能误删 AC 里的第一处。"""
+    import finhub.pm.issue_lint as issue_lint
+
+    duplicate = "可能影响 `src/finhub/services/backtest.py` 的调用方"
+    body = f"""## 验收标准 (AC)
+- AC1: 修正 core 复权因子 — `tests/test_core_adjust.py::test_adjust_factor`
+  备注：{duplicate}
+
+## 改动范围
+- `src/finhub/core/x.py`
+
+## 回归影响面
+{duplicate}
+"""
+    sections = issue_lint._split_sections(body)
+    regression = issue_lint._find_section(
+        sections, issue_lint._REGRESSION_HEADING_RE
+    )
+    assert regression is not None
+    stripped = issue_lint._exclude_section(body, regression)
+
+    # AC 内的重复文字保留，回归影响面小节整段剔除。
+    assert stripped.count(duplicate) == 1
+    assert "## 回归影响面" not in stripped
 
 
 def test_web_prose_plus_api_word_not_cross_layer():

@@ -883,12 +883,12 @@ result.codes       # tuple[str, ...]，便于 CI 做稳定断言
 |---|---|---|
 | 必须有非空「验收标准 (AC)」小节 | `ac-missing` / `ac-empty` | 「验收标准」；无列表项时判空 |
 | AC 不超过 5 条 | `ac-limit` | 「AC 上限」「拆小步」；超限即视为未拆小步 |
-| 每条 AC 映射到用例或人工步骤 | `ac-unmapped` | 「无法映射」；逐条列出缺映射的 AC 序号 |
+| 每条 AC 映射到用例或人工步骤 | `ac-unmapped` | 「无法映射」；逐条列出缺映射的 AC 序号；空 AC 标题行同样参与判定 |
 | 跨层必须有测试清单 | `cross-layer-tests` | 「跨层必列测试清单」「测试文件」「新增用例落点」 |
-| 每个被改层至少一条回归用例 | `cross-layer-layer-missing` | 列出缺用例的层 |
+| 每个被改层至少一条回归用例 | `cross-layer-layer-missing` | 列出缺用例的层；层标签须在测试路径之前 |
 | 写明新增用例落点 | `cross-layer-new-test-missing` | 必须有「新增」+ `tests/...::test_...` |
 | 必须有「回归影响面」小节 | `regression-missing` / `regression-empty` | 「回归影响面」；空小节同样拒绝 |
-| 写「无」必须附理由 | `regression-no-reason` | 仅 `无` / `无影响` 不通过；`无（仅改提示词与测试）` 通过 |
+| 写「无」必须附理由 | `regression-no-reason` | 仅 `无` / `无影响` / `无回归` / `无风险` 或其堆叠不通过；`无（仅改提示词与测试）`、`无，仅文档` 通过 |
 
 一次调用会返回全部不合格项，不会在第一个错误处短路；`ok=False` 时
 `reason` 用「；」拼接，CI 可直接打印，测试可按关键词或 `codes` 断言。
@@ -898,19 +898,23 @@ result.codes       # tuple[str, ...]，便于 CI 做稳定断言
 - 标题按 Markdown `#`～`######` 切分；「验收标准」/「AC」标题下的**最外层**
   列表项计为 AC，支持 `-` / `*` / `+` / `1.` / `1、` / `AC1:`，以及
   `- [ ]` 复选框；缩进续行并入所属 AC，因此映射可写在下一行。列表项标题行
-  冒号后允许为空（如 `- AC1:`），空内容也计为一条 AC，避免漏检后放行超限单。
+  冒号后允许为空（如 `- AC1:`），空内容也计为一条 AC，避免漏检后放行超限单；
+  空 AC 若续行也没有 `tests/...::test_...` 或 `人工：` 映射，仍按 `ac-unmapped`
+  拒绝。
 - 测试映射识别 `tests/<path>::test_<name>`（含参数化 `[...]`）；人工映射识别
   `人工：` / `人工:`。嵌套的验证子项不会被误算成额外 AC。
 - 跨层判定只看改动声明：正文出现两个及以上 `src/finhub/{core,services,api,web}/`
   路径，或「涉及层 / 改动层 / 影响范围 / 涉及模块：」行声明多个层。
   **「回归影响面」小节不参与跨层判定**，避免把“可能影响 services 调用方”
-  误读为本次改 services。`web` 路径对外归并为「前端」；裸词 `web` 与业务模块名
+  误读为本次改 services；该小节按标题偏移整段剔除，正文其他位置出现相同文字
+  时不会被误删。`web` 路径对外归并为「前端」；裸词 `web` 与业务模块名
   （screener / grid / track / ops）不作为层 token。
 - 跨层测试清单标题识别「测试清单 / 受影响测试 / 测试文件 / 回归测试 /
   新增用例」；层标签与 `tests/...::test_...` 必须同一行，且层标签必须在测试
   路径之前，避免相邻层串味或 `test_api.py` 反推 api 层已覆盖。
 - 「回归影响面」会去掉标题、HTML 注释、列表符号与加粗后再判空；只写
-  `无` / `无影响` / `无回归` / `无风险`（或它们的堆叠，含句末标点）视为缺理由；
+  `无` / `无影响` / `无回归` / `无风险`（或它们的堆叠，含句末标点、括号与冒号）
+  视为缺理由；
   `无，仅文档` 这类带理由的写法放行。
 - linter 的「层」是代码分层（`core` / `services` / `api` / 前端），不是 PRD 的
   业务模块（`screener` / `grid` / `track` / `ops`）；业务模块回归覆盖由 Issue 的
@@ -946,14 +950,19 @@ Issue 已被强制拦截。
 | `test_issue_lint_accepts_cross_layer_with_per_layer_and_new_test` | 四个层各有回归用例 + 新增落点 → 通过 |
 | `test_issue_lint_reports_all_violations_in_one_pass` | 一次返回 AC 超限、无映射、无理由三类问题 |
 | `test_issue_lint_counts_ac_with_mapping_on_next_line` | AC 标题行冒号后为空、映射在下一行时仍计为一条 AC；6 条边界反证不漏检 |
+| `test_issue_lint_empty_ac_without_mapping_is_unmapped` | 空 AC 标题行且无续行映射 → `ac-unmapped`，不因内容为空而跳过 |
 | `test_issue_lint_detects_cross_layer_from_layer_declaration` | 「涉及层：core、services」可触发跨层并要求逐层测试清单 |
 | `test_issue_lint_ignores_layer_declaration_with_none` | 「涉及层：无」不触发跨层 |
-| `test_issue_lint_ignores_business_module_names_in_layer_declaration` | 业务模块名（screener/backtest）不被当作层 token |
+| `test_issue_lint_ignores_business_module_names_in_layer_declaration` | 「涉及模块：core、screener、backtest」只识别 core 一层，业务模块名不参与层判定 |
 | `test_issue_lint_requires_new_test_inside_test_list_section` | 「新增用例」只写在回归影响面不满足跨层新增落点 |
 | `test_issue_lint_does_not_borrow_test_ref_from_next_layer` | 下一行的测试引用不能补上一层的缺用例 |
+| `test_issue_lint_rejects_layer_label_after_test_path` | 层标签写在 `tests/...` 之后不算该层已覆盖，仍报 `cross-layer-layer-missing` |
 | `test_issue_lint_does_not_treat_regression_section_as_cross_layer` | 回归影响面提到 services/api 路径不触发跨层 |
+| `test_issue_lint_regression_exclusion_uses_offset_not_first_substring` | 回归影响面文字与 AC 重复时按偏移整段剔除，不误删 AC 中的第一处 |
 | `test_issue_lint_rejects_stacked_none_without_reason` | 「无影响，无回归」这类堆叠仍视为缺理由 |
-| `test_issue_lint_reason_uses_effective_max_ac` | `max_ac=3` 时 reason 同步写「≤3 条」而非硬编码 5 |
+| `test_issue_lint_rejects_all_stacked_none_variants` | 7 种「无 / 无影响 / 无回归 / 无风险」堆叠变体（含括号、冒号写法）全部拒绝 |
+| `test_issue_lint_accepts_none_with_reason` | 4 种带理由写法（含「无，仅文档」「无（仅改提示词）」）全部放行 |
+| `test_issue_lint_reason_uses_effective_max_ac` | `max_ac=3` 时 reason 同步写「≤ 3 条」与「≤3 条」，不再硬编码 5 |
 | `test_web_prose_plus_api_word_not_cross_layer` | 裸词 web/api 的散文描述不触发跨层 |
 | `test_fenced_checkboxes_without_ac_heading_do_not_count` | 无 AC 标题时围栏内复选框不被当作 AC |
 | `test_subheading_regression_not_counted_as_ac` | `### 回归影响面` 子标题内容不误算进 AC |
