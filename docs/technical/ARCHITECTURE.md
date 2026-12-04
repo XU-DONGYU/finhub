@@ -183,6 +183,11 @@ finhub/
 {"ok": false, "error": {"code": "NOT_FOUND", "message": "..."}}
 ```
 
+参数校验失败统一由 `api/app.py` 的 `RequestValidationError` 处理器映射为 400
+`INVALID_ARGUMENT`：`message` 用中文指出第一个不合法字段（如「代码不能为空」），
+不把 Pydantic `errors()` 的 `type`/`loc`/`input`/`ctx` 或原始结构放进 `detail`。
+查询参数、路径参数、请求体与非法 JSON 共用这条出口。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/health` | 存活 + DB + 最近任务 |
