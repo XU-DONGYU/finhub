@@ -150,18 +150,30 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 | `stop_loss_pct` | `0 ~ 50` | 破网止损百分比；`0` 关闭 |
 | `max_positions` | `>= 0` | `0` 表示不限制 |
 | `slippage_pct` | `0 ~ 10` | 单边滑点百分比；`0` 关闭 |
-| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；默认 `9.9`，`0` 关闭 |
+| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；默认 `9.9`，`0` 关闭。上限 50 覆盖主板 10%、科创板/创业板 20%、北交所 30% 及历史特殊标的，留出余量 |
 | `stamp_tax_pct` / `transfer_fee_pct` | `0 ~ 1` | 卖出印花税 / 双边过户费百分比；`null` 用标的默认，ETF/可转债传 `0` |
-| `lower` / `upper` | `> 0` | 可选网格上下限 |
+| `lower` / `upper` | `>= 0.001` | 可选网格上下限；覆盖股票 0.01、ETF/可转债 0.001 的最小变动单位，`0.0005` 会被拒绝 |
 | `start` / `end` | `YYYY-MM-DD` | 可选，`start <= end` 由 service 再校验 |
 
 `/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、
 `k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、
-`in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days >= 0`、
+`in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days 0 ~ 100000`、
 `n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`。
+`/backtest5m/report` 的 `ReportRequest` 继承 `RunRequest`，因此 `k`、`stop_loss_pct` 等
+边界同样生效。
 
-T+1、一字板涨跌停、停牌（`volume<=0`）不是请求参数，而是执行引擎按逐 bar 数据判断的规则；
-对应黄金用例见 `tests/test_backtest5m_rules.py`。
+T+1、一字板涨跌停、停牌（`volume<=0`）不是请求参数，而是执行引擎按逐 bar 数据判断的规则。
+PRD §2.2 验收项与 `tests/test_backtest5m_rules.py` 黄金用例的映射：
+
+| PRD 规则 | 黄金用例 |
+|---|---|
+| T+1 当日买入次日才可卖 | `test_same_day_buy_cannot_be_sold` |
+| 一字板跌停不撮合 | `test_limit_locked_bar_is_not_matched` |
+| 一字板涨停不卖出 | `test_limit_up_locked_bar_is_not_sold` |
+| 一字板跌停阻断止损清仓 | `test_limit_down_locked_flat_bar_blocks_stop_liquidation` |
+| 停牌 `volume<=0` 不成交 | `test_zero_volume_suspended_bar_does_not_trade` |
+| 停牌不触发止损清仓 | `test_zero_volume_bar_blocks_stop_liquidation` |
+| 滑点 / 止损 / 印花税 / 过户费 | `test_slippage_moves_buy_and_sell_fills`、`test_limit_down_blocks_open_stop_liquidation`、`test_etf_sell_has_zero_stamp_tax_and_transfer_fee` |
 
 返回 `context/config/summary/equity/trades`；`summary` 含总收益、年化、最大回撤、Sharpe、
 Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_engine` 标记指标口径：

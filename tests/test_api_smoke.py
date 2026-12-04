@@ -230,7 +230,9 @@ def test_business_invalid_argument_keeps_detail(client):
     ("min_fee", -1, "最低佣金"),
     ("max_positions", -1, "最大持仓数"),
     ("lower", 0, "区间下限"),
+    ("lower", 0.0005, "区间下限"),
     ("upper", -1, "区间上限"),
+    ("upper", 0.0005, "区间上限"),
 ])
 def test_backtest5m_boundary_params_are_friendly(client, field, value, fragment):
     r = client.post(
@@ -248,6 +250,7 @@ def test_backtest5m_boundary_params_are_friendly(client, field, value, fragment)
     ("window_days", 19, "滚动窗口天数"),
     ("in_sample_ratio", 1.0, "样本内比例"),
     ("min_oos_days", -1, "最少样本外天数"),
+    ("min_oos_days", 100_001, "最少样本外天数"),
     ("n_trials", 0, "试验次数"),
     ("startup_trials", 0, "预热试验次数"),
 ])
@@ -260,15 +263,18 @@ def test_backtest5m_plateau_boundary_params_are_friendly(client, field, value, f
     assert fragment in r.json()["error"]["message"]
 
 
-def test_backtest5m_stop_losses_item_boundary(client):
+@pytest.mark.parametrize("stop_losses,fragment", [
+    ([-1], "破网止损列表第 1 项"),
+    ([0, -1], "破网止损列表第 2 项"),
+    ([], "破网止损列表至少需要 1 项"),
+])
+def test_backtest5m_stop_losses_item_boundary(client, stop_losses, fragment):
     r = client.post(
         "/api/v1/backtest5m/plateau",
-        json={"code": "600000", "stop_losses": [-1]},
+        json={"code": "600000", "stop_losses": stop_losses},
     )
     _assert_friendly_validation_error(r)
-    message = r.json()["error"]["message"]
-    assert "破网止损列表第 1 项" in message
-    assert "大于等于 0" in message
+    assert fragment in r.json()["error"]["message"]
 
 
 def test_zero_percentage_rules_are_valid_disabled_values():
@@ -289,3 +295,37 @@ def test_zero_percentage_rules_are_valid_disabled_values():
     etf = RunRequest(code="510300", stamp_tax_pct=0, transfer_fee_pct=0)
     assert etf.stamp_tax_pct == 0
     assert etf.transfer_fee_pct == 0
+
+
+def test_zero_rules_reach_service_end_to_end(client):
+    """0 值必须穿过 API 校验进入 service，而不是被校验层二次拦截。"""
+    r = client.post(
+        "/api/v1/backtest5m/run",
+        json={
+            "code": "600000",
+            "price_limit_pct": 0,
+            "stop_loss_pct": 0,
+            "slippage_pct": 0,
+            "stamp_tax_pct": 0,
+            "transfer_fee_pct": 0,
+        },
+    )
+    assert r.status_code == 400
+    # 无本地 5m 缓存时由 service 返回 HTTPException(detail=...)，不是校验层信封。
+    assert "detail" in r.json()
+    assert "参数校验失败" not in r.json()["detail"]
+
+
+def test_report_request_inherits_run_constraints():
+    from pydantic import ValidationError
+
+    from finhub.backtest5m.router import ReportRequest
+
+    with pytest.raises(ValidationError):
+        ReportRequest(code="600000", k=0)
+    with pytest.raises(ValidationError):
+        ReportRequest(code="600000", stop_loss_pct=-1)
+
+    valid = ReportRequest(code="600000")
+    assert valid.engine == "auto"
+    assert valid.max_trades == 200
