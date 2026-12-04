@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -87,6 +88,7 @@ def test_user_guide_contains_concurrent_run_script():
         "post_with_backoff",
         "backtest5m/ensure",
         "max_workers=4",
-        "4~8",
     ):
         assert token in text, f"USER_GUIDE.md 缺少并发验证脚本要素：{token}"
+    # 文案可能写成「4~8」「4-8」「4 到 8」，只约束数字区间语义。
+    assert re.search(r"4\s*[~\-到至]\s*8", text), "USER_GUIDE.md 缺少 4~8 路并发口径"

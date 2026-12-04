@@ -1,7 +1,8 @@
 """#70 / #54：4~8 路并发回测与 ensure 串行锁的可复跑证据。
 
 不访问真实网络：并发用例用可注入 session 模拟 429 后重试；
-ensure 用例直接占用进程内锁，验证重复请求在进入补数前被拒绝。
+ensure 用例直接占用进程内锁，验证重复请求在进入补数前被拒绝；
+另有上游失败（503）后锁释放、可再次进入补数的异常路径断言。
 """
 from __future__ import annotations
 
@@ -80,6 +81,7 @@ def test_parallel_run_endpoint_handles_4_and_8_workers(monkeypatch, workers):
     guard = threading.Lock()
     active = 0
     max_active = 0
+    barrier_failures: list[str] = []
 
     def fake_run_single(code, params=None, *, path=None):
         nonlocal active, max_active
@@ -87,7 +89,14 @@ def test_parallel_run_endpoint_handles_4_and_8_workers(monkeypatch, workers):
             active += 1
             max_active = max(max_active, active)
         try:
-            barrier.wait()
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                # 把「并发未达预期」转成可读断言，而不是裸 BrokenBarrierError。
+                with guard:
+                    barrier_failures.append(
+                        f"{workers} 路请求未能在 10s 内全部到达并发屏障"
+                    )
             return {"code": code, "k": params.get("k") if params else None}
         finally:
             with guard:
@@ -106,6 +115,7 @@ def test_parallel_run_endpoint_handles_4_and_8_workers(monkeypatch, workers):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         responses = list(pool.map(call, range(workers)))
 
+    assert not barrier_failures, "并发未达预期：" + "；".join(barrier_failures)
     assert [response.status_code for response in responses] == [200] * workers
     assert all(response.json()["ok"] is True for response in responses)
     assert max_active == workers, "请求必须在处理阶段真实并发，而不是串行排队"
@@ -170,3 +180,34 @@ def test_ensure_endpoint_serializes_concurrent_requests(monkeypatch):
         third = client.post("/api/v1/backtest5m/ensure", json={"code": "600000"})
     assert third.status_code == 200
     assert _BlockingRepository.created == 2, "锁释放后应允许新的补数任务"
+
+
+def test_ensure_returns_503_when_upstream_unavailable_and_releases_lock(monkeypatch):
+    """上游失败时 ensure 返回 503，且锁必须释放，后续请求可再次进入补数。"""
+
+    class _FailingRepository:
+        created = 0
+
+        def __init__(self):
+            type(self).created += 1
+
+        def get_bars(self, code, frequency, start, end):
+            raise RuntimeError("baostock timeout")
+
+    monkeypatch.setattr(backtest_api, "IntradayRepository", _FailingRepository)
+    app = create_app()
+
+    with TestClient(app) as client:
+        first = client.post("/api/v1/backtest5m/ensure", json={"code": "600000"})
+        second = client.post("/api/v1/backtest5m/ensure", json={"code": "600000"})
+
+    assert first.status_code == 503
+    assert first.json()["error"]["code"] == "DATA_UNAVAILABLE"
+    # 第二次仍是 503（真的进入补数后才失败），而不是锁占用的 400；
+    # 这是「异常路径也必须 finally 释放锁」的可复跑证据。
+    assert second.status_code == 503
+    assert second.json()["error"]["code"] == "DATA_UNAVAILABLE"
+    assert second.json()["error"]["code"] != "INVALID_ARGUMENT"
+    assert _FailingRepository.created == 2, "锁释放后第二个请求应再次构造补数仓库"
+    assert backtest_api._ENSURE_LOCK.acquire(blocking=False), "ensure 异常后锁未释放"
+    backtest_api._ENSURE_LOCK.release()

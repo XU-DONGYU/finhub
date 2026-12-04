@@ -185,6 +185,7 @@ def test_prd_rule_tests_exist_in_rules_suite():
         ("tests/test_backtest5m_rules.py", "test_zero_volume_bar_blocks_stop_liquidation"),
         ("tests/test_backtest5m_rules.py", "test_missing_volume_field_keeps_legacy_matching"),
         ("tests/test_backtest5m_concurrent.py", "test_ensure_endpoint_serializes_concurrent_requests"),
+        ("tests/test_backtest5m_concurrent.py", "test_ensure_returns_503_when_upstream_unavailable_and_releases_lock"),
     ],
 )
 def test_key_evidence_is_listed_in_canonical_table(filename, name):

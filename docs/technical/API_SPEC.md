@@ -223,6 +223,9 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 「已有回测数据补数任务在运行，请稍后重试」。锁只在单个 uvicorn 进程内有效；
 多 worker 部署时不同进程不会共享该锁。并发请求串行化与释放后可再次补数的语义见
 `docs/technical/ARCHITECTURE.md` §9.1 的 ensure 并发条目。
+上游失败（`NoDataError` / `RuntimeError`）返回 503 `DATA_UNAVAILABLE`；异常路径
+同样在 `finally` 释放锁，后续请求可再次进入补数，不会被误报为 400 锁占用
+（`tests/test_backtest5m_concurrent.py::test_ensure_returns_503_when_upstream_unavailable_and_releases_lock`）。
 
 空库冷启动的并发验证可运行 `python scripts/verify_concurrency.py --workers 4 --tasks 6`：
 脚本先读 `/backtest5m/options`，`codes` 为空时串行调用一次 `ensure`；`ensure` 返回

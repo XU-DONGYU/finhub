@@ -287,6 +287,20 @@ def k_values(start: float = 0.5, end: float = 1.5, step: float = 0.05) -> list[f
     return values
 
 
+def _split_window_days(window_days: int, in_sample_ratio: float) -> tuple[int, int]:
+    """把滚动窗口切成（样本内, 样本外）天数。
+
+    ``min_oos_days=0`` 只关闭「最低累计覆盖」检查，不改变窗口切分口径：
+    样本内/样本外都必须至少 1 天，否则 ``_rolling_windows`` 会生成零长度
+    样本外窗口（步长也为 0）。这个守卫与 ``min_oos_days`` 无关。
+    """
+    in_sample_days = round(window_days * in_sample_ratio)
+    oos_days = window_days - in_sample_days
+    if in_sample_days <= 0 or oos_days <= 0:
+        raise BacktestError("窗口切分结果不合法：样本内/样本外天数必须大于 0")
+    return in_sample_days, oos_days
+
+
 def resolve_plateau_params(params: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """校验并补全参数高原配置。"""
     raw = _mapping(params)
@@ -335,10 +349,9 @@ def resolve_plateau_params(params: Mapping[str, Any] | None = None) -> dict[str,
     for stop in out["stop_losses"]:
         if stop < 0 or stop > 50:
             raise BacktestError(f"破网止损必须在 0~50% 之间，收到：{stop}")
-    in_sample_days = round(out["window_days"] * out["in_sample_ratio"])
-    oos_days = out["window_days"] - in_sample_days
-    if in_sample_days <= 0 or oos_days <= 0:
-        raise BacktestError("窗口切分结果不合法：样本内/样本外天数必须大于 0")
+    in_sample_days, oos_days = _split_window_days(
+        out["window_days"], out["in_sample_ratio"]
+    )
     out["in_sample_days"] = in_sample_days
     out["oos_days"] = oos_days
     out["k_values"] = k_values(out["k_start"], out["k_end"], out["k_step"])

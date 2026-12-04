@@ -419,3 +419,59 @@ $ python -m pytest
 - 不修改 `.github/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
 - 生产 `.github/workflows/agent-dev-conflict.yml` 仍未接线；需维护者按
   `docs/technical/ARCHITECTURE.md` §12.7 接入后能力才在生产路径生效。
+
+---
+
+## PR #102 — `test(docs): close issue #94 QA evidence and concurrency gaps`（第 1/3 轮返工）
+
+**结论**：QA 阻断项 B1 与可测性缺口 G1/G2/G3、文档 D1/D2 已处理。
+原 `tests/static/` 下的证据链用例已合并进 `tests/test_docs_evidence.py`，
+并保留「关键证据必须在 §9.1 表内」守卫；旧文件路径在 `docs/`、`.agents/`、
+`scripts/` 中均无残留引用。
+
+### 返工点
+
+| 项 | 处理 |
+|---|---|
+| B1 旧路径 / 关键守卫 | 在 `docs/`、`.agents/`、`scripts/` 中检索原 static 证据文件路径无输出；新文件保留 `test_key_evidence_is_listed_in_canonical_table`，覆盖 `growth_board_default_limit` / `router_defaults_match_service_constants` / `transfer_fee_is_not_charged_on_stamp_tax` 三个原锚点，并新增 ensure 503 锚点 |
+| G1 ensure 503 | 新增 `test_ensure_returns_503_when_upstream_unavailable_and_releases_lock`：真实 `create_app()` + 失败仓库，两次请求均返回 503 `DATA_UNAVAILABLE`（第二次不是锁占用的 400），且锁可再次 `acquire` |
+| G2 `min_oos_days=0` | 抽出 `service._split_window_days` 窗口切分守卫；新增 `test_min_oos_days_zero_still_requires_one_oos_day`，断言边界窗口（20 天 / 0.95）仍切出 1 天样本外，并直接拒绝 0 天样本外 |
+| G3 barrier 超时 | `BrokenBarrierError` 转为聚合的可读断言「并发未达预期」，不再裸抛 |
+| D1 快速复跑 | `backtest5m.md` 的 pytest 命令块补入 `tests/static/test_docs_consistency.py` |
+| D2 文案脆断言 | USER_GUIDE 的 `4~8` 改为 `re.search(r"4\s*[~\-到至]\s*8")`，兼容「4-8」「4 到 8」 |
+
+### 覆盖率（全量 `coverage run --branch`，源文件口径）
+
+```text
+$ coverage report --include='src/finhub/*'
+TOTAL   10672 stmts   1731 miss   3562 branch   594 partial   81%
+
+关键模块：
+src/finhub/api/routers/backtest.py    35 stmts    3 miss    4 branch    0 partial   92%
+src/finhub/backtest5m/service.py     602 stmts  135 miss  228 branch   57 partial   73%
+src/finhub/utils/retry.py             80 stmts    5 miss   26 branch    5 partial   91%
+```
+
+同一轮覆盖率数据若包含 `tests/`、`scripts/`，TOTAL 为 88%；上表为
+`--include='src/finhub/*'` 的源文件口径，不改变仓库既有覆盖率阈值。
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -q
+exit 0（等价单 -q 输出：1125 passed, 1 skipped）
+
+$ python -m pytest tests/test_docs_evidence.py tests/test_backtest5m_concurrent.py \
+    tests/test_config_defaults.py tests/test_fees.py tests/static/test_docs_consistency.py -q
+37 passed
+```
+
+### 边界
+
+- 不修改 `.github/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
+- `min_oos_days=0` 只关闭最低累计覆盖；窗口切分仍由 `_split_window_days` 保证
+  样本内/样本外各 ≥1 天，避免 `_rolling_windows` 以 0 为步长。
+- ensure 的进程内锁语义不变：多 worker 部署时不同进程不共享该锁。

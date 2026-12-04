@@ -602,7 +602,8 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 ```bash
 python -m pytest tests/test_backtest5m_limit_pct.py tests/test_config_defaults.py \
   tests/test_fees.py tests/unit/test_backoff.py tests/test_backtest5m_concurrent.py \
-  tests/test_backtest5m_rules.py tests/test_docs_evidence.py -q
+  tests/test_backtest5m_rules.py tests/test_docs_evidence.py \
+  tests/static/test_docs_consistency.py -q
 ```
 
 ## 口径对齐（2026-12-04 复核）
