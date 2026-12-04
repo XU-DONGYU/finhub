@@ -1,0 +1,65 @@
+name: Close Linked Issues on Merge
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [ main ]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  close-linked-issues:
+    if: github.event.pull_request.merged == true && github.actor == github.repository_owner
+    name: Auto-Close Linked Issues
+    runs-on: ubuntu-latest
+    steps:
+      - name: Extract and close linked OPEN issues
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, json
+
+          pr_num = os.environ["PR_NUM"]
+          head_ref = os.environ.get("HEAD_REF", "")
+          title = os.environ.get("PR_TITLE", "")
+          body = os.environ.get("PR_BODY", "")
+
+          candidates = set()
+          for m in re.finditer(r"issue-(\d+)", head_ref, re.IGNORECASE):
+              candidates.add(m.group(1))
+          for text in (title, body):
+              for m in re.finditer(r"(?:closes|fixes|resolves)\s+#(\d+)", text, re.IGNORECASE):
+                  candidates.add(m.group(1))
+              for m in re.finditer(r"\(#(\d+)\)\s*$", text.strip()):
+                  candidates.add(m.group(1))
+
+          if not candidates:
+              print("[INFO] 未在分支名或 PR 标题/正文中发现关联 Issue。")
+              raise SystemExit(0)
+
+          for num in sorted(candidates, key=int):
+              res = subprocess.run(
+                  ["gh", "issue", "view", num, "--json", "number,state,title"],
+                  capture_output=True, text=True
+              )
+              if res.returncode != 0:
+                  print(f"[SKIP] #{num} 不是有效 Issue（可能是 PR 编号）。")
+                  continue
+              info = json.loads(res.stdout)
+              if info.get("state") != "OPEN":
+                  print(f"[SKIP] Issue #{num} 已处于 {info.get('state')} 状态。")
+                  continue
+              subprocess.run(["gh", "issue", "edit", num, "--remove-label", "in-progress"], check=False)
+              subprocess.run(
+                  ["gh", "issue", "close", num, "--comment", f"已随 PR #{pr_num} 合入 main，自动关闭。"],
+                  check=True,
+              )
+              print(f"[OK] 已自动关闭 Issue #{num}。")
+          PY
