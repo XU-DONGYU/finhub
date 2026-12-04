@@ -29,6 +29,10 @@ db/ (数据库模块)        SQLite(WAL) + Repository + UnitOfWork + 迁移 + �
 
 依赖方向只允许向下：`web → api → services → core → parsing/sources → db`。
 
+`utils/` 是独立于运行时依赖链的客户端/脚本工具包（当前只有 `retry.py`），只依赖
+Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
+`web/api/services/core/parsing/sources/db` 引用，因此不会形成分层反向依赖。
+
 > 架构图左列自上而下与上面这段分层一一对应（显示 → 接口 → 应用 → 核心 → 适配 → 解析 → 数据）；
 > `backtest5m/` 是独立包，不在主依赖链上，在图中右列中部单独绘制。
 `core` 不导入 FastAPI、requests、sqlite3；`api` 不写 SQL；`web` 不复制业务公式。
@@ -66,6 +70,8 @@ finhub/
 │  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
+│  ├─ utils/
+│  │  └─ retry.py          # 客户端 429/5xx/超时退避（Retry-After + 指数退避 + 抖动）
 │  ├─ db/
 │  │  ├─ schema.sql        # 全部 DDL（唯一事实来源；作为 package-data 随安装包分发）
 │  │  ├─ connection.py     # 连接、PRAGMA、事务、备份
@@ -207,6 +213,18 @@ finhub/
 `_instrument_trade_rules()` 推导真实板块阈值（主板/普通 ETF 9.9%、创业板/科创板/
 科创 ETF/可转债 19.9%、北交所 29.9%），并回填到响应的 `context/config`；显式传
 `0` 仍关闭涨跌停判断。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
+
+5 分钟回测的进程内任务边界：`api/routers/backtest.py::_ENSURE_LOCK` 保证
+`POST /backtest5m/ensure` 同一时刻只跑一个补数任务，重复请求返回 400
+「已有回测数据补数任务在运行，请稍后重试」；`backtest5m/router.py::_HEAVY_BACKTEST_LOCK`
+由 `/backtest5m/plateau` 与 `/backtest5m/optimize` 共用，重复请求返回 409
+「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。两把锁都是
+`threading.Lock`，只在单个 uvicorn 进程内有效；多 worker 部署必须由外部脚本串行化。
+
+客户端遇到 429/5xx/超时使用 `finhub/utils/retry.py::post_with_backoff`：只重试
+429/5xx/超时，不重试 400/403/404/409；有 `Retry-After` 时等待
+`min(30, Retry-After) + 0~0.5s` 抖动，否则按 `1/2/4/8s` 指数退避、单次上限 30s、
+带 0~0.5s 抖动，最多尝试 5 次。该工具不属于服务端运行链路。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

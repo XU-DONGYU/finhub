@@ -121,11 +121,13 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 返回可用代码、缓存覆盖区间、5m/日线 bar 数、默认参数与限制说明：
 
 ```json
-{"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true}}
+{"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true,"cache_path":"/srv/finhub/data/intraday.sqlite3","message":null}}
 ```
 
-缓存缺失/不可读或没有达到 `min_bars_5m=2000` 的标的时，`codes=[]`、HTTP 仍为 200。
-`message` 除说明原因与当前探测路径外，必须给出可直接复制执行的恢复步骤：
+`cache_path` 是实际解析到的缓存路径（`FINHUB_INTRADAY_CACHE` > cwd `data/` > 项目根 `data/`），
+`cache_available` 表示文件是否存在且可读。缓存缺失/不可读或没有达到 `min_bars_5m=2000`
+的标的时，`codes=[]`、HTTP 仍为 200。`message` 除说明原因与当前探测路径外，必须给出
+可直接复制执行的恢复步骤：
 
 - 环境变量路径示例：`FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3`；
 - 串行补数请求示例：
@@ -205,6 +207,11 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 该接口**不会**被独立回测页或 CLI 自动调用；页面/`/run` 在缓存缺失时直接失败并
 列出已有缓存代码，由运维显式决定是否补数。对应地，`/run` 不会自动下载。
 
+`ensure` 在应用进程内用 `threading.Lock`（`api/routers/backtest.py::_ENSURE_LOCK`）互斥：
+同一时刻只允许 1 个补数任务，重复请求返回 400 `INVALID_ARGUMENT`，message 为
+「已有回测数据补数任务在运行，请稍后重试」。锁只在单个 uvicorn 进程内有效；
+多 worker 部署时不同进程不会共享该锁。
+
 ### `POST /backtest5m/plateau`
 
 滚动窗口参数高原：k × 破网止损扫描，样本内选参、样本外验证、最终锁定参数盲测。
@@ -225,6 +232,10 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 
 数据不足时返回 400，并明确提示当前 5 分钟 bar 数 / 所需 bar 数；长历史缓存通常只覆盖
 `600000/601398/002026/002541/300888`。
+
+`/plateau` 与 `/optimize` 共用 `backtest5m/router.py::_HEAVY_BACKTEST_LOCK`：同一进程内
+同一时刻只允许 1 个重任务，重复请求返回 409，detail 为
+「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。该锁同样只在单进程内有效。
 
 ### `POST /backtest5m/optimize`
 
@@ -252,6 +263,19 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤曲线、月度热力），
 否则 `engine="builtin"` 并在 `warnings` 说明回退原因。
 默认写到 `<数据目录>/reports/backtest5m-<code>-<start>-<end>.html`，下载接口对文件名做白名单校验。
+
+### 客户端 429/5xx 退避（`finhub/utils/retry.py`）
+
+入口限流（nginx `10r/s`、`burst=30`、`limit_conn 20`）返回 429 时，客户端应使用
+`finhub/utils/retry.py::post_with_backoff` 或同口径逻辑：
+
+- 只重试 `429`、`5xx` 与超时；`400/403/404/409` 立即返回；
+- 有 `Retry-After` 时等待 `min(30, Retry-After) + 0~0.5s` 抖动；
+- 无该响应头时按 `1s → 2s → 4s → 8s` 指数退避，单次上限 30s，同样加 0~0.5s 抖动；
+- 最多尝试 5 次（含首次请求）；达到上限后返回最后一个 HTTP 响应，超时则抛出。
+
+`post_with_backoff` 支持注入 `session` / `sleep` / `jitter`，便于离线测试，不参与
+服务端运行链路。
 
 ## 主力追踪
 

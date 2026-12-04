@@ -447,6 +447,24 @@ quantstats 未安装或生成异常时自动回退内置渲染（`engine="builti
 权益曲线与回撤曲线（inline SVG）、月度收益热力表、最近 200 笔成交明细与口径说明；
 **不引用任何 CDN/外链**，可离线打开。
 
+### 6.6 并发边界与客户端退避
+
+- `GET /backtest5m/options` 返回 `data.cache_path`（实际解析路径）与
+  `data.cache_available`（文件是否存在且可读）；`codes=[]` 时 `message` 说明补缓存
+  或设置 `FINHUB_INTRADAY_CACHE`。该接口只读，不会下载。
+- `POST /backtest5m/ensure` 由应用层 `api/routers/backtest.py::_ENSURE_LOCK` 做进程内互斥，
+  同一时刻只允许 1 个补数任务；重复请求返回 400，message 为
+  「已有回测数据补数任务在运行，请稍后重试」。
+- `POST /backtest5m/plateau` 与 `/backtest5m/optimize` 共用
+  `backtest5m/router.py::_HEAVY_BACKTEST_LOCK`，同一时刻只允许 1 个重任务；重复请求
+  返回 409，detail 为「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。
+- 以上都是 `threading.Lock`，只在**单进程**内生效；多 worker 必须由外部脚本串行化，
+  或只保留一个 worker 负责补数。
+- 客户端被 nginx 限流返回 429 时，使用 `finhub/utils/retry.py::post_with_backoff`：
+  只重试 429/5xx/超时；有 `Retry-After` 时等待 `min(30, Retry-After) + 0~0.5s` 抖动，
+  否则 1s→2s→4s→8s 指数退避、单次上限 30s、带 0~0.5s 抖动，最多 5 次；
+  400/403/404/409 不重试。
+
 ---
 
 ## 7. 测试
@@ -461,6 +479,11 @@ python -m pytest tests -q
 
 - 代码归一化、路径缺失/表结构错误、区间过滤、`min_bars` 过滤、只读独立性
   （AST 扫描：顶层禁止 import `finhub.*` 与非标准库模块，可选依赖必须延迟导入）；
+- 缓存路径优先级（`FINHUB_INTRADAY_CACHE` > cwd `data/` > 项目根 `data/`）、
+  `close<=0` / `high<low` 行跳过、`volume<=0` 原样保留供引擎识别停牌；
+- 进程内任务锁：`ensure` 重复请求 400、`plateau` / `optimize` 共用锁重复请求 409；
+- 客户端退避 `finhub/utils/retry.py`：429/5xx/超时重试矩阵、指数序列封顶、
+  `Retry-After` 优先与封顶、抖动范围、最多 5 次；
 - T+1 当日不可卖、次日跳空卖出、现金约束、最低佣金/印花税、滑点双边、
   `max_positions`、破网止损 + T+1 次日清仓、权益恒等式、指标聚合；
 - **A 股规则黄金用例**（`test_backtest5m_rules.py`）：T+1、万 2.5/最低 5 元佣金、

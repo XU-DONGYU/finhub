@@ -133,3 +133,20 @@ def test_run_uncached_code_fails_with_cached_code_list(tmp_path, monkeypatch, no
     assert "缓存中没有 sz.000001 的 5 分钟数据" in detail
     assert "sh.600000" in detail, "失败信息必须回显缓存里已有哪些代码"
     assert not (tmp_path / "downloads").exists()
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/v1/backtest5m/plateau", "/api/v1/backtest5m/optimize"],
+)
+def test_heavy_endpoints_missing_cache_do_not_download(
+    tmp_path, monkeypatch, no_download, path
+):
+    missing = tmp_path / "missing-intraday.sqlite3"
+    monkeypatch.setenv(data.ENV_CACHE, str(missing))
+
+    response = _client().post(path, json={"code": "000001", "n_trials": 1})
+
+    assert response.status_code == 400
+    assert "缓存不存在" in response.json()["detail"]
+    assert not missing.exists(), "回测/寻优不应创建缓存文件，也不应触发补数"

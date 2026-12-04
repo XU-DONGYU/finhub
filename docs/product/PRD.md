@@ -18,5 +18,5 @@
 
 - 5 分钟回测只读本地 `intraday.sqlite3`，缓存缺失时 `/run` 不自动下载；运维应通过 `POST /api/v1/backtest5m/ensure` 串行预热，单进程同一时刻只允许 1 个补数任务。
 - 经 nginx 的单 IP 入口限制为 `10r/s`、`burst=30`、`limit_conn 20`，超出返回 429；应用层无全局并发配额，但 `ensure` / `plateau` / `optimize` 有进程内单任务锁，单进程建议 4~8 路并发。
-- 客户端收到 429 应尊重 `Retry-After`，否则按指数退避（1s→2s→4s→8s，上限 30s，带抖动）重试；只重试 429/5xx/超时，不重试 400/403/404/409。
+- 客户端收到 429 应尊重 `Retry-After`：等待 `min(30, Retry-After) + 0~0.5s 抖动`；没有该头时按指数退避（1s→2s→4s→8s，单次上限 30s，同样加 0~0.5s 抖动），最多 5 次。只重试 429/5xx/超时，不重试 400/403/404/409；参考实现见 `finhub/utils/retry.py` 的 `post_with_backoff`。
 - 手册第 4 节已补齐 `FINHUB_INTRADAY_CACHE` 路径、`bars` 字段、串行预热脚本与退避示例，并清理过时的 #40 校验原文提示（#57）。
