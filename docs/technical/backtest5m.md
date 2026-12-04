@@ -137,7 +137,8 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 - 涨跌停：`price_limit_pct`（默认 9.9，0=关闭）> 0 时，若某根 bar 高开低收完全走平
   （`high == low`）且相对**前一交易日收盘**涨跌幅达到阈值，视为一字板锁死，该 bar 不撮合，
   计入 `limit_locked_bars` / `limit_locked_days`；主板 10%、创业板/科创板 20%、ST 5%；
-- 停牌/无成交：`volume <= 0` 的 bar 只记录权益，不撮合买卖；复牌后的 bar 恢复正常撮合；
+- 停牌/无成交：`volume <= 0` 的 bar 只记录权益，不撮合买卖，也不会触发止损清仓；
+  复牌后的 bar 恢复正常撮合；`volume` 字段缺失时按正常 bar 处理，兼容历史调用方；
 - 现金约束：买入必须由可用现金支付，不足则跳过并计入 `skipped_buys`；
 - 佣金：`max(金额 × fee%, min_fee)`；卖出另计印花税 `0.05%`（2023-08-28 后税率）；
 - 滑点：买入 `成交价 × (1 + slippage%)`，卖出 `× (1 - slippage%)`，双边；
@@ -454,8 +455,8 @@ python -m pytest tests -q
 - T+1 当日不可卖、次日跳空卖出、现金约束、最低佣金/印花税、滑点双边、
   `max_positions`、破网止损 + T+1 次日清仓、权益恒等式、指标聚合；
 - **A 股规则黄金用例**（`test_backtest5m_rules.py`）：T+1、万 2.5/最低 5 元佣金、
-  卖出 0.05% 印花税、一字板涨跌停不撮合、双边滑点、`volume=0` 停牌不撮合、
-  跳空止损与滑点同时生效且费用只计一次；`scripts/crosscheck_rules.py`
+  卖出 0.05% 印花税、一字板涨跌停不撮合、双边滑点、`volume=0` 停牌不撮合且阻断止损清仓、
+  `volume` 缺失兼容、跳空止损与滑点同时生效且逐笔费用只计一次；`scripts/crosscheck_rules.py`
   可独立运行同一组用例并接 CI；
 - 单次回测只用窗口前日线（把未来日线改成极端值，结果必须完全不变）；
 - 参数高原窗口切分、样本内/样本外不重叠、盲测段预留、cells/folds/locked/

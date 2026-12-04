@@ -91,7 +91,7 @@ finhub/
 │  ├─ backtest5m/          # 独立 5 分钟历史回测（不 import core/services/sources/web）
 │  │  ├─ data.py           # 只读 SQLite 5m/daily 缓存
 │  │  ├─ grid.py           # 独立区间/ATR/等比网格
-│  │  ├─ engine.py         # T+1、费用、印花税、涨跌停、滑点、止损、权益
+│  │  ├─ engine.py         # T+1、费用、印花税、涨跌停、停牌、滑点、止损、权益
 │  │  ├─ metrics.py        # 收益/回撤/Sharpe/Calmar/胜率
 │  │  ├─ optimizer.py      # optuna TPE 参数搜索（缺包退化网格）
 │  │  ├─ report.py         # 自包含 HTML 绩效报告（可选 quantstats）
@@ -227,11 +227,15 @@ finhub/
   ```bash
   python -m pytest -q tests/test_packaging.py
   ```
-  该测试真实构建 wheel 与 sdist，校验两者都含核心表完整的 `schema.sql`；用
-  `pip install --no-deps --target` 安装到隔离目录，执行 `initdb`（含幂等二次初始化）、
-  `weekly-notify --dry-run`（动态枚举全部业务表，断言无写入），并启动真实 `finhub.cli serve`
-  子进程探测 `/api/v1/health`、空库读路径，以及 active/draft 两条 run 下只读 active run。
-  另有负向用例删除已安装的 `schema.sql`，断言 `initdb` 以 `FileNotFoundError` 非零退出且不生成空库。
+  该测试真实构建 wheel 与 sdist，校验产物内的 `schema.sql` 与源码逐字节一致、表清单完整
+  （含 `instrument`、`bar_daily`、`metric`、`screen_*`、`etf_*`、`index_*`、`overlap_*`、
+  `dragon_tiger_*`、`job_*`、`source_status`、`audit_log` 等）；用
+  `pip install --no-deps --target` 安装到隔离目录，执行 `initdb`（校验输出 `ok=true`，含幂等二次初始化）、
+  `weekly-notify --dry-run`（动态枚举全部业务表，逐行快照断言无 INSERT/UPDATE/DELETE），
+  并启动真实 `finhub.cli serve` 子进程探测 `/api/v1/health`、空库读路径，以及
+  active/draft 两条 run 下只读 active run。
+  负向用例删除已安装的 `schema.sql` 后，分别验证 `initdb`、`weekly-notify --dry-run`、`serve`
+  都以 `FileNotFoundError` 非零退出且不生成空库。
 - `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`。
 - nginx `location /hub/` 反代并剥前缀；复用 `/_kb_check` 登录。
 - 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。
@@ -248,5 +252,6 @@ finhub/
 - 页面可打开六个页签；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据。
 - 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
 - 安全：无密钥入库/入前端；写接口需登录 + CSRF；SQL 注入与路径穿越测试通过。
-- 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性、隔离安装、`initdb` 幂等、
-  `weekly-notify --dry-run` 无写库、真实 `serve` 健康探测，以及 schema 缺失时的负向失败。
+- 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、
+  `initdb` 幂等、`weekly-notify --dry-run` 全表逐行无写库、真实 `serve` 健康探测与
+  active run 读路径，以及 schema 缺失时 `initdb`/`weekly-notify`/`serve` 的负向失败。

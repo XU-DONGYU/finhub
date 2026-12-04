@@ -51,20 +51,21 @@ python -m pytest -q tests/test_packaging.py
 1. 在临时目录复制构建所需文件（`pyproject.toml`、`README*`、`LICENSE*`、`MANIFEST.in` /
    `setup.cfg` / `setup.py` 若存在）并真实构建 wheel 与 sdist；
 2. 断言 wheel 的 `finhub/db/schema.sql` 与 sdist 的
-   `finhub-<version>/src/finhub/db/schema.sql` 存在，且包含 `instrument`、`bar_daily`、
-   `metric`、`screen_*`、`etf_share`、`index_weight`、`overlap_pair`、`dragon_tiger_day`、
-   `job_run`、`source_status`、`audit_log` 等核心表；
+   `finhub-<version>/src/finhub/db/schema.sql` 存在、与源码逐字节一致，且表清单完整
+   （`instrument`、`bar_daily`、`metric`、`screen_*`、`etf_*`、`index_*`、`overlap_*`、
+   `dragon_tiger_*`、`job_*`、`source_status`、`audit_log` 等）；
 3. 解包 sdist 后重新构建 wheel，确认发布链路的第二段仍包含 `finhub/db/schema.sql`；
 4. 用 `pip install --no-deps --no-index --target <隔离目录>` 安装 wheel，确认实际 import
    来自隔离目录而非仓库 `src/`；
-5. 在隔离安装上执行 `initdb`（连续两次验证幂等）、`weekly-notify --dry-run`
-   （从 `sqlite_master` 动态枚举全部业务表，断言 dry-run 前后行数不变）；
+5. 在隔离安装上执行 `initdb`（校验输出 `ok=true`，连续两次验证幂等）、`weekly-notify --dry-run`
+   （从 `sqlite_master` 动态枚举全部业务表，预置一行数据后对比 dry-run 前后行数与逐行内容，
+   确保没有 INSERT/UPDATE/DELETE）；
 6. 启动真实 `python -m finhub.cli serve --host 127.0.0.1 --port <随机回环端口>`
    子进程，探测 `/api/v1/health` 并确认 `db=true`、数据库文件已创建；先断言空库
    `/api/v1/screener/items` 返回空列表，再预置 active / draft 两条 `screen_run`，
    断言读路径只返回 active run 的结果；
-7. 负向删除隔离目录里的 `schema.sql`，断言 `initdb` 以 `FileNotFoundError` 非零退出，
-   且不会留下空库。
+7. 负向删除隔离目录里的 `schema.sql`，分别断言 `initdb`、`weekly-notify --dry-run`、`serve`
+   都以 `FileNotFoundError` 非零退出，且不会留下空库。
 
 排障时先确认安装位置：
 

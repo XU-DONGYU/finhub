@@ -381,6 +381,8 @@ def test_zero_volume_suspended_bar_does_not_trade():
         trade for trade in result["trades"] if trade["trading_day"] == "2024-01-03"
     ]
     assert day2_trades == [], "停牌日不应产生成交"
+    assert result["buy_count"] == 3
+    assert result["sell_count"] == 3
     assert result["equity_curve"][1]["trading_day"] == "2024-01-03"
     assert any(
         trade["side"] == "sell" and trade["trading_day"] == "2024-01-04"
@@ -388,22 +390,68 @@ def test_zero_volume_suspended_bar_does_not_trade():
     ), "复牌次日应恢复撮合"
 
 
+def test_zero_volume_bar_blocks_stop_liquidation():
+    """停牌 bar 即使开盘已跌破止损线，也不能撮合；复牌后才允许清仓。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        # 开盘 80 已低于止损线 85.5（网格下轨 90 × 95%），但 volume=0 必须跳过。
+        _bar("2024-01-03", "09:35", 80.0, 81.0, 79.0, 80.0, volume=0.0),
+        _bar("2024-01-04", "09:35", 80.0, 81.0, 79.0, 80.0),
+    ]
+    result = _run(bars, stop_loss_pct=5.0)
+    day2_trades = [
+        trade for trade in result["trades"] if trade["trading_day"] == "2024-01-03"
+    ]
+    assert day2_trades == [], "停牌日不应触发止损清仓"
+    day3_sells = [
+        trade
+        for trade in result["trades"]
+        if trade["side"] == "sell" and trade["trading_day"] == "2024-01-04"
+    ]
+    assert len(day3_sells) == 3, "复牌首日应清掉 3 格持仓"
+    assert all(trade["reason"] == "stop" for trade in day3_sells)
+    assert all(trade["price"] == pytest.approx(80.0) for trade in day3_sells)
+
+
+def test_missing_volume_field_keeps_legacy_matching():
+    """历史调用方不传 volume 时保持原有撮合行为，不能被停牌判断误伤。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        _bar("2024-01-03", "09:35", 95.0, 110.0, 95.0, 108.0),
+    ]
+    for bar in bars:
+        bar.pop("volume")
+    result = _run(bars, stop_loss_pct=0.0)
+    assert result["buy_count"] == 3
+    assert any(
+        trade["side"] == "sell" and trade["trading_day"] == "2024-01-03"
+        for trade in result["trades"]
+    ), "缺省 volume 时应按正常 bar 撮合"
+
+
 def test_stop_liquidation_applies_slippage_once():
     """跳空跌破止损线时，止损价与滑点同时生效，且每笔只计一次费用。"""
     bars = [
         _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
-        # 前收 95 → 止损线 90.25；开盘 80 直接跳空破网
+        # 止损线锚定网格下轨 90 × (1-5%) = 85.5；次日开盘 80 直接跳空破网。
         _bar("2024-01-03", "09:35", 80.0, 81.0, 79.0, 80.0),
     ]
     result = _run(bars, stop_loss_pct=5.0, slippage_pct=1.0)
+    buys = [trade for trade in result["trades"] if trade["side"] == "buy"]
     sells = [trade for trade in result["trades"] if trade["side"] == "sell"]
-    assert sells, "跳空破止损应清仓"
+    assert len(buys) == 3 and len(sells) == 3, "应有 3 格买入、3 格止损卖出"
     assert all(trade["reason"] == "stop" for trade in sells)
+    # 卖出参考价 80，滑点 1% 后成交 79.2；stop_fill_price 记录滑点前参考价。
     assert all(trade["price"] == pytest.approx(80.0 * 0.99) for trade in sells)
+    assert all(trade["shares"] == 100 for trade in sells)
     assert result["stop_fill_price"] == pytest.approx(80.0)
-    assert result["total_fees"] == pytest.approx(
-        sum(
-            trade["fee"] + trade["stamp_tax"] + trade["transfer_fee"]
-            for trade in result["trades"]
-        )
-    )
+
+    # 每笔卖出金额 79.2 × 100 = 7920：佣金 5（最低）、印花税 3.96、过户费 0。
+    sell_fee = engine.commission(7920.0, 0.025, 5.0)
+    sell_stamp = 7920.0 * engine.STAMP_TAX
+    assert sell_fee == pytest.approx(5.0)
+    assert all(trade["fee"] == pytest.approx(sell_fee) for trade in sells)
+    assert all(trade["stamp_tax"] == pytest.approx(sell_stamp) for trade in sells)
+    assert all(trade["transfer_fee"] == 0.0 for trade in sells)
+    # 买入 3×5 元 + 卖出 3×(5+3.96) 元，费用只能在成交时累计一次。
+    assert result["total_fees"] == pytest.approx(3 * 5.0 + 3 * (sell_fee + sell_stamp))

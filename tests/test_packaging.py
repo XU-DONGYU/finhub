@@ -1,11 +1,13 @@
 """打包回归测试（Issue #18）：非可编辑安装必须带上 db/schema.sql。
 
-覆盖三条真实安装路径：
-1. wheel / sdist 内均包含 ``finhub/db/schema.sql``，且 DDL 关键表齐全；
+覆盖真实安装与失败路径：
+1. wheel / sdist 内均包含 ``finhub/db/schema.sql``，与源码逐字节一致且表清单完整；
 2. 用 ``pip install --no-deps --target`` 安装 wheel 到隔离 site-packages，
    不依赖仓库 ``src/`` 或可编辑安装；
 3. 隔离安装后执行 ``initdb``、``weekly-notify --dry-run``，并启动真实
-   ``python -m finhub.cli serve`` 子进程，通过 ``/api/v1/health`` 探测。
+   ``python -m finhub.cli serve`` 子进程，通过 ``/api/v1/health`` 探测；
+4. 删除安装目录的 ``schema.sql`` 后，``initdb`` / ``weekly-notify`` / ``serve``
+   都必须以 ``FileNotFoundError`` 非零退出且不生成空库。
 
 测试只使用本机临时目录与回环端口，不访问外网。
 """
@@ -30,6 +32,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_ENTRY = "finhub/db/schema.sql"
+SOURCE_SCHEMA_PATH = ROOT / "src" / SCHEMA_ENTRY
+SOURCE_SCHEMA_TEXT = SOURCE_SCHEMA_PATH.read_text(encoding="utf-8")
 BUILD_FILES = ("pyproject.toml", "MANIFEST.in", "setup.cfg", "setup.py")
 BUILD_GLOBS = ("README*", "LICENSE*", "COPYING*", "CHANGELOG*")
 # PRD §2.1/§2.2/§2.4 依赖的核心表；schema 被截断或替换时必须在这里失败。
@@ -38,17 +42,30 @@ KEY_TABLES = (
     "instrument",
     "bar_daily",
     "metric",
+    "cb_profile",
     "screen_run",
     "screen_result",
     "screen_state",
     "etf_share",
+    "etf_nav",
     "index_weight",
     "overlap_pair",
+    "overlap_matrix",
     "dragon_tiger_day",
+    "dragon_tiger_stock",
     "job_run",
+    "job_lock",
     "source_status",
     "audit_log",
+    "csrf_token",
 )
+
+_TABLE_RE = re.compile(
+    r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+SOURCE_TABLES = tuple(_TABLE_RE.findall(SOURCE_SCHEMA_TEXT))
+assert len(SOURCE_TABLES) >= len(KEY_TABLES)
 
 
 def _stage_project(project: Path) -> None:
@@ -199,10 +216,21 @@ def _init_db(installed_site: Path, home: Path) -> Path:
         home.parent,
     )
     assert proc.returncode == 0, f"initdb 失败:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload.get("ok") is True, f"initdb 输出缺少 ok=true: {proc.stdout}"
+    assert Path(payload.get("db", "")) == db_path
     return db_path
 
 
 def _assert_schema_sql(sql: str) -> None:
+    """构建产物中的 DDL 必须与源码逐字节一致，且核心表齐全。"""
+    assert sql.rstrip("\n") == SOURCE_SCHEMA_TEXT.rstrip("\n"), (
+        "构建产物中的 schema.sql 与 src/finhub/db/schema.sql 不一致"
+    )
+    packaged_tables = tuple(_TABLE_RE.findall(sql))
+    assert packaged_tables == SOURCE_TABLES, (
+        f"schema.sql 表清单不完整: packaged={packaged_tables}, source={SOURCE_TABLES}"
+    )
     for table in KEY_TABLES:
         assert re.search(
             rf"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+{re.escape(table)}\b",
@@ -229,6 +257,17 @@ def _table_counts(
         return {
             table: int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             for table in names
+        }
+
+
+def _table_rows(db_path: Path) -> dict[str, list[str]]:
+    """全表内容快照（含已有行的更新），用于证明 dry-run 没有任何写入。"""
+    with sqlite3.connect(db_path) as conn:
+        return {
+            table: sorted(
+                repr(tuple(row)) for row in conn.execute(f"SELECT * FROM {table}")
+            )
+            for table in _all_business_tables(db_path)
         }
 
 
@@ -279,15 +318,19 @@ def test_installed_package_initdb_creates_schema(
     db_path = _init_db(installed_site, home)
 
     assert db_path.is_file()
+    installed_schema = (installed_site / SCHEMA_ENTRY).read_text(encoding="utf-8")
+    _assert_schema_sql(installed_schema)
     with sqlite3.connect(db_path) as conn:
         tables = {
             row[0]
             for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%'"
             )
         }
         version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
     assert set(KEY_TABLES).issubset(tables)
+    assert tables == set(SOURCE_TABLES)
     assert version is not None
 
 
@@ -314,8 +357,18 @@ def test_installed_package_weekly_notify_dry_run(
     home = tmp_path / "home"
     db_path = _init_db(installed_site, home)
     watched = _all_business_tables(db_path)
+    assert set(watched) == set(SOURCE_TABLES)
     assert {"instrument", "bar_daily", "metric", "etf_share", "overlap_pair"} <= set(watched)
-    before = _table_counts(db_path, watched)
+
+    # 预置一行正常数据，确保快照能发现对已有行的 UPDATE，而不只是 INSERT。
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO source_status(source_id, name, kind, stale, error) "
+            "VALUES('seed-source', 'Seed Source', 'test', 0, NULL)"
+        )
+        conn.commit()
+    before_counts = _table_counts(db_path, watched)
+    before_rows = _table_rows(db_path)
 
     proc = _run(
         [sys.executable, "-m", "finhub.cli", "weekly-notify", "--dry-run"],
@@ -326,15 +379,27 @@ def test_installed_package_weekly_notify_dry_run(
     assert "finhub 每周网格" in proc.stdout
     assert "数据源状态" in proc.stdout
 
-    # dry-run 只预览，不得写入任务/筛选/审计表，也不得重复写 schema_version。
-    assert _table_counts(db_path, watched) == before
+    # dry-run 只预览：全部业务表的行数、已有行内容都不得变化。
+    assert _table_counts(db_path, watched) == before_counts
+    assert _table_rows(db_path) == before_rows
 
 
-def test_missing_schema_fails_initdb(installed_site: Path, tmp_path: Path) -> None:
+def _missing_schema_site(installed_site: Path, tmp_path: Path) -> Path:
     isolated = tmp_path / "site-packages"
     shutil.copytree(installed_site, isolated)
     (isolated / SCHEMA_ENTRY).unlink()
+    return isolated
 
+
+def _assert_missing_schema_failure(proc: subprocess.CompletedProcess[str], db_path: Path) -> None:
+    assert proc.returncode != 0
+    assert "FileNotFoundError" in proc.stderr
+    assert "schema.sql" in proc.stderr
+    assert not db_path.exists()
+
+
+def test_missing_schema_fails_initdb(installed_site: Path, tmp_path: Path) -> None:
+    isolated = _missing_schema_site(installed_site, tmp_path)
     home = tmp_path / "home"
     db_path = home / "finhub.db"
     proc = _run(
@@ -342,16 +407,49 @@ def test_missing_schema_fails_initdb(installed_site: Path, tmp_path: Path) -> No
         _installed_env(isolated, home, db_path),
         tmp_path,
     )
-    assert proc.returncode != 0
-    assert "FileNotFoundError" in proc.stderr
-    assert "schema.sql" in proc.stderr
-    assert not db_path.exists()
+    _assert_missing_schema_failure(proc, db_path)
+
+
+def test_missing_schema_fails_weekly_notify(installed_site: Path, tmp_path: Path) -> None:
+    """Issue #18 的 weekly-notify 入口同样必须在 schema 缺失时明确失败。"""
+    isolated = _missing_schema_site(installed_site, tmp_path)
+    home = tmp_path / "home"
+    db_path = home / "finhub.db"
+    proc = _run(
+        [sys.executable, "-m", "finhub.cli", "weekly-notify", "--dry-run"],
+        _installed_env(isolated, home, db_path),
+        tmp_path,
+    )
+    _assert_missing_schema_failure(proc, db_path)
 
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def test_missing_schema_fails_serve(installed_site: Path, tmp_path: Path) -> None:
+    """serve 在进入 uvicorn 前就会初始化 DB，schema 缺失时必须非零退出。"""
+    isolated = _missing_schema_site(installed_site, tmp_path)
+    home = tmp_path / "home"
+    db_path = home / "finhub.db"
+    proc = _run(
+        [
+            sys.executable,
+            "-m",
+            "finhub.cli",
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(_free_port()),
+        ],
+        _installed_env(isolated, home, db_path),
+        tmp_path,
+        timeout=60,
+    )
+    _assert_missing_schema_failure(proc, db_path)
 
 
 def _get_json(port: int, path: str) -> dict:
