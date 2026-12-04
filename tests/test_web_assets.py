@@ -156,7 +156,7 @@ def test_screener_empty_state_distinguishes_never_screened():
     # 后端 items 契约必须提供 has_run，前端才可能区分两种空态
     router = _read(Path(__file__).resolve().parents[1] / "src" / "finhub" / "api"
                    / "routers" / "screener.py")
-    assert '"has_run": bool(state.get("run_id"))' in router
+    assert 'screening.screen_has_run(repos)' in router
 
 
 def test_backtest_page_price_limit_report_and_tpe():

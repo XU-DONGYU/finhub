@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sqlite3
 import time
 from typing import Iterable
 
@@ -16,6 +17,44 @@ ASSETS = screen_config.ASSETS
 
 # 筛选从 bar_daily 读取的日 K 根数上限（与 BarRepository.stream_by_asset 一致）
 SCREEN_BARS = 750
+
+
+def last_screen_run_at(repos: Repos) -> str | None:
+    """返回最近一次筛选运行的时间戳，供 ``/health`` 与周报共用。
+
+    这是 ``/health.last_screen_run`` 与 ``digest.screen_has_run`` 的唯一口径实现，
+    调用方不得再各自重写，避免两处语义漂移。口径：
+
+    - 优先取最近一次成功的 ``screen`` 任务（``job_run``）；
+    - 否则取最新 ``screen_run``：已结束用 ``finished_at``，运行中用 ``started_at``；
+    - 空库（两者皆无）返回 ``None``；
+    - 运行中或失败但已结束的 run 都算「已执行过筛选」，因此返回非空时间戳；
+    - 成功任务缺少 ``finished_at`` 的脏数据按未执行处理（与历史 ``/health`` 行为
+      保持一致），且不会回退到 ``screen_run``；
+    - 未迁移旧库缺 ``screen_run`` / ``job_run`` 表，或 run 的 ``started_at`` /
+      ``finished_at`` 都为空时降级为 ``None``（按「尚未执行筛选」处理），不让
+      周报/健康检查整体失败。
+    """
+    try:
+        last_screen = repos.ops.last_success("screen")
+    except sqlite3.Error:
+        last_screen = None
+    if not last_screen:
+        try:
+            run = repos.screen.latest_run()
+        except sqlite3.Error:
+            run = None
+        # 至少要有启动或结束时间；两者都为空属于旧库脏数据，不能当成跑过筛选。
+        if run:
+            stamp = run.get("finished_at") or run.get("started_at")
+            if str(stamp or "").strip():
+                last_screen = {"finished_at": stamp}
+    return (last_screen or {}).get("finished_at")
+
+
+def screen_has_run(repos: Repos) -> bool:
+    """是否已有筛选运行；与 ``/health.last_screen_run`` 同源，空库为 ``False``。"""
+    return bool(last_screen_run_at(repos))
 
 
 def _canonical_metric_values(rows) -> dict[str, float]:

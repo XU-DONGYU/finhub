@@ -354,33 +354,6 @@ class ScreenRepository:
                 out["stats"] = loads(out.get("stats"), {})
             return out
 
-    def latest_success_run(self) -> dict | None:
-        """返回最近一次成功且带开始时间的筛选运行；旧库缺表/缺列时返回 None。
-
-        周报不能用「有没有结果」反推「有没有跑过筛选」：`initdb` 之后的空结果
-        与筛选后无标的通过看起来都是 Top 0。这里把 Run Ledger 作为唯一事实来源，
-        同时兼容未迁移的旧库：没有 `screen_run` 表（或表结构缺 `started_at`）时
-        降级为「尚未执行筛选」，而不是让周报接口整体失败。
-        """
-        try:
-            with self.db.read() as conn:
-                row = conn.execute(
-                    """SELECT id, started_at, finished_at, status, trigger,
-                              message, stats, data_as_of
-                       FROM screen_run
-                       WHERE status = 'success'
-                         AND started_at IS NOT NULL
-                         AND TRIM(started_at) <> ''
-                       ORDER BY id DESC LIMIT 1"""
-                ).fetchone()
-        except sqlite3.Error:
-            # 旧库可能还没有 screen_run 表，或表中没有 started_at 列。
-            return None
-        out = row_to_dict(row)
-        if out:
-            out["stats"] = loads(out.get("stats"), {})
-        return out
-
     def list_runs(self, limit: int = 20) -> list[dict]:
         with self.db.read() as conn:
             out = []

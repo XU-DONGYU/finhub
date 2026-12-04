@@ -12,34 +12,9 @@ import requests
 from ..core import screen_config
 from ..db.repositories import Repos, now_iso
 from ..errors import ValidationError
+from . import screening
 
 log = logging.getLogger(__name__)
-
-
-def _screen_status(repos: Repos) -> dict[str, Any]:
-    """读取筛选运行账本，区分「从未筛选」与「筛选后无标的通过」。
-
-    读路径只依赖 `screen_run` 这一条 Run Ledger，不根据 Top 0 反推状态。
-    假仓库（单测）或未迁移旧库没有该方法时保守降级为「尚未执行筛选」。
-    """
-    screen = getattr(repos, "screen", None)
-    finder = getattr(screen, "latest_success_run", None)
-    run = finder() if callable(finder) else None
-    if not callable(finder) and hasattr(screen, "latest_run"):
-        # 兼容只暴露 latest_run 的旧仓库 / 测试替身；仍要求成功且带开始时间。
-        candidate = screen.latest_run()
-        if (isinstance(candidate, dict) and candidate.get("status") == "success"
-                and candidate.get("started_at")):
-            run = candidate
-    if not isinstance(run, dict) or not run.get("started_at"):
-        return {"has_run": False, "last_run_id": None, "last_run_at": None,
-                "last_run_status": None}
-    return {
-        "has_run": True,
-        "last_run_id": run.get("id"),
-        "last_run_at": run.get("finished_at") or run.get("started_at"),
-        "last_run_status": run.get("status"),
-    }
 
 
 def build_weekly_digest(
@@ -52,7 +27,6 @@ def build_weekly_digest(
     chosen = [a for a in assets if a in screen_config.ASSETS]
     top_picks: dict[str, list[dict[str, Any]]] = {}
     anomalies: list[dict[str, Any]] = []
-    screen_status = _screen_status(repos)
 
     for asset in chosen:
         _total, items = repos.screen.list_items(
@@ -115,7 +89,7 @@ def build_weekly_digest(
 
     return {
         "generated_at": now_iso(),
-        "screen_status": screen_status,
+        "screen_has_run": screening.screen_has_run(repos),
         "top_picks": top_picks,
         "anomalies": anomalies[:20],
         "source_alerts": source_alerts,
@@ -123,18 +97,15 @@ def build_weekly_digest(
 
 
 def format_digest_markdown(digest: dict[str, Any]) -> str:
-    """将周报摘要格式化为可读文本/Markdown。
-
-    空 Top 有两种语义：从未跑过筛选（空库）写「尚未执行筛选」；确实跑过筛选
-    但没有标的通过才写「暂无通过筛选的标的」。两者不能互相代替。
-    """
+    """将周报摘要格式化为可读文本/Markdown。"""
     lines = [f"【finhub 每周网格与异常巡检】({digest.get('generated_at', '')[:10]})", ""]
-    screen_ran = bool((digest.get("screen_status") or {}).get("has_run"))
+    # 兼容没有该字段的旧摘要：默认按“已运行过筛选”渲染。
+    screen_has_run = bool(digest.get("screen_has_run", True))
     for asset, picks in (digest.get("top_picks") or {}).items():
         label = screen_config.ASSET_LABELS.get(asset, asset)
         lines.append(f"■ {label} Top {len(picks)}：")
         if not picks:
-            lines.append("  - 暂无通过筛选的标的" if screen_ran else "  - 尚未执行筛选")
+            lines.append("  - 暂无通过筛选的标的" if screen_has_run else "  - 尚未执行筛选")
         for p in picks:
             step = f"{p['step_pct'] * 100:.2f}%" if p.get("step_pct") else "--"
             lot_tag = "" if p.get("lot_affordable", True) else " [不足1手]"

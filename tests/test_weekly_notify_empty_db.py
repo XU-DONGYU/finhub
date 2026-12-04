@@ -1,11 +1,9 @@
 """周报空态语义：空库（尚未筛选）≠ 筛选后没有标的通过。
 
-`screen_run` 是唯一事实来源；Top 0 本身不能说明筛选是否跑过。这些用例全部
-使用临时 SQLite，不访问网络，也不依赖开发者机器上的缓存。
+`screen_run` 是筛选是否执行过的事实来源；Top 0 本身不能说明筛选是否跑过。
+这些用例全部使用临时 SQLite，不访问网络，也不依赖开发者机器上的缓存。
 """
 from __future__ import annotations
-
-import sqlite3
 
 import pytest
 
@@ -35,17 +33,22 @@ def _repos(path) -> tuple[Database, Repos]:
     )
 
 
+def _digest(repos: Repos, assets=("etf", "stock")):
+    return notify.build_weekly_digest(repos, assets=assets, top_n=5)
+
+
 def _digest_text(repos: Repos, assets=("etf", "stock")) -> str:
-    digest = notify.build_weekly_digest(repos, assets=assets, top_n=5)
-    return notify.format_digest_markdown(digest)
+    return notify.format_digest_markdown(_digest(repos, assets=assets))
 
 
 def test_empty_initdb_says_screen_not_run(tmp_path):
     """1. initdb 后未跑筛选：只能写「尚未执行筛选」。"""
     _db, repos = _repos(tmp_path / "empty.db")
 
-    text = _digest_text(repos)
+    digest = _digest(repos)
+    text = notify.format_digest_markdown(digest)
 
+    assert digest["screen_has_run"] is False
     assert "尚未执行筛选" in text
     assert "暂无通过筛选的标的" not in text
 
@@ -57,8 +60,10 @@ def test_successful_run_with_no_picks_says_no_qualified_targets(tmp_path):
     repos.screen.finish_run(run_id, "success", stats={}, data_as_of="2026-11-26")
     repos.screen.activate(run_id, ["etf", "stock"], "2026-11-26")
 
-    text = _digest_text(repos)
+    digest = _digest(repos)
+    text = notify.format_digest_markdown(digest)
 
+    assert digest["screen_has_run"] is True
     assert "暂无通过筛选的标的" in text
     assert "尚未执行筛选" not in text
 
@@ -90,8 +95,10 @@ def test_successful_run_with_picks_shows_top_n(tmp_path):
                             data_as_of="2026-11-26")
     repos.screen.activate(run_id, ["etf"], "2026-11-26")
 
-    text = _digest_text(repos, assets=("etf",))
+    digest = _digest(repos, assets=("etf",))
+    text = notify.format_digest_markdown(digest)
 
+    assert digest["screen_has_run"] is True
     assert "510300" in text
     assert "沪深300ETF" in text
     assert "暂无通过筛选的标的" not in text
@@ -106,14 +113,16 @@ def test_legacy_database_without_screen_run_degrades(tmp_path):
         conn.execute("DROP TABLE screen_run")
         conn.commit()
 
-    text = _digest_text(repos)
+    digest = _digest(repos)
+    text = notify.format_digest_markdown(digest)
 
+    assert digest["screen_has_run"] is False
     assert "尚未执行筛选" in text
     assert "暂无通过筛选的标的" not in text
 
 
-def test_legacy_run_with_null_started_at_degrades(tmp_path):
-    """4b. 运行记录存在但 started_at 为 NULL：同样降级，不能当成跑过筛选。"""
+def test_legacy_run_with_null_timestamps_degrades(tmp_path):
+    """4b. 运行记录存在但 started_at/finished_at 都为 NULL：同样降级。"""
     db, repos = _repos(tmp_path / "legacy-null-run-at.db")
     with db.connect() as conn:
         conn.execute("PRAGMA foreign_keys=OFF")
@@ -132,37 +141,52 @@ def test_legacy_run_with_null_started_at_degrades(tmp_path):
         )
         conn.execute(
             "INSERT INTO screen_run(started_at, finished_at, status) "
-            "VALUES(NULL, '2026-11-26T10:00:00+08:00', 'success')"
+            "VALUES(NULL, NULL, 'success')"
         )
         conn.commit()
 
-    text = _digest_text(repos)
+    digest = _digest(repos)
+    text = notify.format_digest_markdown(digest)
 
+    assert digest["screen_has_run"] is False
     assert "尚未执行筛选" in text
     assert "暂无通过筛选的标的" not in text
 
 
-def test_latest_success_run_ignores_failed_and_running_runs(tmp_path):
-    """失败/进行中的 run 不算「跑过筛选」；成功 run 才切换空态文案。"""
+def test_running_and_failed_runs_count_as_executed(tmp_path):
+    """运行中、失败但已结束的 run 都算「已执行」，与 /health.last_screen_run 同口径。"""
     _db, repos = _repos(tmp_path / "run-status.db")
-    failed = repos.screen.start_run("test")
-    repos.screen.finish_run(failed, "failed", message="boom")
+
     running = repos.screen.start_run("test")
+    digest = _digest(repos)
+    assert digest["screen_has_run"] is True
+    assert repos.screen.latest_run()["started_at"]
+    assert "暂无通过筛选的标的" in notify.format_digest_markdown(digest)
 
-    assert repos.screen.latest_success_run() is None
-    assert "尚未执行筛选" in _digest_text(repos)
-
-    repos.screen.finish_run(running, "success", stats={})
-    assert repos.screen.latest_success_run()["id"] == running
-    assert "暂无通过筛选的标的" in _digest_text(repos)
+    repos.screen.finish_run(running, "failed", message="boom")
+    digest = _digest(repos)
+    assert digest["screen_has_run"] is True
+    assert "暂无通过筛选的标的" in notify.format_digest_markdown(digest)
 
 
-def test_screen_status_is_read_only_and_does_not_create_run(tmp_path):
+def test_weekly_digest_does_not_write_a_run(tmp_path):
     """读周报不能为了让空态「好看」而写入一条运行记录。"""
-    db, repos = _repos(tmp_path / "readonly.db")
+    _db, repos = _repos(tmp_path / "readonly.db")
 
-    with pytest.raises(sqlite3.OperationalError):
-        with db.read() as conn:
-            conn.execute("INSERT INTO screen_run(started_at, status) VALUES('x', 'success')")
+    assert _digest(repos)["screen_has_run"] is False
+    assert repos.screen.latest_run() is None
+    assert repos.screen.list_runs() == []
 
-    assert repos.screen.latest_success_run() is None
+
+def test_format_digest_without_screen_has_run_defaults_to_executed():
+    """旧摘要没有 screen_has_run 时保持向后兼容（按已运行渲染）。"""
+    digest = {"generated_at": "2026-12-03T00:00:00", "top_picks": {"etf": []},
+              "anomalies": [], "source_alerts": []}
+    text = notify.format_digest_markdown(digest)
+    assert "暂无通过筛选的标的" in text
+    assert "尚未执行筛选" not in text
+
+    digest["screen_has_run"] = False
+    text = notify.format_digest_markdown(digest)
+    assert "尚未执行筛选" in text
+    assert "暂无通过筛选的标的" not in text
