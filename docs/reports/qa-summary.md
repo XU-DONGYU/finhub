@@ -247,6 +247,8 @@ $ python -m pytest -q tests/scripts/test_rework_push.py
 
 ## PR #73 — `fix(ci): harden agent-dev-conflict workflow per QA review`
 
+后续真实修复见 Issue #81 / PR #82；本节保留首轮归档。
+
 **结论**：本 PR 不修改受保护的 `.github/workflows/agent-dev-conflict.yml`，而是把
 PR #68 的冲突解决逻辑抽成 `src/finhub/ci/conflict_resolution.py` 的可测核心，
 并补齐 `tests/ci/` 与 `docs/technical/ARCHITECTURE.md` §12。生产 workflow 尚未
