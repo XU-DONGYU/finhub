@@ -12,4 +12,8 @@
 - [x] 周报 HTTP 接口只使用 `FINHUB_NOTIFY_WEBHOOK`，页面不再接受任意地址（PR #10）
 - [x] 非回环监听必须显式设置 `FINHUB_ALLOW_LAN=1`（PR #11）
 - [ ] 技术手册中的 `min_oos_days` 示例与深市过户费口径改成与代码一致
-- [ ] pip 安装必须带上 `finhub/db/schema.sql`（#18，来自虚拟用户 #17）。干净环境里 `initdb`、`weekly-notify`、`serve` 不能再因找不到该文件退出
+- [x] pip 安装必须带上 `finhub/db/schema.sql`（#18，PR #26）
+
+## Sprint 2 (空库不要装成筛选结果)
+- [x] 手册写明：空库不是「无合格标的」，5 分钟回测不会自动下载，也没有批量入口（#29）
+- [ ] 周报在没有筛选运行时写「尚未执行筛选」，不要写「暂无通过筛选的标的」（#30）
