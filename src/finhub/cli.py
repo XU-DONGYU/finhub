@@ -54,28 +54,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": True, "db": str(settings.db_path)}))
         return 0
     if args.cmd == "backup":
-        import datetime as dt
-        import shutil
-        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        dest = settings.backup_dir / f"finhub-{stamp}.db"
-        db.backup(dest)
-        intraday = settings.intraday_cache_path
-        if intraday.exists():
-            shutil.copy2(intraday, settings.backup_dir / f"intraday-{stamp}.sqlite3")
-        # 只保留最近 7 份，避免 900MB/份把磁盘吃满
-        backups = sorted(settings.backup_dir.glob("finhub-*.db"))
-        for old in backups[:-7]:
-            try:
-                old.unlink()
-            except OSError:
-                pass
-        intraday_backups = sorted(settings.backup_dir.glob("intraday-*.sqlite3"))
-        for old in intraday_backups[:-7]:
-            try:
-                old.unlink()
-            except OSError:
-                pass
-        print(json.dumps({"ok": True, "backup": str(dest), "kept": min(len(backups), 7)}))
+        from .services.backup import create_backup
+        print(json.dumps({"ok": True, **create_backup(db, settings)}))
         return 0
     if args.cmd == "migrate":
         from .migration import migrate_legacy
