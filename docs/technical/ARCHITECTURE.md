@@ -616,7 +616,7 @@ python3 scripts/rework_push.py
 
 实现：`src/finhub/ci/conflict_resolution.py`；测试：`tests/ci/`。本 PR 关联并关闭 Issue #72。
 
-**接线状态（PR #68 第 1/3 轮返工）**：生产工作流
+**接线状态（PR #73 第 1/3 轮返工，承接 PR #68 QA 意见）**：生产工作流
 `.github/workflows/agent-dev-conflict.yml` 受 `.github/CODEOWNERS` 与仓库宪法
 保护，开发 Agent **不修改** 它。本轮不把“模块测试通过”写成“生产已修复”；
 工作流仍需维护者按 §12.7 接线，接线后 §12.1 的 7 项能力才会在生产路径生效。
@@ -630,7 +630,7 @@ python3 scripts/rework_push.py
 | 问题 3：评论计数漂移 | 轮次改用 `dev-conflict-round-N` label 持久化；`parse_conflict_round` 取最大 N，`reserve_conflict_round` 在尝试前先写 label，评论失败不影响计数。 | `test_circuit_breaker.py` |
 | 问题 4：lease push 失败静默 | `push_with_lease` 只在 `--force-with-lease` 下推送；`classify_lease_failure` 区分 `stale-lease` / `push-denied` / `unknown`，失败回写带 `<!-- [DEV-CONFLICT-PUSH] -->` 的人类可读评论并返回 1。 | `test_push_lease_failure.py` |
 | 问题 5：dsh 供应链/prompt injection | `dsh_command` 锁定 `@deepseek-ai/dsh@<精确版本>` 并拒绝 `latest`/范围版本；`validate_agent_diff` 在 dsh 前后做快照 diff，只允许冲突文件白名单，受保护路径直接拒绝。 | `test_conflict_resolution.py`、`test_protected_paths.py` |
-| 问题 6：保护文件 TOCTOU/边界 | `normalize_repo_path` 拒绝绝对路径、盘符、反斜杠、`.`/`..`、空组件；`is_protected_path` 严格匹配 `.github`、`.github/`、根 `AGENTS.md`，`AGENTS.md.bak` 与 `docs/AGENTS.md` 不受保护；前后快照各校验一次。 | `test_protected_paths.py` |
+| 问题 6：保护文件 TOCTOU/边界 | `normalize_repo_path` 做 NFC 归一化并拒绝绝对路径、盘符、反斜杠、`.`/`..`、空组件；`is_protected_path` 对 NFC 结果再做 NFKC + casefold 后严格匹配 `.github`、`.github/`、根 `AGENTS.md`，`AGENTS.md.bak` 与 `docs/AGENTS.md` 不受保护；前后快照各校验一次。 | `test_protected_paths.py` |
 | 问题 7：触发过宽/输入注入 | `should_run` 只允许 `workflow_dispatch` 或 `refs/heads/main` push，并排除 `[bot]`/`finhub-dev-bot`；`pr_number` 仅接受 `^[1-9][0-9]{0,9}$`，拒绝空串、`abc`、`1; rm -rf /`。 | `test_pr_number_validation.py` |
 
 ### 12.2 冲突结果校验
@@ -639,18 +639,20 @@ python3 scripts/rework_push.py
 allowed_paths=None, check_syntax=True, check_call_arity=True,
 check_call_regressions=True) -> tuple[ResolutionIssue, ...]`：
 
-1. **路径**：先做 NFC 归一化（防 NFC/NFD 绕过），再拒绝绝对路径、盘符、
-   反斜杠、`.`/`..`；不可规范化、受保护、不在冲突文件白名单分别报
-   `invalid-path` / `protected-path` / `out-of-scope`；重复路径报
-   `duplicate-path`。
+1. **路径**：先做 Unicode **NFC** 归一化（macOS 可能返回 NFD），再拒绝绝对
+   路径、盘符、反斜杠、`.`/`..`；不可规范化、受保护、不在冲突文件白名单分别
+   报 `invalid-path` / `protected-path` / `out-of-scope`；重复路径报
+   `duplicate-path`。`is_protected_path` 在 NFC 结果上再做 **NFKC** 折叠，
+   使全角 `．ｇｉｔｈｕｂ` 之类的兼容字符也无法绕过保护。
 2. **标记**：逐行匹配 7 个及以上 `<` / `=` / `>` / `|`，报
    `conflict-marker` 并带行号；字符串字面量里的标记也不会漏。
 3. **语法**：`.py` 用 `compile()` 检查，报 `syntax-error`。
 4. **调用参数**：`find_call_arity_issues` 收集同文件 `def`/`async def` 签名，
    对 `Name` 调用匹配顶层函数、对 `Attribute` 调用匹配方法；缺少必需参数
-   报 `call-arity`。带 `*args` / `**kwargs` 的调用跳过；同名多签名任一兼容
-   即放行。`@staticmethod` 或无 `self`/`cls` 的方法无法判定绑定参数，显式
-   跳过（已知漏报，见 QA P1-1）。
+   报 `call-arity`。带 `*args` / `**kwargs` 的调用跳过；`@staticmethod`
+   按无 `self` 的普通函数检查（不再整体跳过），无法判定隐式首参的方法
+   （非常规命名的 `classmethod`）才跳过。同名多签名只要**任一**签名兼容
+   即放行，不会因另一个签名不兼容而误报。
 5. **语义回退**：提供 `before_sources` 时，`find_call_argument_regressions`
    比较同文件同名调用参数个数；解决后变少报 `call-argument-regression`。
    这是启发式兜底：即使新签名给参数默认值、AST 参数检查通过，机械合并丢掉
@@ -700,10 +702,12 @@ git push --force-with-lease origin HEAD:<head_ref>
 
 ### 12.5 dsh 供应链与 diff 白名单
 
-- `DEFAULT_DSH_VERSION` 是精确版本；npm 当前 `latest` 亦指向 `0.2.2-rc.5`，
-  生产接线前需复核是否已发布 stable。`dsh_command` 生成
-  `npx --yes @deepseek-ai/dsh@<version> --profile headless --json`，拒绝
-  `latest`、`^`/`~` 范围与非法包名。升级时必须同时改常量、本节与测试。
+- `DEFAULT_DSH_VERSION` 是精确版本；npm 当前 `latest` 亦指向该 RC。
+  `dsh_command` 生成 `npx --yes @deepseek-ai/dsh@<version> --profile headless
+  --json`，拒绝 `latest`、`^`/`~` 范围与非法包名。当前锁定值
+  **`0.2.2-rc.5`（预发布 RC）** 仅用于内部测试：发布到 npm 后内容不可变，
+  但上游仍可能撤回或由 stable 取代；生产接线前必须复核并升级到 stable，
+  同步修改常量、本节与测试，不能把 RC 当作长期供应链基线。
 - `build_dsh_prompt` 把冲突文件白名单、保护路径、双方有效修改要求写入
   prompt；`validate_agent_diff` 在执行前后各做一次快照校验，覆盖 QA 指出的
   rebase 中间态 TOCTOU：agent 即使在冲突解决阶段改了 `.github/`，也会被
@@ -751,11 +755,11 @@ git push --force-with-lease origin HEAD:<head_ref>
 | 文件 | 覆盖 |
 |---|---|
 | `test_conflict_marker_absent.py` | 四类标记、行号、CRLF、字符串内标记、干净文件放行 |
-| `test_protected_paths.py` | `.github`/`.github/`/`AGENTS.md` 与 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 边界；非法路径 fail-closed；agent diff 白名单/删除/越界 |
+| `test_protected_paths.py` | `.github`/`.github/`/`AGENTS.md` 与 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 边界；NFC/NFD 归一化与全角兼容字符；非法路径 fail-closed；agent diff 白名单/删除/越界 |
 | `test_circuit_breaker.py` | label 计数、评论删除、评论失败、写 label 失败、旧 label 清理、熔断评论 |
 | `test_push_lease_failure.py` | stale/拒绝/未知分类、lease 命令、失败评论、评论失败仍退出 1、非法输入不执行 git |
 | `test_pr_number_validation.py` | 纯数字/注入/空串/前导零、触发门禁、bot 排除、`main()` 计划输出 |
-| `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
+| `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、同名多签名“任一兼容即放行”、`@staticmethod` 参数检查、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
 
 ```bash
 python -m compileall -q src tests
