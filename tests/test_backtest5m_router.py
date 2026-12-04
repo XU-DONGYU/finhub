@@ -165,6 +165,7 @@ def test_plateau_endpoint_returns_cells_and_locked(client):
     assert result["locked"]["blind"] is not None
     assert result["summary"]["lookahead_free"] is True
     assert result["config"]["price_limit_pct"] == 9.9
+    assert result["context"]["price_limit_pct"] == 9.9
     assert result["data_snapshot"]["source"] == "sqlite"
     cell = result["cells"][0]
     assert {"k", "stop_loss", "plateau_score", "metrics"} <= set(cell)
@@ -200,6 +201,7 @@ def test_optimize_endpoint_returns_search_and_oos(client):
     assert "oos_metrics" in result["best"]
     assert result["summary"]["lookahead_free"] is True
     assert result["config"]["price_limit_pct"] == 9.9
+    assert result["context"]["price_limit_pct"] == 9.9
     assert result["summary"]["in_sample_days"] + result["summary"]["oos_days"] == 60
 
 

@@ -35,7 +35,9 @@ finhub/backtest5m/
 测试：`tests/test_backtest5m_data.py`、`test_backtest5m_engine.py`、
 `test_backtest5m_metrics.py`、`test_backtest5m_service.py`、
 `test_backtest5m_router.py`、`test_backtest5m_rules.py`（A 股规则黄金用例）、
-`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`（离线，使用临时 SQLite）。
+`test_backtest5m_price_limit_auto.py`、`test_backtest5m_price_limit_boundary.py`、
+`test_backtest5m_plateau_optimize_consistency.py`、`test_backtest5m_optimizer.py`、
+`test_backtest5m_report.py`（离线，使用临时 SQLite）。
 
 ---
 
@@ -154,6 +156,45 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
   - 已实现盈亏含买卖两边佣金与印花税；未实现盈亏为扣未平仓买入佣金后的净额。
 
 费用、滑点、最低佣金全部显式计入，不做“零成本”假设。
+
+### 3.3 涨跌停阈值自动推导（`service.py`）
+
+`engine.run_backtest()` 只接收最终阈值；「未指定时按标的自动」的解析发生在
+`service.py`，由包内自包含的 `_default_price_limit_pct(code)` /
+`_instrument_trade_rules(code)` 完成，**不 import** `finhub.core/services/sources/web`。
+`/run`、`/plateau`、`/optimize` 三个入口共用同一解析函数，因此同一标的、同一参数的
+有效阈值一致。
+
+判定只看 6 位证券代码，顺序自上而下（先到先得）：
+
+| 代码特征 | 资产/板块 | 自动阈值 | 示例 |
+|---|---|---:|---|
+| `11` / `12` 开头 | 沪/深可转债（含科创可转债） | `19.9` | `sh.113050`、`sh.118061`、`sz.123001`、`sz.128001` |
+| `588` 开头 | 科创 ETF | `19.9` | `sh.588000` |
+| `51/52/56/58/15/16` 开头 | 普通 ETF | `9.9` | `sh.510300`、`sz.159915` |
+| `4/8/92` 开头 | 北交所 | `29.9` | `bj.430001`、`bj.830799`、`bj.920001` |
+| `30` / `68` 开头 | 创业板 / 科创板股票 | `19.9` | `sz.300750`、`sh.688001` |
+| 其余（含 `60/00/001/002/003`） | 主板 / 中小板 | `9.9` | `sh.600000`、`sz.002541` |
+| 无法识别 / 非标准代码 | 保守回退 | `9.9` | `sz.999999`，不报错 |
+
+覆盖优先级：**显式 `0`（关闭）> 显式正数（原样覆盖）> 未指定（按上表自动）**。
+响应中的 `context.price_limit_pct` / `config.price_limit_pct` 回填解析后的有效值，
+不会把 `null` 或自动推导前的值返回给前端。
+
+**ST 股 5%**：5 分钟缓存只有代码和 OHLCV，没有证券名称，无法仅凭代码可靠识别 ST。
+自动推导不会返回 5%；ST 标的必须显式传 `price_limit_pct=5`（或该标的实际阈值）。
+这是保留的显式覆盖能力，不是删除 ST 口径。
+
+### 3.4 三个入口的响应回填
+
+| 入口 | `config.price_limit_pct` | `context.price_limit_pct` |
+|---|---|---|
+| `/run` | 解析后的有效值 | 解析后的有效值 |
+| `/plateau` | 解析后的有效值 | 解析后的有效值（新增） |
+| `/optimize` | 解析后的有效值 | 解析后的有效值（新增） |
+
+新增的 `context.price_limit_pct` 是**向后兼容的增量字段**；旧客户端忽略即可，
+原有 `context` / `config` 字段语义不变。回测引擎的一字板判定仍可由显式 `0` 关闭。
 
 ---
 
@@ -471,7 +512,13 @@ python -m pytest tests -q
 - 参数高原 TPE 模式：稀疏 cells、`sampler/trials_evaluated/speedup_vs_grid` 字段、
   locked.selection 为 `tpe_fold_selection`、盲测仍有效；
 - 绩效报告：自包含（无外链）、HTML 转义、空结果降级、文件名安全、quantstats 缺失回退；
-- FastAPI 路由（options/run/plateau/optimize/report/下载）与 400/404 错误。
+- FastAPI 路由（options/run/plateau/optimize/report/下载）与 400/404 错误；
+- 涨跌停自动推导（`test_backtest5m_price_limit_auto.py`）：主板/创业板/科创板/
+  科创 ETF/可转债/北交所、显式 0、显式覆盖、上下界与未知代码回退；
+- 一字板边界（`test_backtest5m_price_limit_boundary.py`）：主板 -9.91%、创业板
+  -19.91%、ST 显式 5%、停牌与 T+1 叠加；
+- 三入口一致性（`test_backtest5m_plateau_optimize_consistency.py`）：`/run`、
+  `/plateau`、`/optimize` 的 `config/context` 有效阈值一致。
 
 ---
 
@@ -518,7 +565,7 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 5. **无盘口深度/流动性约束**：按固定股数成交，不考虑盘口深度、涨跌停封单排队
    和冲击成本；停牌只按 `volume <= 0` 跳过撮合，缺 bar 的交易日不会补造；
    涨跌停仅识别「一字板」（`high == low` 且相对前收达阈值；未指定阈值时按标的板块
-   自动取 9.9% / 19.9% / 29.9%，显式 0 关闭），
+   自动取 9.9% / 19.9% / 29.9%，显式 0 关闭；ST 5% 需显式传 `price_limit_pct=5`），
    盘中触及后打开的封板/开板不建模。
 6. **费用固定**：佣金率、最低佣金、印花税、滑点均为用户输入常量；实际券商的过户费
    （沪市万 0.1，ETF 免）、规费等未建模，跨 2023-08-28 之前的历史区间会低估印花税。

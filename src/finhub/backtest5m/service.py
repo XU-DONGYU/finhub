@@ -30,6 +30,18 @@ OPTIMIZE_MIN_IN_SAMPLE_DAYS = 40
 OPTIMIZE_MAX_GRID_COMPARE = 200
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+# 仅凭证券代码可确定的涨跌停档位。ST 股 5% 无法从代码前缀识别（名称不在
+# 5m 缓存内），必须由调用方显式传 ``price_limit_pct=5``；未知/非标准代码
+# 回退主板 9.9%，与引擎对「10% 涨跌停 + 交易所四舍五入边界」的保守口径一致。
+_MAIN_BOARD_LIMIT_PCT = 9.9
+_GROWTH_BOARD_LIMIT_PCT = 19.9
+_BSE_LIMIT_PCT = 29.9
+_ETF_CODE_PREFIXES = ("51", "52", "56", "58", "15", "16")
+_STAR_ETF_CODE_PREFIXES = ("588",)
+_CB_CODE_PREFIXES = ("11", "12")
+_BSE_CODE_PREFIXES = ("4", "8", "92")
+_GROWTH_BOARD_CODE_PREFIXES = ("30", "68")
+
 DEFAULT_RUN_PARAMS: dict[str, Any] = {
     "capital": 100_000.0,
     "fee": 0.025,
@@ -455,15 +467,43 @@ def _flatten(grouped: dict[str, list[dict]], days: list[str]) -> list[dict]:
     return [bar for day in days for bar in grouped.get(day, [])]
 
 
+def _code_digits(code: str) -> str:
+    """提取证券代码数字部分；接受 ``sh.600000`` / ``600000.SH`` 等写法。"""
+    return "".join(ch for ch in str(code or "") if ch.isdigit())
+
+
+def _default_price_limit_pct(code: str) -> float:
+    """按证券代码返回默认涨跌停阈值（百分比）。
+
+    判定顺序（先到先得）：
+
+    1. 可转债 ``11/12``（沪/深，含科创可转债）→ 19.9%；
+    2. ETF ``51/52/56/58/15/16`` → 科创 ETF ``588`` 19.9%，其余 9.9%；
+    3. 北交所 ``4/8/92`` → 29.9%；
+    4. 创业板/科创板 ``30/68`` → 19.9%；
+    5. 其余主板/未知代码 → 9.9% 保守回退。
+
+    ST 股 5% 无法仅凭代码识别，需显式传 ``price_limit_pct=5``。
+    """
+    digits = _code_digits(code)
+    if digits.startswith(_CB_CODE_PREFIXES):
+        return _GROWTH_BOARD_LIMIT_PCT
+    if digits.startswith(_ETF_CODE_PREFIXES):
+        if digits.startswith(_STAR_ETF_CODE_PREFIXES):
+            return _GROWTH_BOARD_LIMIT_PCT
+        return _MAIN_BOARD_LIMIT_PCT
+    if digits.startswith(_BSE_CODE_PREFIXES):
+        return _BSE_LIMIT_PCT
+    if digits.startswith(_GROWTH_BOARD_CODE_PREFIXES):
+        return _GROWTH_BOARD_LIMIT_PCT
+    return _MAIN_BOARD_LIMIT_PCT
+
+
 def _instrument_trade_rules(code: str) -> dict[str, Any]:
     """按标的代码推断真实 A 股交易规则（印花税、过户费、最小变动价位、手数、T+0/T+1）。"""
-    raw = str(code or "").strip().lower()
-    if "." in raw:
-        exch, digits = raw.split(".", 1)
-    else:
-        exch, digits = "", raw
-    digits = "".join(ch for ch in digits if ch.isdigit())
-    if digits.startswith(("51", "52", "56", "58", "15", "16")):
+    digits = _code_digits(code)
+    default_limit = _default_price_limit_pct(code)
+    if digits.startswith(_ETF_CODE_PREFIXES):
         return {
             "asset": "etf",
             "stamp_tax_rate": 0.0,
@@ -471,9 +511,9 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
             "tick_size": 0.001,
             "lot_size": 100,
             "t_plus": 1,
-            "default_limit_pct": 19.9 if digits.startswith("588") else 9.9,
+            "default_limit_pct": default_limit,
         }
-    if digits.startswith(("11", "12")):
+    if digits.startswith(_CB_CODE_PREFIXES):
         return {
             "asset": "cb",
             "stamp_tax_rate": 0.0,
@@ -481,9 +521,8 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
             "tick_size": 0.001,
             "lot_size": 10,
             "t_plus": 0,
-            "default_limit_pct": 19.9,
+            "default_limit_pct": default_limit,
         }
-    default_limit = 29.9 if digits.startswith(("4", "8", "92")) else (19.9 if digits.startswith(("30", "68")) else 9.9)
     return {
         "asset": "stock",
         "stamp_tax_rate": engine.STAMP_TAX,
@@ -1435,6 +1474,8 @@ def run_plateau(
         "bars_5m": len(bars_5m),
         "bars_daily": len(daily),
         "min_bars_5m": MIN_BARS_5M,
+        # 与 /run 一致：回填本次实际生效的涨跌停阈值，便于前端/审计确认口径。
+        "price_limit_pct": config["price_limit_pct"],
     }
     return _jsonable(
         {
@@ -1685,6 +1726,8 @@ def run_optimize(
         "bars_5m": len(bars_5m),
         "bars_daily": len(daily),
         "min_bars_5m": MIN_BARS_5M,
+        # 与 /run、/plateau 一致：回填本次实际生效的涨跌停阈值。
+        "price_limit_pct": config["price_limit_pct"],
     }
     data_snapshot = {
         "source": "sqlite",

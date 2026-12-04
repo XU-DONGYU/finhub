@@ -201,10 +201,14 @@ finhub/
 （`grid`）都是百分比费率但分属不同接口，分别显示为「回测手续费率」「网格佣金费率」。
 `backtest5m/router.py` 的请求模型在 API 边界先做与 `service` 一致的 `ge/le` 约束
 （资金、K、滑点、涨跌停、印花税、过户费、止损等），非法值不再进入回测；`0` 保留为
-「关闭规则」的合法语义。`price_limit_pct` 缺省为 `None`，service 按标的代码调用
-`_instrument_trade_rules()` 推导真实板块阈值（主板/普通 ETF 9.9%、创业板/科创板/
-科创 ETF/可转债 19.9%、北交所 29.9%），并回填到响应的 `context/config`；显式传
-`0` 仍关闭涨跌停判断。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
+「关闭规则」的合法语义。`price_limit_pct` 缺省为 `None`，由 **`backtest5m/service.py`
+包内自包含**的 `_default_price_limit_pct()` / `_instrument_trade_rules()` 推导真实
+板块阈值（主板/普通 ETF 9.9%、创业板/科创板/科创 ETF/可转债 19.9%、北交所 29.9%；
+未知代码回退 9.9%），并回填到 `/run`、`/plateau`、`/optimize` 响应的
+`context.price_limit_pct` 与 `config.price_limit_pct`；显式传 `0` 仍关闭涨跌停判断，
+显式其它数值原样覆盖。ST 5% 无法从代码识别，需显式传 `price_limit_pct=5`。
+上述函数位于 `backtest5m` 包内，因此不违反包隔离：`backtest5m` 仍只依赖自身包，
+不 import `core/services/sources/web`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

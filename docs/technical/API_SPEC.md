@@ -150,20 +150,42 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 | `stop_loss_pct` | `0 ~ 50` | 破网止损百分比；`0` 关闭 |
 | `max_positions` | `>= 0` | `0` 表示不限制 |
 | `slippage_pct` | `0 ~ 10` | 单边滑点百分比；`0` 关闭 |
-| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；**默认 `null`（未指定）按标的板块自动推导**：主板/普通 ETF `9.9`、创业板/科创板/科创 ETF/可转债 `19.9`、北交所 `29.9`。显式 `0` 关闭。上限 50 覆盖各板块 10%/20%/30% 及历史特殊标的，留出余量 |
+| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；**默认 `null`（未指定）按标的板块自动推导**，规则见下表。显式 `0` 关闭，显式其它数值原样覆盖自动值；上限 50 覆盖各板块 10%/20%/30% 及历史特殊标的，留出余量 |
 | `stamp_tax_pct` / `transfer_fee_pct` | `0 ~ 1` | 卖出印花税 / 双边过户费百分比；`null` 用标的默认，ETF/可转债传 `0` |
 | `lower` / `upper` | `>= 0.001` | 可选网格上下限；覆盖股票 0.01、ETF/可转债 0.001 的最小变动单位，`0.0005` 会被拒绝 |
 | `start` / `end` | `YYYY-MM-DD` | 可选，`start <= end` 由 service 再校验 |
 
+**`price_limit_pct` 自动推导表**（`backtest5m/service.py::_default_price_limit_pct`，
+仅依据 6 位证券代码，判定顺序自上而下）：
+
+| 代码特征 | 资产/板块 | 自动阈值 | 说明 |
+|---|---|---:|---|
+| `11` / `12` 开头 | 沪/深可转债（含科创可转债） | `19.9` | 优先于 ETF 判定；深市 `123/127/128` 均覆盖 |
+| `588` 开头 | 科创 ETF | `19.9` | 先于普通 ETF 判定 |
+| `51/52/56/58/15/16` 开头 | 普通 ETF | `9.9` | 其余沪深 ETF |
+| `4/8/92` 开头 | 北交所 | `29.9` | 含 `430/83x/87x/920` 等 |
+| `30` / `68` 开头 | 创业板 / 科创板 | `19.9` | 股票 |
+| 其余（含 `60/00/001/002/003`） | 主板 / 中小板 | `9.9` | 覆盖交易所涨跌停价四舍五入边界 |
+| 无法识别 / 非标准代码 | 保守回退 | `9.9` | 不报错；需要更宽/更窄阈值时显式传值 |
+
+**ST 股 5%**：5 分钟缓存只有代码与 OHLCV，没有证券名称，无法仅凭代码可靠识别 ST。
+因此自动推导不会返回 5%；ST 标的必须显式传 `price_limit_pct=5`（或其它实际阈值）。
+这是有意的显式覆盖，不是把 ST 口径删除。
+
 响应中的 `context.price_limit_pct` 与 `config.price_limit_pct` 始终是解析后的有效阈值
 （显式值原样保留，未指定时为按标的推导的板块默认值），便于前端与审计确认本次回测口径。
+`/backtest5m/run`、`/backtest5m/plateau`、`/backtest5m/optimize` 三个入口使用同一套
+service 解析逻辑，因此同一标的、同一请求参数下三者的有效阈值一致；`plateau` / `optimize`
+的 `context` 也新增了 `price_limit_pct` 回填字段。该字段是**新增**响应字段，旧客户端
+忽略即可，原有字段语义不变。
 
 `/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、
 `k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、
 `in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days 0 ~ 100000`、
-`n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`。
-`/backtest5m/report` 的 `ReportRequest` 继承 `RunRequest`，因此 `k`、`stop_loss_pct` 等
-边界同样生效。
+`n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`；`price_limit_pct` 的
+`null/0/显式覆盖` 语义与 `/run` 完全相同。
+`/backtest5m/report` 的 `ReportRequest` 继承 `RunRequest`，因此 `k`、`stop_loss_pct`、
+`price_limit_pct` 等边界同样生效。
 
 T+1、一字板涨跌停、停牌（`volume<=0`）不是请求参数，而是执行引擎按逐 bar 数据判断的规则。
 PRD §2.2 验收项与 `tests/test_backtest5m_rules.py` 黄金用例的映射：
@@ -207,12 +229,14 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
  "k_start":0.5,"k_end":1.5,"k_step":0.05,"stop_losses":[0.0,3.0,5.0,8.0],
  "window_days":126,"in_sample_ratio":0.70,"final_blind_days":63,
  "min_oos_days":252,"primary_metric":"realized_annual_pct","slippage_pct":0.05,
+ "price_limit_pct":null,
  "sampler":"tpe","n_trials":24,"seed":42,"startup_trials":8}
 ```
 
 返回 `k_values/stop_losses/cells/folds/parameter_stability/locked/summary/data_snapshot`；
 `cells[].plateau_score` 用于热力图和参数稳定性分析；TPE 模式 `cells[].sampled=true`
 且 `summary` 含 `cells_total/cells_evaluated/trials_evaluated/speedup_vs_grid`。
+`config.price_limit_pct` 与 `context.price_limit_pct` 均为解析后的有效阈值。
 
 数据不足时返回 400，并明确提示当前 5 分钟 bar 数 / 所需 bar 数；长历史缓存通常只覆盖
 `600000/601398/002026/002541/300888`。
@@ -225,11 +249,13 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 ```json
 {"code":"002541","k_start":0.5,"k_end":1.5,"k_step":0.05,
  "stop_losses":[0,3,5,8],"in_sample_ratio":0.7,"min_oos_days":126,
- "n_trials":40,"seed":42,"sampler":"tpe","primary_metric":"total_return_pct"}
+ "n_trials":40,"seed":42,"sampler":"tpe","primary_metric":"total_return_pct",
+ "price_limit_pct":null}
 ```
 
 返回 `space/search/best/baseline_grid/top/trials/summary/data_snapshot`；
-`search.evaluated` 是真实回测次数，`baseline_grid.matched_tpe_best` 表示 TPE 是否命中穷举最优。
+`search.evaluated` 是真实回测次数，`baseline_grid.matched_tpe_best` 表示 TPE 是否命中穷举最优；
+`config.price_limit_pct` 与 `context.price_limit_pct` 均为解析后的有效阈值。
 
 ### `POST /backtest5m/report` 与 `GET /backtest5m/report/{file_name}`
 
