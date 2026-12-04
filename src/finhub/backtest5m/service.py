@@ -29,10 +29,26 @@ K_MAX_POINTS = 101
 OPTIMIZE_MIN_IN_SAMPLE_DAYS = 40
 OPTIMIZE_MAX_GRID_COMPARE = 200
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-# 交易规则解析只校验「交易所前缀 + 6 位数字」，不要求行情缓存覆盖该标的。
-# ``/backtest5m/trade-rules`` 与冒烟脚本用它验证板块推导，不需要 5 分钟数据。
-_TRADE_RULE_CODE_RE = re.compile(
-    r"^(?:(?P<prefix1>sh|sz|bj)[.\-]?)?(?P<digits>\d{6})(?:[.\-]?(?P<prefix2>sh|sz|bj))?$"
+# 板块前缀表：``_stock_board`` / ``_board_detected`` / ``_instrument_trade_rules``
+# 共用同一份定义，避免新增板块时漏改某一处导致 ``board`` 与 ``board_detected``
+# 不一致。顺序即匹配优先级；科创板 / 科创 ETF 需在普通 ETF 之前判断。
+_MAIN_PREFIXES = ("60", "00")
+_CHINEXT_PREFIXES = ("30",)
+_STAR_PREFIXES = ("68",)
+_BSE_PREFIXES = ("4", "8", "92")
+_ETF_PREFIXES = ("51", "52", "56", "58", "15", "16")
+_CB_PREFIXES = ("11", "12")
+_STAR_ETF_PREFIX = "588"
+_BOARD_PREFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("main", _MAIN_PREFIXES),
+    ("chinext", _CHINEXT_PREFIXES),
+    ("star", _STAR_PREFIXES),
+    ("bse", _BSE_PREFIXES),
+    ("etf", _ETF_PREFIXES),
+    ("cb", _CB_PREFIXES),
+)
+_KNOWN_PREFIXES = tuple(
+    prefix for _board, prefixes in _BOARD_PREFIXES for prefix in prefixes
 )
 
 DEFAULT_RUN_PARAMS: dict[str, Any] = {
@@ -467,11 +483,11 @@ def _stock_board(digits: str) -> str:
     :func:`_instrument_trade_rules` 决定。未知代码（如 ``999999``）显式降级为
     主板 ``main``（``board_detected=False``），不会静默返回 ``None`` 或关闭规则。
     """
-    if digits.startswith("30"):
+    if digits.startswith(_CHINEXT_PREFIXES):
         return "chinext"
-    if digits.startswith("68"):
+    if digits.startswith(_STAR_PREFIXES):
         return "star"
-    if digits.startswith(("4", "8", "92")):
+    if digits.startswith(_BSE_PREFIXES):
         return "bse"
     return "main"
 
@@ -480,16 +496,7 @@ def _board_detected(digits: str) -> bool:
     """代码前缀是否属于已知 A 股板块；用于暴露未知代码的降级行为。"""
     if not digits:
         return False
-    return digits.startswith(
-        (
-            "60", "00",  # 沪深主板
-            "30",        # 创业板
-            "68",        # 科创板
-            "4", "8", "92",  # 北交所
-            "51", "52", "56", "58", "15", "16",  # ETF
-            "11", "12",  # 可转债
-        )
-    )
+    return digits.startswith(_KNOWN_PREFIXES)
 
 
 def _instrument_trade_rules(code: str) -> dict[str, Any]:
@@ -500,19 +507,19 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
     else:
         digits = raw
     digits = "".join(ch for ch in digits if ch.isdigit())
-    if digits.startswith(("51", "52", "56", "58", "15", "16")):
+    if digits.startswith(_ETF_PREFIXES):
         return {
             "asset": "etf",
-            "board": "star_etf" if digits.startswith("588") else "etf",
+            "board": "star_etf" if digits.startswith(_STAR_ETF_PREFIX) else "etf",
             "board_detected": _board_detected(digits),
             "stamp_tax_rate": 0.0,
             "transfer_fee_pct": 0.0,
             "tick_size": 0.001,
             "lot_size": 100,
             "t_plus": 1,
-            "default_limit_pct": 19.9 if digits.startswith("588") else 9.9,
+            "default_limit_pct": 19.9 if digits.startswith(_STAR_ETF_PREFIX) else 9.9,
         }
-    if digits.startswith(("11", "12")):
+    if digits.startswith(_CB_PREFIXES):
         return {
             "asset": "cb",
             "board": "convertible_bond",
@@ -526,8 +533,8 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
         }
     default_limit = (
         29.9
-        if digits.startswith(("4", "8", "92"))
-        else (19.9 if digits.startswith(("30", "68")) else 9.9)
+        if digits.startswith(_BSE_PREFIXES)
+        else (19.9 if digits.startswith(_CHINEXT_PREFIXES + _STAR_PREFIXES) else 9.9)
     )
     return {
         "asset": "stock",
@@ -595,26 +602,16 @@ def _resolved_trade_rules_payload(
 def _canonical_trade_rule_code(code: str) -> str:
     """把 ``600000`` / ``sh600000`` / ``bj.830799`` 归一为可展示的代码。
 
-    与 :func:`finhub.backtest5m.data.normalize_code` 不同，这里允许 ``bj``，
-    因为交易规则推导不读取 5 分钟缓存，北交所也应可在冒烟中验证。
+    直接复用 :func:`finhub.backtest5m.data.normalize_code`，确保
+    ``/backtest5m/trade-rules`` 与 ``/backtest5m/run`` 对同一输入得到完全相同
+    的 ``resolved.code``；两个入口的差异只应来自行情缓存是否存在，而不是
+    代码归一化口径。数据层已支持 ``bj`` 前缀，因此北交所标的只要缓存存在
+    也可走 ``/run``。
     """
-    text = str(code or "").strip().lower()
-    match = _TRADE_RULE_CODE_RE.match(text)
-    if not match:
-        raise BacktestError(
-            f"证券代码格式错误：{code!r}；支持 600000 / sh600000 / sh.600000 / "
-            "600000.SH / bj.830799"
-        )
-    digits = match.group("digits")
-    prefix = match.group("prefix1") or match.group("prefix2")
-    if prefix is None:
-        if digits.startswith(("4", "8", "92")):
-            prefix = "bj"
-        elif digits.startswith(("6", "5", "9")):
-            prefix = "sh"
-        else:
-            prefix = "sz"
-    return f"{prefix}.{digits}"
+    try:
+        return data.normalize_code(code)
+    except data.CodeFormatError as exc:
+        raise BacktestError(str(exc)) from exc
 
 
 def resolve_trade_rules(

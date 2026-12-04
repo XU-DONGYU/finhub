@@ -73,7 +73,7 @@ def test_run_explicit_override_is_echoed_as_explicit(client):
     assert result["context"]["price_limit_pct"] == 5.0
 
 
-def test_run_explicit_zero_disables_limit_and_is_echoed(client):
+def test_run_explicit_zero_disables_limit(client):
     response = client.post(
         "/api/v1/backtest5m/run",
         json={"code": "600000", "price_limit_pct": 0},
@@ -85,6 +85,69 @@ def test_run_explicit_zero_disables_limit_and_is_echoed(client):
     assert result["resolved"]["price_limit_source"] == "explicit"
     assert result["config"]["price_limit_pct"] == 0.0
     assert result["context"]["price_limit_pct"] == 0.0
+
+
+def test_run_explicit_equals_board_default_marks_explicit(client):
+    # 600000 板块默认 9.9，显式传 9.9：数值相等但来源必须仍是 explicit。
+    response = client.post(
+        "/api/v1/backtest5m/run",
+        json={"code": "600000", "price_limit_pct": 9.9},
+    )
+    assert response.status_code == 200
+    result = response.json()["data"]
+
+    assert result["resolved"]["price_limit_pct"] == 9.9
+    assert result["resolved"]["price_limit_source"] == "explicit"
+    assert result["config"]["price_limit_pct"] == 9.9
+    assert result["context"]["price_limit_pct"] == 9.9
+
+
+@pytest.mark.parametrize(
+    ("code", "canonical", "board"),
+    [
+        ("600000", "sh.600000", "main"),
+        ("300750", "sz.300750", "chinext"),
+        ("830799", "bj.830799", "bse"),
+        ("sh.588000", "sh.588000", "star_etf"),
+    ],
+)
+def test_trade_rules_and_run_agree_on_canonical_code(
+    tmp_path, monkeypatch, code, canonical, board
+):
+    """/trade-rules 与 /run 必须共享同一代码归一化口径（含 bj 北交所）。
+
+    两个入口的差别只允许是「行情缓存是否存在」，不能是 ``resolved.code``
+    或板块推导本身。这里给每个代表代码写一份对应缓存，逐一比对。
+    """
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3", code=canonical)
+    client = _client(monkeypatch, db)
+
+    rules_response = client.get(
+        "/api/v1/backtest5m/trade-rules", params={"code": code}
+    )
+    run_response = client.post("/api/v1/backtest5m/run", json={"code": code})
+    assert rules_response.status_code == 200, rules_response.text
+    assert run_response.status_code == 200, run_response.text
+
+    rules = rules_response.json()["data"]
+    run_resolved = run_response.json()["data"]["resolved"]
+    assert rules["code"] == run_resolved["code"] == canonical
+    assert rules["board"] == run_resolved["board"] == board
+    assert rules["price_limit_pct"] == run_resolved["price_limit_pct"]
+    assert rules["board_detected"] == run_resolved["board_detected"] is True
+
+
+def test_trade_rules_unknown_code_falls_back_to_main(tmp_path, monkeypatch):
+    client = _client(monkeypatch, tmp_path / "missing.sqlite3")
+
+    response = client.get("/api/v1/backtest5m/trade-rules", params={"code": "999999"})
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["board"] == "main"
+    assert data["board_detected"] is False
+    assert data["price_limit_pct"] == 9.9
+    assert data["price_limit_source"] == "board_default"
 
 
 @pytest.mark.parametrize(
@@ -132,10 +195,28 @@ def test_trade_rules_endpoint_respects_explicit_override(tmp_path, monkeypatch):
     assert resolved["board"] == "chinext"
 
 
-def test_trade_rules_endpoint_rejects_invalid_code(tmp_path, monkeypatch):
+def test_trade_rules_explicit_zero_disables_limit(tmp_path, monkeypatch):
     client = _client(monkeypatch, tmp_path / "missing.sqlite3")
 
-    response = client.get("/api/v1/backtest5m/trade-rules", params={"code": "not-a-code"})
+    response = client.get(
+        "/api/v1/backtest5m/trade-rules",
+        params={"code": "600000", "price_limit_pct": 0},
+    )
+
+    assert response.status_code == 200
+    resolved = response.json()["data"]
+    assert resolved["price_limit_pct"] == 0.0
+    assert resolved["price_limit_source"] == "explicit"
+    assert resolved["board"] == "main"
+
+
+@pytest.mark.parametrize(
+    "code", ["", "abc", "60000", "6000000", "xx.600000"]
+)
+def test_trade_rules_rejects_invalid_code(tmp_path, monkeypatch, code):
+    client = _client(monkeypatch, tmp_path / "missing.sqlite3")
+
+    response = client.get("/api/v1/backtest5m/trade-rules", params={"code": code})
 
     assert response.status_code == 400
     assert "证券代码格式错误" in response.json()["detail"]

@@ -144,7 +144,10 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 不读取 5 分钟行情缓存，直接按代码解析交易规则；用于部署冒烟、前端提示与
 调用方自检。`price_limit_pct` 缺省（不传该查询参数）表示按板块自动推导，
 显式 `0` 表示关闭涨跌停。该接口与 `POST /backtest5m/run` 共用
-`service.resolve_trade_rules()`，因此本地未缓存的创业板/北交所代码也能验证口径。
+`data.normalize_code()` 代码归一化与 `service._effective_trade_rules()` 推导逻辑，
+区别仅是 `/run` 还要求对应 5 分钟缓存存在；因此本地未缓存的创业板/北交所代码
+也能在 `/trade-rules` 验证口径，而 `/run` 对同一代码只在缓存缺失时返回 400
+（错误文案提示补数，不再是「不支持 bj」）。
 
 ```bash
 curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
@@ -157,13 +160,36 @@ curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
  "lot_size":100,"t_plus":1}}
 ```
 
+显式覆盖示例（`600000` 板块默认 `9.9`，显式传 `5.0`；传 `0` 则关闭涨跌停）：
+
+```bash
+curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=600000&price_limit_pct=5.0'
+curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=600000&price_limit_pct=0'
+```
+
+```json
+{"ok":true,"data":{"code":"sh.600000","asset":"stock","board":"main",
+ "board_detected":true,"price_limit_pct":5.0,"price_limit_source":"explicit",
+ "stamp_tax_pct":0.05,"transfer_fee_pct":0.001,"tick_size":0.01,
+ "lot_size":100,"t_plus":1}}
+```
+
+```json
+{"ok":true,"data":{"code":"sh.600000","asset":"stock","board":"main",
+ "board_detected":true,"price_limit_pct":0.0,"price_limit_source":"explicit",
+ "stamp_tax_pct":0.05,"transfer_fee_pct":0.001,"tick_size":0.01,
+ "lot_size":100,"t_plus":1}}
+```
+
 - `price_limit_source`：`board_default`（未指定，按板块推导）或 `explicit`
-  （用户显式传入，含 `0`）。
+  （用户显式传入，含 `0`；显式值与板块默认相同也仍标记 `explicit`）。
 - `board`：`main` / `chinext` / `star` / `bse` / `etf` / `star_etf` /
   `convertible_bond`。
+- 代码归一化：裸 `600000` / `300750` / `830799` 与 `sh600000` / `sh.600000` /
+  `600000.SH` / `bj.830799` 均受支持，北交所统一为 `bj.` 前缀。
 - 未知但格式合法的代码（如 `999999`）降级为主板 `main`、`board_detected=false`，
-  阈值仍是 `9.9`，不会静默返回 `null` 或关闭规则；非法格式返回 HTTP 400 与可读的
-  `detail` 文案（与 `/run` 的参数错误一致）。
+  阈值仍是 `9.9`，不会静默返回 `null` 或关闭规则；非法格式（空串、非数字、
+  5/7 位、非法前缀）返回 HTTP 400 与可读的 `detail` 文案（与 `/run` 的参数错误一致）。
 
 ### `POST /backtest5m/run`
 
@@ -204,7 +230,25 @@ curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
 ```
 
 `resolved.price_limit_pct`、`config.price_limit_pct`、`context.price_limit_pct`
-三者必须同值；显式 `price_limit_pct=5.0` 时 `price_limit_source="explicit"`。
+三者必须同值；显式 `price_limit_pct=5.0` 时三者都是 `5.0` 且
+`price_limit_source="explicit"`（即使显式值与板块默认恰好相同，也仍标记
+`explicit`）。显式 `price_limit_pct=0` 时三者都是 `0.0`，表示关闭涨跌停，
+不得回落到板块默认值：
+
+```json
+{"code":"sh.600000","asset":"stock","board":"main","board_detected":true,
+ "price_limit_pct":5.0,"price_limit_source":"explicit",
+ "stamp_tax_pct":0.05,"transfer_fee_pct":0.001,"tick_size":0.01,
+ "lot_size":100,"t_plus":1}
+```
+
+```json
+{"code":"sh.600000","asset":"stock","board":"main","board_detected":true,
+ "price_limit_pct":0.0,"price_limit_source":"explicit",
+ "stamp_tax_pct":0.05,"transfer_fee_pct":0.001,"tick_size":0.01,
+ "lot_size":100,"t_plus":1}
+```
+
 该字段不改变已有 `context` / `config` 契约，新增字段按向后兼容处理。
 
 `/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、

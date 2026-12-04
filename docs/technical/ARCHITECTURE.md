@@ -238,10 +238,12 @@ finhub/
 `_instrument_trade_rules()` 推导真实板块阈值（主板/普通 ETF 9.9%、创业板/科创板/
 科创 ETF/可转债 19.9%、北交所 29.9%），并回填到响应的 `context/config` 与新增的
 `resolved`（含 `board`、`board_detected`、`price_limit_source`）；显式传 `0` 仍关闭
-涨跌停判断。`GET /backtest5m/trade-rules` 复用同一解析函数但不读行情缓存，部署冒烟
-可据此验证本地未缓存的创业板/北交所代码。ST 无法仅凭代码前缀识别，默认按主板
-`9.9`，需要时显式传 `5.0`；未知板块同样降级为主板 `9.9`，`board_detected=false`，
-不会静默关闭规则。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
+涨跌停判断。`GET /backtest5m/trade-rules` 与 `/run` 共用 `data.normalize_code()`
+和 `_effective_trade_rules()`，但不读行情缓存，部署冒烟可据此验证本地未缓存的
+创业板/北交所代码；`/run` 对北交所标的自此也只要求缓存存在，而不是直接拒绝
+`bj` 前缀。ST 无法仅凭代码前缀识别，默认按主板 `9.9`，需要时显式传 `5.0`；
+未知板块同样降级为主板 `9.9`，`board_detected=false`，不会静默关闭规则。
+`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
 
 5 分钟回测的进程内任务边界：`api/routers/backtest.py::_ENSURE_LOCK` 保证
 `POST /backtest5m/ensure` 同一时刻只跑一个补数任务，重复请求返回 400
@@ -395,6 +397,11 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 未指定 `price_limit_pct` 时按板块推导 | `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board` |
 | 交易规则纯解析覆盖主板/创业板/科创板/北交所/ETF/可转债与未知代码 | `tests/test_price_limit_resolve.py::test_resolve_trade_rules_by_board` |
 | `/run` 回显 `resolved.price_limit_pct` 且与 `context/config` 同值 | `tests/test_backtest5m_run_price_limit.py::test_run_response_echoes_resolved_board_default` |
+| 显式 `0` 关闭涨跌停且三处同值、不被板块默认覆盖 | `tests/test_backtest5m_run_price_limit.py::test_run_explicit_zero_disables_limit` |
+| 显式值等于板块默认时 `price_limit_source` 仍为 `explicit` | `tests/test_backtest5m_run_price_limit.py::test_run_explicit_equals_board_default_marks_explicit` |
+| `/trade-rules` 与 `/run` 对同一代码（含北交所）归一化结果一致 | `tests/test_backtest5m_run_price_limit.py::test_trade_rules_and_run_agree_on_canonical_code` |
+| `/trade-rules` 非法代码返回 400「证券代码格式错误」 | `tests/test_backtest5m_run_price_limit.py::test_trade_rules_rejects_invalid_code` |
+| 未知合法代码降级主板且 `board_detected=false` | `tests/test_backtest5m_run_price_limit.py::test_trade_rules_unknown_code_falls_back_to_main` |
 | 无行情缓存时 `/trade-rules` 仍可验证各板块阈值 | `tests/test_backtest5m_run_price_limit.py::test_trade_rules_endpoint_works_without_market_cache` |
 | `/run` 使用解析后的板块阈值锁死一字涨停日 | `tests/test_backtest5m_run_price_limit.py::test_run_uses_resolved_limit_for_one_word_limit_up` |
 | 带前缀未知板块降级为主板 9.9% | `tests/test_backtest5m_limit_pct.py::test_unknown_prefixed_code_falls_back` |

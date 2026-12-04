@@ -50,13 +50,16 @@ def test_normalize_code_variants(raw, expected):
     assert data.normalize_code(raw) == expected
 
 
-def test_normalize_code_rejects_invalid_and_bj():
+def test_normalize_code_rejects_invalid_and_accepts_bj():
     with pytest.raises(data.CodeFormatError):
         data.normalize_code("abc")
     with pytest.raises(data.CodeFormatError):
         data.normalize_code("12345")
-    with pytest.raises(data.CodeFormatError):
-        data.normalize_code("bj430047")
+    # 北交所与沪深共用同一归一化口径；是否可回测只取决于缓存是否存在。
+    assert data.normalize_code("bj430047") == "bj.430047"
+    assert data.normalize_code("430047") == "bj.430047"
+    assert data.normalize_code("830799") == "bj.830799"
+    assert data.normalize_code("920001") == "bj.920001"
 
 
 # ---------------------------------------------------------------------------

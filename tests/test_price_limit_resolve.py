@@ -81,10 +81,20 @@ def test_explicit_override_is_respected_and_marked_explicit():
     assert resolved["board"] == "chinext", "显式覆盖不改写板块信息"
 
 
-def test_explicit_zero_disables_limit_instead_of_falling_back():
-    resolved = service.resolve_trade_rules("300750", {"price_limit_pct": 0})
+def test_resolve_explicit_zero():
+    resolved = service.resolve_trade_rules("600000", {"price_limit_pct": 0})
 
     assert resolved["price_limit_pct"] == 0.0
+    assert resolved["price_limit_source"] == "explicit"
+    assert resolved["board"] == "main"
+
+
+def test_resolve_explicit_equals_board_default_keeps_explicit_source():
+    # 600000 的板块默认就是 9.9；显式传同一个值仍必须标记为 explicit，
+    # 不能因为数值相等就退回 board_default。
+    resolved = service.resolve_trade_rules("600000", {"price_limit_pct": 9.9})
+
+    assert resolved["price_limit_pct"] == 9.9
     assert resolved["price_limit_source"] == "explicit"
 
 
@@ -95,15 +105,31 @@ def test_empty_input_falls_back_to_board_default():
     assert resolved["price_limit_source"] == "board_default"
 
 
-@pytest.mark.parametrize("code", ["not-a-code", "12345", "sh.1234567", "", "  "])
+@pytest.mark.parametrize(
+    "code",
+    ["", "abc", "60000", "6000000", "xx.600000", "not-a-code", "12345", "sh.1234567", "  "],
+)
 def test_invalid_codes_are_rejected(code):
-    with pytest.raises(service.BacktestError):
+    with pytest.raises(service.BacktestError) as excinfo:
         service.resolve_trade_rules(code)
+    assert "证券代码格式错误" in str(excinfo.value)
 
 
-@pytest.mark.parametrize("code", ["600000", "sh600000", "600000.SH", "bj.830799"])
-def test_code_formats_are_canonicalized(code):
-    resolved = service.resolve_trade_rules(code)
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [
+        ("600000", "sh.600000"),
+        ("sh600000", "sh.600000"),
+        ("600000.SH", "sh.600000"),
+        ("300750", "sz.300750"),
+        ("sh.588000", "sh.588000"),
+        ("830799", "bj.830799"),
+        ("bj.830799", "bj.830799"),
+        ("920001", "bj.920001"),
+    ],
+)
+def test_code_formats_are_canonicalized(raw, canonical):
+    resolved = service.resolve_trade_rules(raw)
 
-    assert resolved["code"].count(".") == 1
-    assert resolved["price_limit_pct"] in {9.9, 29.9}
+    assert resolved["code"] == canonical
+    assert resolved["price_limit_pct"] > 0

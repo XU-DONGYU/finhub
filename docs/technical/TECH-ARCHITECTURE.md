@@ -323,7 +323,9 @@ flowchart LR
 在未缓存标的上直接 400 并列出已缓存代码，不触发下载。`/ensure` 只是显式运维入口。
 `/trade-rules` 不打开行情缓存，`price_limit_pct=null` 表示按板块推导，未知但合法的代码
 降级主板 `9.9` 并返回 `board_detected=false`；`/run` 响应中的 `resolved` 与
-`context/config.price_limit_pct` 同值，供前端与部署冒烟断言。
+`context/config.price_limit_pct` 同值，供前端与部署冒烟断言。两个入口共用
+`data.normalize_code()`（含 `bj` 北交所）与同一交易规则推导，`/run` 仅额外要求
+对应 5 分钟缓存存在；显式 `0` 在两个入口都表示关闭涨跌停，不会被板块默认值覆盖。
 
 进程内锁：`/ensure` 重复请求返回 400（`已有回测数据补数任务在运行，请稍后重试`）；
 `/plateau` 与 `/optimize` 共用重任务锁，重复请求返回 409

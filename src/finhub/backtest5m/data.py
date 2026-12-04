@@ -77,27 +77,31 @@ def cache_path() -> Path:
 
 
 def normalize_code(code: str | int) -> str:
-    """把 ``600000`` / ``sh600000`` / ``sh.600000`` / ``600000.SH`` 归一为 ``sh.600000``。"""
+    """把 ``600000`` / ``sh600000`` / ``sh.600000`` / ``600000.SH`` 归一为 ``sh.600000``。
+
+    支持 ``sh`` / ``sz`` / ``bj`` 三个交易所前缀；``bj`` 不再被拒绝，因为交易
+    规则推导与缓存查询都应使用同一归一化口径，北交所标的只要缓存存在即可回测。
+    """
     text = str(code or "").strip().lower()
     match = _CODE_RE.match(text)
     if not match:
         raise CodeFormatError(
-            f"证券代码格式错误：{code!r}；支持 600000 / sh600000 / sh.600000 / 600000.SH"
+            f"证券代码格式错误：{code!r}；支持 600000 / sh600000 / sh.600000 / "
+            "600000.SH / bj.830799"
         )
     prefix = match.group("prefix1") or match.group("prefix2")
     digits = match.group("digits")
     if prefix is None:
-        if digits[0] in "659":
+        # 与 service._canonical_trade_rule_code / 板块前缀表保持一致：
+        # 4/8/92 开头为北交所，6/5/9 开头为沪市，0/1/2/3 开头为深市。
+        if digits.startswith(("4", "8", "92")):
+            prefix = "bj"
+        elif digits[0] in "659":
             prefix = "sh"
         elif digits[0] in "0123":
             prefix = "sz"
-        elif digits[0] in "48":
-            prefix = "bj"
         else:  # 例如 7xxxxx 新股/配股，按沪市兜底
             prefix = "sh"
-    if prefix == "bj":
-        # 当前 BaoStock 缓存只有沪深；显式报错而不是悄悄落到别的市场
-        raise CodeFormatError("当前 5 分钟缓存只覆盖沪深股票（sh/sz），不支持 bj 代码")
     return f"{prefix}.{digits}"
 
 
