@@ -36,6 +36,11 @@ python -m finhub.cli initdb
 1. **前置环境变量与数据源说明**：
    - **免 Token（需外网可达）**：`tencent`（日线/实时行情）与 `baostock`（5 分钟长历史，默认 `FINHUB_BAOSTOCK_ENABLED=true`，需已安装 `baostock` 依赖）无需 API Token。
    - **需外部数据源凭证**：标的池（universe）与龙虎榜等扩展接口依赖 `HITHINK_FINANCE_API_KEY`（浮摇 fuyao）或 `IFIND_REFRESH_TOKEN` / `IFIND_ACCESS_TOKEN`（同花顺 iFinD）。若处于无外网或无凭据沙箱中，同步任务无法拉取线上行情，需由运维挂载预置 `finhub.db` 与 `intraday.sqlite3`。
+   - **无外网 / 无凭据沙箱的替代离线验证路径**：仓库中的 `tests/fixtures_grid/600000.json`、`tests/fixtures_grid/002541.json` 仅为单元测试样例，不是可直接挂载的 SQLite 数据库。未挂载预置数据库时，`sync` 与 `/api/v1/backtest5m/ensure` 会预期返回 `503 DATA_UNAVAILABLE`；此时可先运行仓库离线契约测试集验证并发、429 退避与空库语义（无需外网或数据源凭证）：
+     ```bash
+     python -m pytest tests/scripts/test_verify_concurrency.py tests/integration/test_backtest5m_locks.py tests/unit/test_backoff.py tests/test_weekly_notify_empty_db.py -q
+     ```
+     如需在无外网环境下端到端启动服务并跑通 5 分钟回测，须按第 4 节表结构在 `FINHUB_INTRADAY_CACHE` 的 `bars` 表预置至少 1 只标的 ≥ 2000 根 `frequency='5'` 与 ≥ 20 根 `frequency='d'` 行情（离线一键演示数据生成脚本见跟踪单 #108）。
 2. **触发首次筛选与主力追踪同步（场景一 & 场景三）**：
    - **方式 A（推荐，Web 运维页）**：启动服务 `python -m finhub.cli serve` 后打开 `#/ops`（「数据与任务」），点击「全量同步」，或按需分别点击「网格筛选同步」「主力追踪同步」「龙虎榜同步」。
    - **方式 B（API 脚本触发）**：先获取 CSRF Token 再触发后台任务：
@@ -240,9 +245,9 @@ exit "${failed}"
 
 仓库已把同一口径实现为 `finhub/utils/retry.py::post_with_backoff`，离线脚本可直接复用；下面是等价的独立示例（不依赖 finhub 包），并附 **4 路并发 `/api/v1/backtest5m/run` 验证脚本**。
 
-> **可直接运行的仓库脚本**：同一逻辑已抽为 `scripts/verify_concurrency.py`，默认 4 路并发、6 个任务；可用 `python scripts/verify_concurrency.py --workers 4 --tasks 6` 运行。脚本在 `codes` 为空时先串行 `ensure` 至少 1 个代码，`ensure` 返回 503 时以非 0 退出且不进入并发阶段，便于 CI/运维复现空库冷启动边界。
+> **可直接运行的仓库脚本**：同一逻辑已抽为 `scripts/verify_concurrency.py`，默认 4 路并发、6 个任务；可用 `python scripts/verify_concurrency.py --workers 4 --tasks 6` 运行。脚本在 `codes` 为空时先串行 `ensure` 至少 1 个代码（默认 `600000`）；若无外网或不足 2000 根 5 分钟 bar 导致 `ensure` 返回 HTTP `503 DATA_UNAVAILABLE`，脚本会向 stderr 打印 `FAIL: POST /backtest5m/ensure(...) 返回 HTTP 503：...` 并以**退出码 `1`** 立即终止，**不会进入并发 `/run` 阶段**（退出码约定：`0` 全部成功、`1` `options`/`ensure` 前置失败或参数错误、`2` 至少一个并发 `/run` 失败）。无外网环境下如需验证该拦截契约与 429 退避逻辑，请运行 `python -m pytest tests/scripts/test_verify_concurrency.py tests/unit/test_backoff.py -q`。
 
-> **空库验证前置**：若 `GET /api/v1/backtest5m/options` 返回 `codes: []`，请先用上面的串行脚本对至少 1 个代码（例如 `600000`）调用 `POST /api/v1/backtest5m/ensure` 预热成功，并确认 `/options` 已返回该代码后，再运行下方的并发 `/run` 脚本（可对同一已预热代码传不同 `k` 值，或对多个已预热代码并发验证）。
+> **空库验证前置**：若 `GET /api/v1/backtest5m/options` 返回 `codes: []`，请先用上面的串行脚本对至少 1 个代码（例如 `600000`）调用 `POST /api/v1/backtest5m/ensure` 预热成功（或挂载预置 `intraday.sqlite3`），并确认 `/options` 已返回该代码后，再运行下方的并发 `/run` 脚本（可对同一已预热代码传不同 `k` 值，或对多个已预热代码并发验证）。
 
 ```python
 from concurrent.futures import ThreadPoolExecutor, as_completed

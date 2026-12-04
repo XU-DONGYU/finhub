@@ -11,7 +11,7 @@ gh issue list --state open --label ready-for-dev
 gh issue list --state open --label user-feedback
 ```
 
-- 2026-12-04 15:20 UTC / 23:20 香港时间复核：`#74`（PR #83，`#/track` 空库 `has_sync=false` 结构化空态）与 `#75`（PR #87，`cli sync` 子命令修复）均已合入；`#70` 的两张子单闭环，待本手册 PR 合入后关闭。另有 CI 返工单 `#81` 与本次 QA 返工跟踪 `#79`，不属于产品功能队列。
+- 2026-12-04 15:45 UTC / 23:45 香港时间复核：#103 已随 PR #104 合入并闭环；当前 `user-feedback` 开放单为 #98，已拆分并新开 2 张 `ready-for-dev` 子单（#107 `weekly-notify` 空库数据源状态区分未同步与全部正常、#108 `scripts/seed_offline_demo.py` 离线演示库生成脚本），待开发与测试闭环后统一关闭 #98。
 - 若命令输出与本条不一致，以 GitHub 为准，更新本条时间戳与结论；**禁止沿用旧快照，禁止写死 `open=0`**。
 
 ## 已合入项与验收证据

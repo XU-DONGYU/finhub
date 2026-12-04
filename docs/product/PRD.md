@@ -28,3 +28,8 @@
 - **`ensure` 前置与返回样例**：明确 `POST /api/v1/backtest5m/ensure` 自动创建 `FINHUB_INTRADAY_CACHE` 父目录与表结构、无需 fuyao/iFinD Token（依赖 BaoStock 与网络），并给出 `200` / `503` / `400` 返回样例；响应字段固定为 `bars_5m` / `bars_daily`，不使用单数 `bars`。
 - **并发验证脚本**：手册第 4 节给出可直接复制运行的 4~8 路并发 `/api/v1/backtest5m/run`（含 `post_with_backoff` 与 `codes` 为空时先串行预热至少 1 个代码的衔接步骤）；同一逻辑抽为 `scripts/verify_concurrency.py` 并有离线单测，确保空缓存/`ensure` 503 时不进入并发阶段。
 - **空态与 CLI**：`#/track` 空库已由 #74 实现为 `has_sync: false` 结构化空态（与 `#/screener` 的 `has_run` 同口径），页面引导 `#/ops` 完成首次同步；`finhub.cli sync` 已由 #75 与 `services/sync.py` 真实签名对齐并补齐 `tests/test_cli_sync.py` 回归测试。
+
+### 3.3 高并发重度用户反馈 #98（2026-12-04）
+
+- **离线沙箱验证与 `verify_concurrency.py` 预期行为**：`USER_GUIDE.md` 1.2 节与第 4 节补充无外网/无凭证沙箱的替代验证手段（`tests/scripts/test_verify_concurrency.py`、`tests/integration/test_backtest5m_locks.py`、`tests/unit/test_backoff.py`），并明确 `scripts/verify_concurrency.py` 在 `codes` 为空且 `ensure` 返回 HTTP `503` 时以退出码 `1` 终止、不进入并发 `/run` 阶段的预期行为。离线一键演示数据生成脚本拆分为开发子单 #108。
+- **周报空库数据源状态**：`weekly-notify` 在 `initdb` 空库且 `source_status` 表尚无任何记录时，不得输出「数据源状态：全部正常」，应区分「尚未同步（暂无状态记录）」与「全部正常」（拆分开发子单 #107）。
