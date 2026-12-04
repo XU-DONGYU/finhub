@@ -1,8 +1,7 @@
-name: Async Agent - Security Audit
+name: Async Agent - Security (Manual Fallback; Primary = Cursor)
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
+  # 安全角色由本地 Cursor（wt-security）接管；此处仅保留手动兜底触发，避免自动消耗 DEEPSEEK_API_KEY
   workflow_dispatch:
     inputs:
       pr_number:

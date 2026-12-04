@@ -48,5 +48,5 @@ if [ "${RUN_LOCAL_SEC}" = "1" ]; then
   run_agent "security" "${MODEL_SEC:-deepseek-reasoner}"
   echo "安全审计已完成，请查看 GitHub PR Review 状态。"
 else
-  echo "[NEXT] 安全审查由 Cursor 云端代理执行，报告见 docs/reports/security-audit.md。"
+  echo "[NEXT] 请在 Cursor 打开 ${WT_ROOT}/wt-security，引用 .agents/prompts/security.md 对 Issue #${ISSUE_ID} 关联的 PR 执行安全审查。"
 fi
