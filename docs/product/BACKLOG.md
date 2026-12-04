@@ -23,7 +23,7 @@ gh issue list --state open --label user-feedback
 - **#54 / #57 / #58**（PR #60、#62、#63）：补齐 5 分钟缓存结构、串行预热、并发互斥、429/5xx/超时退避与空缓存提示；证据见 §9.1 的退避条目与 `tests/test_backtest5m_no_cache.py`。
 - **#74**（PR #83）：`#/track` 空库返回 `has_sync=false` 的 HTTP 200 结构化空态，页面提示「尚未同步主力追踪数据」并引导 `#/ops`；证据见 `tests/test_track_empty_state.py`、`tests/api/test_track_main_force_empty_state.py`、`tests/frontend/test_track_page_empty_state.py`。
 - **#75**（PR #87）：`finhub.cli sync` 与 `services/sync.py` 真实签名对齐，失败时返回结构化 JSON 与非零退出码；证据见 `tests/test_cli_sync.py`、`tests/cli/test_cli_sync_contract.py`。
-- **#70**（PR #78）：空库冷启动最短路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本；子单 #74 / #75 均已闭环。
+- **#70**（PR #78）：空库冷启动最短路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本；子单 #74 / #75 均已闭环。证据：`scripts/verify_concurrency.py`、`tests/scripts/test_verify_concurrency.py`，具体测试锚点见 §9.1。
 - **PRD 3.1 的 #54 衍生口径**：默认 `min_oos_days=30`、沪深股票过户费每边 `0.001%`；证据见 §9.1 的默认值/覆盖与过户费条目。
 
 ## 口径复核（2026-12-04 返工）
