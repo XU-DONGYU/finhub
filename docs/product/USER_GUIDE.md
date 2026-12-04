@@ -40,7 +40,18 @@ python -m finhub.cli initdb
      ```bash
      python -m pytest tests/scripts/test_verify_concurrency.py tests/integration/test_backtest5m_locks.py tests/unit/test_backoff.py tests/test_weekly_notify_empty_db.py -q
      ```
-     如需在无外网环境下端到端启动服务并跑通 5 分钟回测，须按第 4 节表结构在 `FINHUB_INTRADAY_CACHE` 的 `bars` 表预置至少 1 只标的 ≥ 2000 根 `frequency='5'` 与 ≥ 20 根 `frequency='d'` 行情（离线一键演示数据生成脚本见跟踪单 #108）。
+     如需在无外网环境下端到端启动服务并跑通 **网格筛选 / 5 分钟回测 / 主力追踪** 三个场景与第 4 节的并发验证脚本，仓库自带 `scripts/seed_offline_demo.py`：它不访问网络、不调用外部数据源，直接生成一份最小确定性演示库（`finhub.db` + `intraday.sqlite3`），并按第 4 节表结构为演示标的写入 2880 根 `frequency='5'` 与 150 根 `frequency='d'` 行情。默认写入 `FINHUB_DATA_DIR`（未设置时 `data/`）：
+     ```bash
+     # 空目录冷启动；默认 data/finhub.db + data/intraday.sqlite3
+     python scripts/seed_offline_demo.py
+     # 等价显式写法（便于在 CI/沙箱中隔离目录）
+     python scripts/seed_offline_demo.py --data-dir /tmp/finhub-demo/data \
+       --intraday-cache /tmp/finhub-demo/data/intraday.sqlite3
+     ```
+     成功时 stdout 输出一行 JSON，包含 `db`、`intraday`、`demo_codes`（`sh.600000`、`sh.510300`）与 `bars_5m_per_code=2880`。演示库固定以 `2026-11-27` 为数据日，写入 600000（股票）、510300/510050（ETF）的行情与筛选/主力/重叠物化结果；5 分钟缓存每只演示标的包含 2880 根 `frequency='5'` 与 150 根 `frequency='d'`，`adjustflag='2'`。
+
+     > 安全保护：若目标 `finhub.db` 已包含业务数据（`instrument` 或 `screen_run` 非空），脚本会以非 0 退出并拒绝覆盖。确认要重建演示库时才加 `--force`；`--force` 只删除目标 `finhub.db`，5 分钟缓存只替换演示标的的 `sh.600000`/`sh.510300` 行，不清空其它标的。不要在正在使用的生产数据目录上执行 `--force`。
+
 2. **触发首次筛选与主力追踪同步（场景一 & 场景三）**：
    - **方式 A（推荐，Web 运维页）**：启动服务 `python -m finhub.cli serve` 后打开 `#/ops`（「数据与任务」），点击「全量同步」，或按需分别点击「网格筛选同步」「主力追踪同步」「龙虎榜同步」。
    - **方式 B（API 脚本触发）**：先获取 CSRF Token 再触发后台任务：
@@ -182,7 +193,43 @@ python -m finhub.cli initdb
 
 主键为 `(code, frequency, adjustflag, timestamp)`。5 分钟 bar 数不足 2000 根的标的不会出现在 `/options` 的 `codes` 中，`/run` 也会直接报错并列出已缓存代码；日线至少要有回测窗口开始日之前的 20 根上下文。
 
-**二、串行预热脚本（一次只补一个代码）**
+**二、无外网离线演示缓存（免 `ensure`）**
+
+若沙箱既没有外网也没有 `HITHINK_FINANCE_API_KEY` / `IFIND_REFRESH_TOKEN`，不要调用 `POST /backtest5m/ensure`（它会以 `503 DATA_UNAVAILABLE` 失败）；直接用仓库脚本生成演示业务库与 5 分钟缓存：
+
+```bash
+# 在仓库根目录执行；默认使用 FINHUB_DATA_DIR 或 data/
+python scripts/seed_offline_demo.py --data-dir data
+# 已有业务库且确认要重建演示数据时才加 --force
+# python scripts/seed_offline_demo.py --data-dir data --force
+```
+
+脚本会生成 `data/finhub.db` 与 `data/intraday.sqlite3`。随后用同一组环境变量启动服务，即可在无网络下验证三个场景：
+
+```bash
+export FINHUB_DATA_DIR="$PWD/data"
+export FINHUB_INTRADAY_CACHE="$PWD/data/intraday.sqlite3"
+python -m finhub.cli serve
+
+# 另开终端：
+curl -s http://127.0.0.1:8200/api/v1/health
+curl -s 'http://127.0.0.1:8200/api/v1/screener/items?asset=stock'
+curl -s http://127.0.0.1:8200/api/v1/track/main-force
+curl -s http://127.0.0.1:8200/api/v1/backtest5m/options
+curl -s -X POST http://127.0.0.1:8200/api/v1/backtest5m/run \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"600000","k":0.7,"stop_loss_pct":5.0}'
+```
+
+`/api/v1/health` 的 `last_screen_run` 与 `last_track_sync` 均非空；`/screener/items?asset=stock` 返回 `600000`，`/track/main-force` 返回四个主力分类与 ETF/龙虎榜明细；`/backtest5m/options` 的 `codes` 包含 `sh.600000` 与 `sh.510300`，`/run` 可直接离线完成。此时再执行下面的 4 路并发验证会**跳过 `ensure`**，因为 `options.codes` 已非空：
+
+```bash
+python scripts/verify_concurrency.py --workers 4 --tasks 6
+```
+
+脚本 stderr 应显示「缓存标的 2 个」而不是「空缓存，已先串行 ensure」，退出码为 `0`。`tests/scripts/test_seed_offline_demo.py::test_seeded_intraday_supports_verify_concurrency` 用进程内 TestClient 锁定这一行为，不访问真实网络。
+
+**三、串行预热脚本（一次只补一个代码）**
 
 `ensure` 在应用进程内是互斥的：同一时刻只允许一个补数任务，重复请求会返回 400「已有回测数据补数任务在运行，请稍后重试」。因此不要并发预热，按下面的脚本串行执行。省略 `start` 时默认补最近 3 年的 5 分钟线，以及 2015 年以来的日线；显式指定 `start` 时仍要保证至少 2000 根 5 分钟 bar。
 
@@ -210,7 +257,7 @@ exit "${failed}"
 
 成功时 `data` 返回 `code`、`bars_5m`、`bars_daily`、`start`、`end`；失败时看 `error.message`。脚本本身不并发，也不重试 400/409；遇到 429 按下一小节退避。
 
-**三、各接口的并发边界与建议并发度**
+**四、各接口的并发边界与建议并发度**
 
 应用本身没有全局并发队列或配额；所有 `/hub/` 请求先经过 nginx。仓库自带的 nginx 配置为 `rate=10r/s`、`burst=30`、`limit_conn 20`，超出时返回 `429`；这是按客户端 IP 统计的入口上限，不是回测引擎自己的队列。按客户端 IP 共享的入口限制如下：
 
@@ -234,7 +281,7 @@ exit "${failed}"
 
 > **单进程边界**：`ensure` / `plateau` / `optimize` 的锁是**进程内** `threading.Lock`，只在当前 uvicorn 进程内有效。仓库的 systemd 单元按单进程启动，所以上面的「1 路」成立；如果你自行改成多 worker，多个进程之间不会共享锁，而且会同时写同一个 SQLite 缓存，必须由外部脚本串行化，或只保留一个 worker 负责补数。
 
-**四、被 nginx 返回 429 时怎么退避**
+**五、被 nginx 返回 429 时怎么退避**
 
 429 是入口限流，不是回测失败。建议：
 
