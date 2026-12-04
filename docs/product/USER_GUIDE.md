@@ -29,7 +29,9 @@ python -m finhub.cli initdb
 
 ### 1.2 空库冷启动与数据准备路径
 
-从 `initdb` 空库到跑通 **网格筛选 / 5 分钟回测 / 主力追踪** 三个核心场景，按以下最短路径准备数据：
+从 `initdb` 空库到跑通 **网格筛选 / 5 分钟回测 / 主力追踪** 三个核心场景，按以下最短路径准备数据。
+
+先说明 `sync` 的边界：它是**增量同步**，会在已有标的底表/本地缓存上补齐行情、重建筛选与追踪结果，但不会凭空生成全市场标的清单。已有旧 grid-screener / ashare 数据时，先按仓库 README 的 `migrate` 命令导入；全新空库则需要先导入标的底表，再执行同步。
 
 1. **前置环境变量与数据源说明**：
    - **免 Token（需外网可达）**：`tencent`（日线/实时行情）与 `baostock`（5 分钟长历史，默认 `FINHUB_BAOSTOCK_ENABLED=true`，需已安装 `baostock` 依赖）无需 API Token。
@@ -42,12 +44,19 @@ python -m finhub.cli initdb
      curl -s -X POST http://127.0.0.1:8200/api/v1/ops/jobs/all -H "X-CSRF-Token: ${CSRF}"
      ```
      支持 `{name}`：`all`（全量）、`screen`（网格筛选）、`track`（主力追踪与 ETF 重叠）、`overlap`（仅 ETF 重叠）、`dragon`（龙虎榜）、`backup`（数据库备份）。
-   - **方式 C（命令行 `run-job`）**：直接同步执行指定任务（`--id` 与 `--name` 均为必填，离线独立执行可传 `--id 0`）：
+   - **方式 C（命令行 `sync`，已随 #75 修复）**：`sync` 子命令与 Web 的 `JOBS` 对齐，首次同步可直接执行（命令在仓库根目录、已安装 finhub 的虚拟环境中执行）：
+     ```bash
+     python -m finhub.cli sync all       # 依次同步行情、筛选、ETF 追踪与龙虎榜
+     python -m finhub.cli sync screen    # 只补行情并重算全市场筛选
+     python -m finhub.cli sync track     # 只同步指数权重并重建 ETF 申赎/重叠
+     python -m finhub.cli sync overlap   # 只同步指数权重并重建重叠矩阵
+     python -m finhub.cli sync dragon    # 只同步最近交易日龙虎榜
+     ```
+     也可直接执行单个后台任务（`--id` 与 `--name` 均为必填，离线独立执行可传 `--id 0`；`--name` 必须是 `screen|track|overlap|dragon|backup|all`）：
      ```bash
      python -m finhub.cli run-job --id 0 --name screen
      python -m finhub.cli run-job --id 0 --name track
      ```
-     *(注：`python -m finhub.cli sync <screen|track|dragon|all>` 的旧参数对齐修复已在 Issue #75 跟踪，修复前请优先使用上述 `run-job` 或 `/api/v1/ops/jobs/{name}`。)*
    - 完成后可通过 `GET /api/v1/health` 确认 `last_screen_run` 与 `last_track_sync` 已非 `null`。
 3. **预热 5 分钟回测本地缓存（场景二）**：
    - 调用 `POST /api/v1/backtest5m/ensure` 逐个标的串行预热（详见第 4 节）。
@@ -56,6 +65,8 @@ python -m finhub.cli initdb
      - 成功（`200`）：`{"ok": true, "data": {"code": "sh.600000", "bars_5m": 14400, "bars_daily": 2650, "start": "2023-12-05", "end": "2026-12-04"}}`
      - 沙箱无网络 / BaoStock 失败 / 5 分钟 bar 数不足 2000 根（`503`）：`{"ok": false, "error": {"code": "DATA_UNAVAILABLE", "message": "600000 在 2023-12-05 ~ 2026-12-04 没有可用 5 分钟数据..."}}` 或 `"600000 的 5 分钟历史只有 1488 根，不足以做回测（至少需要 2000 根）"`
      - 并发调用 `ensure` 冲突（`400`）：`{"ok": false, "error": {"code": "INVALID_ARGUMENT", "message": "已有回测数据补数任务在运行，请稍后重试"}}`
+
+命令行成功时输出一段 JSON。外部数据源未配置凭证、网络不可用或上游返回错误时，`sync` 会输出带 `ok: false` 与 `error.code` / `error.message` 的 JSON，并以非零退出码结束，不会把 Python traceback 直接抛给用户；`sync all` 若只有部分阶段失败，会保留各阶段的 `error` 摘要并返回退出码 1。
 
 ---
 

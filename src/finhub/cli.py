@@ -3,13 +3,50 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 
 from .api.deps import get_db, get_repos
 from .config import ensure_bind_allowed, get_settings
+from .errors import FinHubError
 from .logging import configure_logging
 from .services import jobs as job_service
 from .services import screening, sync, tracking
+
+log = logging.getLogger(__name__)
+
+
+def _print_json(payload: object) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _sync_error(what: str, exc: BaseException) -> int:
+    """把同步异常转成稳定的 JSON 错误信封，避免 CLI 抛裸 traceback。"""
+    if isinstance(exc, FinHubError):
+        error: dict = {"code": exc.code, "message": exc.message}
+        if exc.detail:
+            error["detail"] = exc.detail
+    else:
+        error = {"code": "INTERNAL_ERROR",
+                 "message": str(exc) or exc.__class__.__name__}
+    _print_json({"ok": False, "command": "sync", "what": what, "error": error})
+    return 1
+
+
+def _run_sync(what: str, action, *, fail_on_stage_error: bool = False) -> int:
+    """执行一个同步分支：成功打印结果，失败打印结构化错误并返回非零。"""
+    try:
+        result = action()
+    except FinHubError as exc:
+        return _sync_error(what, exc)
+    except Exception as exc:  # noqa: BLE001 - CLI 边界必须可诊断，不泄漏裸 traceback
+        log.exception("sync %s failed", what)
+        return _sync_error(what, exc)
+    _print_json(result)
+    if fail_on_stage_error and isinstance(result, dict):
+        if any(isinstance(v, dict) and v.get("error") for v in result.values()):
+            return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,10 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     p_mig.add_argument("--ashare-www", default="/srv/ashare/www/ashare/data")
 
     p_sync = sub.add_parser("sync")
-    p_sync.add_argument("what", choices=["screen", "track", "dragon", "all"])
-    p_sync.add_argument("--screener-db", default="/srv/grid-screener/data/grid_screener.db")
-    p_sync.add_argument("--ashare-db", default="/srv/ashare/state/ashare.db")
-    p_sync.add_argument("--ashare-www", default="/srv/ashare/www/ashare/data")
+    p_sync.add_argument("what", choices=["screen", "track", "overlap", "dragon", "all"])
 
     p_job = sub.add_parser("run-job")
     p_job.add_argument("--id", type=int, required=True)
@@ -65,21 +99,33 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "sync":
         if args.what == "screen":
-            sync.sync_legacy_bars(db, args.screener_db)
-            live = sync.sync_live_bars(db, repos)
-            result = screening.run_screen(repos, trigger="cli")
-            result["live_bars"] = live
+            def action():
+                live = sync.sync_live_bars(db, repos)
+                result = screening.run_screen(repos, trigger="cli")
+                if isinstance(result, dict):
+                    result["live_bars"] = live
+                return result
         elif args.what == "track":
-            sync.sync_ashare(db, args.ashare_db, args.ashare_www, repos)
-            tracking.sync_overlap_weights(repos)
-            result = tracking.rebuild_all(repos)
+            def action():
+                weights = tracking.sync_overlap_weights(repos)
+                result = tracking.rebuild_all(repos)
+                if isinstance(result, dict):
+                    result["overlap_weights"] = weights
+                return result
+        elif args.what == "overlap":
+            def action():
+                weights = tracking.sync_overlap_weights(repos)
+                result = tracking.rebuild_overlap(repos)
+                if isinstance(result, dict):
+                    result["overlap_weights"] = weights
+                return result
         elif args.what == "dragon":
-            result = tracking.dragon_tiger_sync(repos)
+            def action():
+                return tracking.dragon_tiger_sync(repos)
         else:
-            result = sync.sync_all(db, repos, screener_db=args.screener_db,
-                                   ashare_db=args.ashare_db, ashare_www=args.ashare_www)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
+            def action():
+                return sync.sync_all(db, repos)
+        return _run_sync(args.what, action, fail_on_stage_error=args.what == "all")
     if args.cmd == "run-job":
         result = job_service.run_job(args.id, args.name, repos=repos, db=db, settings=settings)
         print(json.dumps(result, ensure_ascii=False))
