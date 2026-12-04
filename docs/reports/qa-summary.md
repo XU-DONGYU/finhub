@@ -422,9 +422,9 @@ $ python -m pytest
 
 ---
 
-## PR #101 — `docs(pm): 补齐拆单口径的可机械校验判据（PR #99 QA 返工）`
+## PR #106 — `fix(pm): add behavioral issue-sizing linter for QA rework`
 
-**结论**：第 1/3 轮 QA 打回意见已处理。原先
+**结论**：PR #106 承接 PR #101 的第 1/3 轮 QA 打回意见。原先
 `test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` 只断言提示词
 文本里“出现过”判据，无法拦截 6 条 AC 或未映射 AC 的 Issue；本轮把判据落成
 标准库纯函数 `finhub.pm.issue_lint::lint_issue_body`，并新增行为级单测。
@@ -441,6 +441,9 @@ $ python -m pytest
 | P2 跨层测试清单 | 两个及以上 `src/finhub/{core,services,api,web}/` 路径或「涉及层」声明视为跨层；要求每层用例 + 新增用例落点 | `test_issue_lint_requires_test_list_for_cross_layer_changes`、`test_issue_lint_rejects_cross_layer_without_new_test_location`、`test_issue_lint_accepts_cross_layer_with_per_layer_and_new_test` |
 | 大需求拆小步 | 超限 `ac-limit` 的 `reason` 明确要求拆成小步迭代 | `test_issue_lint_rejects_six_acs_and_requires_small_steps` |
 | 文档同步 | `ARCHITECTURE.md` §13 记录 API、错误码、解析口径、CI 接线状态与测试锚点；`pm.md` 第 3 条写明可解析格式 | `test_technical_docs_document_pm_issue_lint_contract` |
+
+> 完整测试锚点（含本节未逐条列出的边界用例）见 `docs/technical/ARCHITECTURE.md`
+> §13.5；本节只列 QA 阻塞项的直接证据，避免两份文档各自维护一份用例清单。
 
 ### 覆盖率（判据维度）
 
