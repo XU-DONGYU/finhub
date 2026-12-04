@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -56,9 +57,9 @@ def _extract_json(raw: str) -> dict:
     return json.loads(cleaned)
 
 
-def _list_open_feedback(repo: str) -> list[dict]:
+def _list_recent_feedback(repo: str) -> list[dict]:
     res = subprocess.run(
-        ["gh", "issue", "list", "-R", repo, "--label", "user-feedback", "--state", "open", "--limit", "30", "--json", "number,title"],
+        ["gh", "issue", "list", "-R", repo, "--label", "user-feedback", "--state", "all", "--limit", "40", "--json", "number,title,state"],
         capture_output=True, text=True, check=False,
     )
     if res.returncode != 0 or not res.stdout.strip():
@@ -67,6 +68,20 @@ def _list_open_feedback(repo: str) -> list[dict]:
         return json.loads(res.stdout)
     except json.JSONDecodeError:
         return []
+
+
+def _find_similar_issue(title: str, recent_issues: list[dict], threshold: float = 0.55) -> int | None:
+    norm_new = re.sub(r"\[VU\]\[[^\]]+\]\s*", "", title).strip().lower()
+    if not norm_new:
+        return None
+    for item in recent_issues:
+        existing_title = re.sub(r"\[VU\]\[[^\]]+\]\s*", "", str(item.get("title", ""))).strip().lower()
+        if not existing_title:
+            continue
+        ratio = difflib.SequenceMatcher(None, norm_new, existing_title).ratio()
+        if ratio >= threshold:
+            return item.get("number")
+    return None
 
 
 def _create_issue(repo: str, title: str, body: str) -> None:
@@ -98,12 +113,12 @@ def main() -> None:
     system_prompt = Path(args.prompt_file).read_text(encoding="utf-8")
     guide = Path(args.guide_file).read_text(encoding="utf-8")
     smoke = Path(args.smoke_log).read_text(encoding="utf-8")
-    open_issues = _list_open_feedback(args.repo)
+    recent_issues = _list_recent_feedback(args.repo)
 
     user_prompt = (
         f"当前扮演画像：{args.persona}\n\n"
-        f"## 已有未关闭的 user-feedback Issues（请先去重，若问题已存在则在 duplicate_of 填对应编号）：\n"
-        f"{json.dumps(open_issues, ensure_ascii=False)}\n\n"
+        f"## 近期已有（含已关闭）的 user-feedback Issues（请先去重，若问题已存在或高度相似则在 duplicate_of 填对应编号）：\n"
+        f"{json.dumps(recent_issues, ensure_ascii=False)}\n\n"
         f"## 用户手册 (USER_GUIDE.md)：\n{guide[:12000]}\n\n"
         f"## 本次零源码沙箱真实冒烟执行日志：\n{smoke[:8000]}\n\n"
         "请严格输出一个 JSON 对象（不要输出其他多余文字），字段如下：\n"
@@ -130,7 +145,11 @@ def main() -> None:
         and verdict.get("title")
         and verdict.get("body")
     ):
-        _create_issue(args.repo, verdict["title"], verdict["body"])
+        sim_num = _find_similar_issue(verdict["title"], recent_issues)
+        if sim_num is not None:
+            print(f"[DEDUP] 本地相似度拦截：与近期 Issue #{sim_num} 高度相似，跳过建单。")
+        else:
+            _create_issue(args.repo, verdict["title"], verdict["body"])
     elif verdict.get("duplicate_of"):
         print(f"[DEDUP] 问题与已有 Issue #{verdict['duplicate_of']} 重复，跳过建单。")
     else:

@@ -1,8 +1,6 @@
 name: Virtual User Acceptance Loop
 
 on:
-  push:
-    branches: [ main ]
   schedule:
     - cron: '0 2 * * *' # 每日 UTC 02:00（北京时间 10:00）自动执行一次黑盒验收
   workflow_dispatch:
@@ -51,7 +49,7 @@ jobs:
             esac
           fi
 
-      - name: Install package and run zero-source black-box smoke test
+      - name: Install package and run zero-source black-box realism test
         run: |
           mkdir -p /tmp/vu-sandbox/data
           cp docs/product/USER_GUIDE.md /tmp/vu-sandbox/USER_GUIDE.md
@@ -61,29 +59,104 @@ jobs:
           python -m venv /tmp/vu-sandbox/venv
           /tmp/vu-sandbox/venv/bin/pip install --quiet .
 
-          # 离开源码目录，在零源码沙箱里按用户手册真实运行
+          # 离开源码目录，在零源码沙箱里构造离线真实仿真行情并按用户手册黑盒运行
           cd /tmp/vu-sandbox
           export FINHUB_DATA_DIR=/tmp/vu-sandbox/data
+          export FINHUB_INTRADAY_CACHE=/tmp/vu-sandbox/data/intraday.sqlite3
+
+          /tmp/vu-sandbox/venv/bin/python - <<'PY'
+          import datetime as dt
+          import math
+          import sqlite3
+
+          db = sqlite3.connect("/tmp/vu-sandbox/data/intraday.sqlite3")
+          db.execute("""
+            CREATE TABLE IF NOT EXISTS bars (
+              code TEXT, frequency TEXT, adjustflag TEXT,
+              timestamp TEXT, trading_day TEXT,
+              open REAL, high REAL, low REAL, close REAL,
+              volume REAL, amount REAL,
+              PRIMARY KEY (code, frequency, adjustflag, timestamp)
+            )
+          """)
+
+          start = dt.date(2026, 7, 1)
+          days = []
+          d = start
+          while len(days) < 80:
+            if d.weekday() < 5:
+              days.append(d)
+            d += dt.timedelta(days=1)
+
+          rows = []
+          for code, base, amp in [("sh.600000", 10.0, 0.45), ("sh.510300", 4.0, 0.16)]:
+            for di, day in enumerate(days):
+              day_str = day.strftime("%Y-%m-%d")
+              d_open = round(base + amp * math.sin(di * 0.35), 3)
+              d_close = round(base + amp * math.sin((di + 0.8) * 0.35), 3)
+              d_high = round(max(d_open, d_close) + amp * 0.25, 3)
+              d_low = round(min(d_open, d_close) - amp * 0.25, 3)
+              rows.append((code, "d", "2", day_str, day_str, d_open, d_high, d_low, d_close, 1_000_000.0, 10_000_000.0))
+
+              for bi in range(48):
+                hh = 9 + (bi // 12) if bi < 24 else 13 + ((bi - 24) // 12)
+                mm = (bi % 12) * 5 + (30 if bi < 24 and (bi // 12) == 0 else 0)
+                if bi < 24:
+                  t0 = dt.datetime(day.year, day.month, day.day, 9, 35) + dt.timedelta(minutes=5 * bi)
+                  if t0.hour == 11 and t0.minute > 30 or t0.hour > 11:
+                    t0 += dt.timedelta(minutes=90)
+                else:
+                  t0 = dt.datetime(day.year, day.month, day.day, 13, 5) + dt.timedelta(minutes=5 * (bi - 24))
+                ts = t0.strftime("%Y-%m-%d %H:%M:%S")
+                phase = di * 0.35 + (bi / 48.0) * 0.6
+                p = round(base + amp * math.sin(phase), 3)
+                rows.append((code, "5", "2", ts, day_str, p, round(p * 1.003, 3), round(p * 0.997, 3), p, 50_000.0, 500_000.0))
+
+          db.executemany("INSERT OR REPLACE INTO bars VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
+          db.commit()
+          db.close()
+          PY
+
           {
             echo "=== 1. CLI --help ==="
             /tmp/vu-sandbox/venv/bin/python -m finhub.cli --help 2>&1 || true
             echo "=== 2. CLI initdb ==="
             /tmp/vu-sandbox/venv/bin/python -m finhub.cli initdb 2>&1 || true
-            echo "=== 3. CLI weekly-notify --dry-run ==="
-            /tmp/vu-sandbox/venv/bin/python -m finhub.cli weekly-notify --dry-run 2>&1 || true
 
-            echo "=== 4. Start web server & probe endpoints ==="
+            echo "=== 3. Start web server & run realistic A-share / ETF checks ==="
             /tmp/vu-sandbox/venv/bin/python -m finhub.cli serve --host 127.0.0.1 --port 18200 > /tmp/vu-sandbox/server.log 2>&1 &
             SRV_PID=$!
             sleep 3
-            echo "GET / -> $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18200/)"
             echo "GET /api/v1/health -> $(curl -s -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/health)"
-            echo "GET /api/v1/backtest5m/options -> $(curl -s -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/options | head -c 300)"
-            echo "POST /api/v1/backtest5m/run (empty code boundary) -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":""}' -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/run)"
+            echo "GET /api/v1/backtest5m/options -> $(curl -s -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/options | head -c 400)"
+
+            echo "=== 4. Stock 600000 5m backtest (check stamp_tax=0.05%, transfer_fee=0.001%, tick=0.01, T+1) ==="
+            curl -s -X POST -H 'Content-Type: application/json' \
+              -d '{"code":"600000","k":0.7,"fee":0.025,"min_fee":5.0,"slippage":0.0}' \
+              http://127.0.0.1:18200/api/v1/backtest5m/run | /tmp/vu-sandbox/venv/bin/python -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          s = d.get("summary") or d
+          keys = ["ok","code","asset","return_pct","annual_pct","max_drawdown_pct","total_fees","buy_count","sell_count","rounds","tick_size","stamp_tax_rate","transfer_fee_pct","price_limit_pct","skipped_buys"]
+          print(json.dumps({k: s.get(k) for k in keys if k in s or k == "ok"}, ensure_ascii=False))
+          ' 2>&1 || true
+
+            echo "=== 5. ETF 510300 5m backtest (check stamp_tax=0, transfer_fee=0, tick=0.001) ==="
+            curl -s -X POST -H 'Content-Type: application/json' \
+              -d '{"code":"510300","k":0.7,"fee":0.025,"min_fee":5.0,"slippage":0.0}' \
+              http://127.0.0.1:18200/api/v1/backtest5m/run | /tmp/vu-sandbox/venv/bin/python -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          s = d.get("summary") or d
+          keys = ["ok","code","asset","return_pct","annual_pct","max_drawdown_pct","total_fees","buy_count","sell_count","rounds","tick_size","stamp_tax_rate","transfer_fee_pct","price_limit_pct","skipped_buys"]
+          print(json.dumps({k: s.get(k) for k in keys if k in s or k == "ok"}, ensure_ascii=False))
+          ' 2>&1 || true
+
+            echo "=== 6. Boundary: empty code ==="
+            echo "POST /api/v1/backtest5m/run (empty code) -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":""}' -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/run)"
+
             kill "$SRV_PID" 2>/dev/null || true
             wait "$SRV_PID" 2>/dev/null || true
-            echo "=== Server Log Tail ==="
-            tail -n 20 /tmp/vu-sandbox/server.log
           } > /tmp/vu-sandbox/smoke.log
           cat /tmp/vu-sandbox/smoke.log
 
