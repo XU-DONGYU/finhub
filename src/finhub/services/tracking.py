@@ -418,25 +418,31 @@ def _index_returns_by_date(closes: dict[str, dict[str, float]]) -> dict[str, dic
     return out
 
 
+def _source_flags(flow_dates: list[str], dt_dates: list[str]) -> dict[str, bool]:
+    """单源同步状态：``has_sync`` 表达「是否同步过任一数据源」，sources 区分来源。"""
+    return {"etf": bool(flow_dates), "dragon": bool(dt_dates)}
+
+
 def _empty_main_force_payload() -> dict[str, Any]:
     """空库主力驾驶舱契约：HTTP 200 + ``has_sync=false``，不伪装成服务异常。
 
     与 ``/screener/items`` 的 ``has_run=false`` 同口径：``initdb`` 后从未同步
     ETF 申赎/龙虎榜时，前端据此渲染「尚未同步主力追踪数据」空态引导，而不是
-    把「没有数据」显示成 503 错误驾驶舱。
-
-    ``has_data`` 是与 ``has_sync`` 等价的兼容别名（Issue #76 契约），两者同源同值。
+    把「没有数据」显示成 503 错误驾驶舱。``has_data`` 为 ``has_sync`` 的同义
+    兼容字段；``sources`` 用于标记单源缺失，避免前端把空明细当成 0。
     """
+    definitions = main_force.force_definitions()
     return {
         "has_sync": False,
         "has_data": False,
+        "sources": {"etf": False, "dragon": False},
         "date": None,
         "dates": [],
-        "definitions": main_force.FORCE_DEFINITIONS,
+        "definitions": definitions,
         "forces": [],
         "series": {
             "dates": [],
-            "forces": {d["id"]: [] for d in main_force.FORCE_DEFINITIONS},
+            "forces": {d["id"]: [] for d in definitions},
             "benchmark": {"code": "000300", "name": "沪深300", "close": [], "ret": []},
         },
         "clues": [],
@@ -449,9 +455,10 @@ def _empty_main_force_payload() -> dict[str, Any]:
 def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> dict:
     flow_dates = repos.track.flow_dates(260)
     dt_dates = repos.track.dragon_tiger_dates()
+    sources = _source_flags(flow_dates, dt_dates)
     all_dates = sorted(set(flow_dates) | set(dt_dates), reverse=True)
     if not all_dates:
-        # 空库不是服务故障：返回 200 结构化空态，由前端提示先同步。
+        # 两源均空才是「尚未同步」：返回 200 结构化空态，由前端提示先同步。
         return _empty_main_force_payload()
     target = day if day in all_dates else all_dates[0]
 
@@ -473,7 +480,8 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
                 if d_str and d_str not in hs300_close and bar.get("close") is not None:
                     hs300_close[d_str] = float(bar["close"])
 
-    series_forces: dict[str, list[float]] = {d["id"]: [] for d in main_force.FORCE_DEFINITIONS}
+    definitions = main_force.force_definitions()
+    series_forces: dict[str, list[float]] = {d["id"]: [] for d in definitions}
     bench_close: list[float | None] = []
     bench_ret: list[float | None] = []
 
@@ -514,7 +522,7 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
         target_hm_items = dt_raw.get("hot_money_items") or dt_raw.get("hot_money") or []
 
     forces_summary: list[dict[str, Any]] = []
-    for defn in main_force.FORCE_DEFINITIONS:
+    for defn in definitions:
         fid = defn["id"]
         b = dict(target_buckets[fid])
         b["badge"] = defn["badge"]
@@ -613,9 +621,10 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
     return {
         "has_sync": True,
         "has_data": True,
+        "sources": sources,
         "date": target,
         "dates": all_dates,
-        "definitions": main_force.FORCE_DEFINITIONS,
+        "definitions": definitions,
         "forces": forces_summary,
         "series": {
             "dates": series_dates,

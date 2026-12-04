@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 NATIONAL_CORE_GROUPS = frozenset({"000016", "000300", "000905", "000852"})
@@ -66,6 +67,11 @@ FORCE_DEFINITIONS: list[dict[str, str]] = [
 ]
 
 FORCE_BY_ID = {item["id"]: item for item in FORCE_DEFINITIONS}
+
+
+def force_definitions() -> list[dict[str, str]]:
+    """返回四大主力定义的深拷贝，避免下游修改污染模块级常量。"""
+    return deepcopy(FORCE_DEFINITIONS)
 
 
 def classify_etf_row(row: dict[str, Any], index_ret: float | None = None) -> tuple[str, str]:
