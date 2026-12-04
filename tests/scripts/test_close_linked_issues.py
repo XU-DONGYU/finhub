@@ -469,6 +469,7 @@ def test_parse_pr_metadata_missing_and_null_merged_by_are_both_unmerged() -> Non
         '{"labels": [null], "mergedBy": null}',  # labels 元素非 dict/str
         '{"labels": [{"name": 123}], "mergedBy": null}',  # name 非 str
         '{"labels": [{"name": ""}], "mergedBy": null}',  # name 空串
+        '{"labels": [], "mergedBy": {"login": 123}}',  # login 非 str
         '{"labels": [], "mergedBy": 42}',  # mergedBy 类型非法
         "[]",  # 顶层非 dict
         "",  # 空串

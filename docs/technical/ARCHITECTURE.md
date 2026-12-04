@@ -283,10 +283,10 @@ finhub/
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、
   `initdb` 幂等、`weekly-notify --dry-run` 全表逐行无写库、真实 `serve` 健康探测与
   active run 读路径，以及 schema 缺失时 `initdb`/`weekly-notify`/`serve` 的负向失败。
-- CI 辅助：`tests/unit/test_close_linked_issues.py`、`tests/integration/test_gh_issue_close.py`
+- CI 辅助：`tests/unit/test_close_linked_issues_parsing.py`、`tests/integration/test_gh_issue_close.py`
   覆盖关联 Issue 解析、`gh` 失败分类与部分失败退出码；`tests/scripts/test_close_linked_issues.py`
-  覆盖 workflow 接线、owner/标签授权护栏与 7 个端到端场景；`tests/frontend/test_workflow_yaml.py`
-  静态校验工作流最小权限。工作流文件本身受保护，需维护者审批后修改。
+  覆盖 workflow 接线、owner/标签授权护栏、授权退出码矩阵与 7 个端到端场景；`tests/frontend/test_workflow_yaml.py`
+  静态校验工作流最小权限与同仓库 head 门禁。工作流文件本身受保护，需维护者审批后修改。
 
 ## 10. CI 辅助：PR 合并后关闭关联 Issue
 
@@ -366,6 +366,9 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
 - **禁止注入授权依据**：`main()` 不接受 `labels` / `merged_by` 参数；非 owner
   的标签与合入者信息只能由 `_load_pr_metadata()` 调用 `gh pr view` 获得，
   防止测试或调用方用注入值绕过 fail-closed 分支。
+- `parse_pr_metadata` 严格校验 `labels` 元素（必须是字符串或含非空 `name` 的对象）
+  与 `mergedBy.login` 类型；`null`/缺失 `mergedBy` 按未合入处理，其它非法类型抛
+  `ValueError`，由 `_load_pr_metadata` 转为退出码 1。
 - 已知限制：`isPullRequest` 依赖较新的 GitHub CLI；字段缺失时按 `false` 处理，
   因此 CI 应固定/升级 `gh` 版本。代码块内关键字按设计不解析，需在正文外的
   显式 `Closes #N` 中声明关联。
@@ -388,6 +391,16 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
 避免 CI 误配置时静默越权。该行为由
 `test_local_troubleshooting_is_allowed_with_warning` 与
 `test_ci_without_identity_fails_closed` 锁定。
+
+`authorize_close(..., local=True)` 的 `local` 分支**只在无法从 `repository`
+解析 owner 时生效**；一旦提供合法 `owner/repo`，即使 `local=True` 也必须走
+owner / `mergedBy` / `auto-close` 校验，由
+`test_authorize_close_local_true_with_repository_still_checks_owner` 锁定。
+
+**治理边界（PR #48 QA P2-2）**：本节描述的 CI 授权模型属于研发流程自动化，
+由本文件独立治理，PRD §2 的 AC-1～AC-4（网格筛选 / T+1 回测 / 增量同步 /
+数据源状态）不覆盖、也不作为本模块的验收锚点；涉及产品功能的授权变更仍需
+回到 PRD 补充 AC。
 
 ### 10.5 `GH_PAT` 策略（`auto-merge.yml`）
 

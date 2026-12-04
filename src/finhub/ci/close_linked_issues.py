@@ -128,7 +128,8 @@ def parse_pr_metadata(stdout: str) -> tuple[frozenset[str], str]:
         不会因此放行（安全降级）。
 
     Raises:
-        ValueError: 输出为空、不是 JSON 对象、``labels`` 元素/字段类型非法。
+        ValueError: 输出为空、不是 JSON 对象、``labels`` 元素/字段类型非法，
+            或 ``mergedBy.login`` 不是字符串。
     """
     try:
         data = json.loads(stdout or "")
@@ -157,7 +158,13 @@ def parse_pr_metadata(stdout: str) -> tuple[frozenset[str], str]:
     if raw_merged is None:
         merged_by = ""
     elif isinstance(raw_merged, dict):
-        merged_by = str(raw_merged.get("login") or "").strip()
+        login = raw_merged.get("login")
+        if login is None:
+            merged_by = ""
+        elif isinstance(login, str):
+            merged_by = login.strip()
+        else:
+            raise ValueError("gh pr view 的 mergedBy.login 必须是非空字符串")
     elif isinstance(raw_merged, str):
         merged_by = raw_merged.strip()
     else:
