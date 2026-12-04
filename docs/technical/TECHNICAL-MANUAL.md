@@ -132,11 +132,12 @@ python -m pytest tests -q
 5 分钟回测口径的完整测试锚点见 `docs/technical/ARCHITECTURE.md` §9.1；关键测试守卫包括：
 - `tests/test_backtest5m_data.py`：AST 静态扫描禁止 `backtest5m` 跨包 import；
 - `tests/test_backtest5m_rules.py`：T+1、佣金、ETF 免印花税、沪深股票过户费、一字板涨跌停锁死、`volume=0` 停牌不撮合且阻断止损清仓、`volume` 缺失兼容、双边滑点、跳空止损与滑点叠加、逐笔费用只计一次、轻量寻优一致性、单网格 1 手/自动底仓、`pct_250`/`median_atr` 区间算法；
-- `tests/test_backtest5m_limit_pct.py`：未指定 `price_limit_pct` 时按主板/创业板/科创板/ETF/可转债/北交所推导，带前缀未知板块降级 9.9%，裸代码按股票兼容，ST 显式 5.0% / 显式 0 关闭，且板块默认阈值真正参与一字板判定（端到端）；
-- `tests/test_config_defaults.py`：`min_oos_days` 默认 30（service 与 API 契约一致）且可覆盖；
-- `tests/test_fees.py`：过户费每边 0.001%、买卖各计一次，沪深股票与 ETF/可转债默认值；
+- `tests/test_backtest5m_limit_pct.py`：未指定 `price_limit_pct` 时按主板/创业板/科创板/ETF/可转债/北交所推导，带前缀未知板块降级 9.9%，裸代码按股票兼容，ST 显式 5.0% / 显式 0 关闭（同时断言 `default_limit_pct` 仍在），且板块默认阈值真正参与一字板判定（端到端）；
+- `tests/test_config_defaults.py`：`min_oos_days` 默认 30（service 与 API 契约一致）且可覆盖，`0` 表示不设最低覆盖、负数/超上限被拒绝；
+- `tests/test_fees.py`：印花税税率锁定 0.0005，过户费每边 0.001%、买卖各计一次，并分别断言印花税/过户费两个科目；
 - `tests/unit/test_backoff.py`：429/5xx/超时退避矩阵、`Retry-After` 封顶、无 `Retry-After` 时 `0~0.5s` 抖动上界、最多 5 次、4xx 不重试；
-- `tests/test_docs_evidence.py`：静态校验 `ARCHITECTURE.md` §9.1 每条测试锚点都能解析到真实测试函数；
+- `tests/test_docs_evidence.py`：校验 `ARCHITECTURE.md` §9.1 每条测试锚点可解析到真实测试函数，并校验 technical/product 文档与 PM prompt 中引用的测试文件、函数（含 `::test_...` 简写）均真实存在；
+- `tests/test_backtest5m_concurrent.py`：4~8 路并发 `/run` + 429 退避、真实 API 4/8 路并发，以及 `ensure` 串行锁拒绝并发补数/释放后可再次补数；
 - `tests/test_screen_rules.py` & `tests/test_metrics_canonical.py`：硬过滤边界、250 日位置安全分、Tick 对齐、1 手门槛校验与跨模块指标口径一致；
 - `tests/test_grid_api.py`：股票与 ETF（`510300`/`159915`）接口与 `secid` 路由；
 - `tests/test_stability_notify.py`：BaoStock 全局 socket 超时恢复、周报 Webhook 推送，以及 `screen_has_run` 与 `/health.last_screen_run` 的交叉断言（空库/运行中/失败/成功任务/脏数据、旧摘要默认值与多资产独立渲染）；

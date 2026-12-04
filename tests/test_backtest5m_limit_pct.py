@@ -105,11 +105,12 @@ def test_st_limit_requires_explicit_override():
 
 
 def test_st_explicit_zero_disables_limit():
-    """ST 显式传 0 与成长板块一致：关闭涨跌停，不能被默认阈值覆盖。"""
+    """ST 显式传 0 与成长板块一致：关闭涨跌停，同时保留主板默认值供审计。"""
     rules = service._effective_trade_rules(
         "sh.600000", service.resolve_run_params({"price_limit_pct": 0})
     )
 
+    assert rules["default_limit_pct"] == 9.9, "显式 0 不能抹掉板块默认值"
     assert rules["price_limit_pct"] == 0.0
 
 
@@ -119,6 +120,7 @@ def test_explicit_zero_disables_limit_even_for_growth_board():
         "sz.300001", service.resolve_run_params({"price_limit_pct": 0})
     )
 
+    assert rules["default_limit_pct"] == 19.9, "显式 0 不能抹掉成长板块默认值"
     assert rules["price_limit_pct"] == 0.0
 
 
