@@ -193,7 +193,12 @@ finhub/
 （`grid`）都是百分比费率但分属不同接口，分别显示为「回测手续费率」「网格佣金费率」。
 `backtest5m/router.py` 的请求模型在 API 边界先做与 `service` 一致的 `ge/le` 约束
 （资金、K、滑点、涨跌停、印花税、过户费、止损等），非法值不再进入回测；`0` 保留为
-「关闭规则」的合法语义。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
+「关闭规则」的合法语义。边界由 `_CommonRequest` 收敛共用字段，`RunRequest` 追加
+`k`/`stop_loss_pct`，`ReportRequest` 继承 `RunRequest` 因此同样受这些约束；
+`PlateauRequest`/`OptimizeRequest` 复用 `_CommonRequest` 并追加扫描边界。具体数值以
+`API_SPEC.md` 的请求边界表为唯一口径（含 `min_oos_days 0 ~ 100000`、
+`lower/upper >= 0.001`、`price_limit_pct 0 ~ 50`）。
+`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

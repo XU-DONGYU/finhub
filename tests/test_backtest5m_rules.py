@@ -2,6 +2,20 @@
 
 这些用例是 RQAlpha 日线对齐前的“规则标尺”：任何引擎改动导致
 T+1 / 费用 / 涨跌停语义变化，都会在这里立刻失败。
+
+PRD「支持 T+1、佣金/印花税、一字板涨跌停、滑点与止损」的 AC 对照：
+
+- T+1：``test_same_day_buy_cannot_be_sold``、``test_cb_t_plus_0_and_lot_size_10``；
+- 一字板涨停/跌停：``test_limit_up_locked_bar_is_not_sold``、
+  ``test_limit_locked_bar_is_not_matched``（封板 bar 双向零成交）、
+  ``test_limit_down_locked_flat_bar_blocks_stop_liquidation``；
+- 停牌：``test_zero_volume_suspended_bar_does_not_trade``、
+  ``test_zero_volume_bar_blocks_stop_liquidation``；
+- 佣金/印花税：``test_commission_min_fee_and_rate``、
+  ``test_round_trip_cost_includes_sell_stamp_tax``、
+  ``test_buy_has_no_stamp_tax_and_sell_has_stamp_tax``；
+- 滑点与止损：``test_slippage_moves_buy_and_sell_fills``、
+  ``test_stop_liquidation_applies_slippage_once``。
 """
 from __future__ import annotations
 
@@ -146,6 +160,9 @@ def test_limit_locked_bar_is_not_matched():
         if trade["side"] == "buy" and trade["trading_day"] == "2024-01-03"
     ]
     assert day2_buys == [], "一字跌停日不应该成交"
+    assert all(
+        trade["trading_day"] != "2024-01-03" for trade in result["trades"]
+    ), "封板 bar 必须双向零成交，不能只有买单被拦截"
 
     # 关闭涨跌停后，同样的 bar 会击穿 90 档并成交
     unlocked = _run(bars, stop_loss_pct=0.0, price_limit_pct=0.0)
@@ -199,6 +216,9 @@ def test_limit_up_locked_bar_is_not_sold():
         if trade["side"] == "sell" and trade["trading_day"] == "2024-01-03"
     ]
     assert day3_sells == [], "一字涨停日不应该卖出"
+    assert all(
+        trade["trading_day"] != "2024-01-03" for trade in result["trades"]
+    ), "封板 bar 必须双向零成交，不能只有卖单被拦截"
     assert "2024-01-03" in result["limit_locked_days"]
 
 

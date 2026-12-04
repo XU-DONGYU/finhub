@@ -159,6 +159,12 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 `k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、
 `in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days 0 ~ 100000`、
 `n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`。
+
+`min_oos_days` 的 `100000` 上限是服务端防御性边界（传 `100001` 立即 400），不是 PRD 的
+业务约束；默认值为 `30`。
+`price_limit_pct` 默认 `9.9` 用于吸收交易所涨跌停价四舍五入（实际可能出现 -9.91% 的一字板），
+上限 `50` 已覆盖主板 10%、科创板/创业板 20%、北交所 30% 与历史特殊标的。
+
 `/backtest5m/report` 的 `ReportRequest` 继承 `RunRequest`，因此 `k`、`stop_loss_pct` 等
 边界同样生效。
 

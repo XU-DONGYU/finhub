@@ -151,6 +151,10 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
   - `realized_pnl + unrealized_pnl == net_profit`
   - 已实现盈亏含买卖两边佣金与印花税；未实现盈亏为扣未平仓买入佣金后的净额。
 
+上述 T+1 / 一字板 / 停牌 / 费用 / 滑点 / 止损规则由 `tests/test_backtest5m_rules.py`
+黄金用例锁定（含一字涨停不可卖、一字跌停不可买、封板 bar 双向零成交、停牌阻断止损清仓），
+任何引擎改动导致语义漂移都会在该文件失败。
+
 费用、滑点、最低佣金全部显式计入，不做“零成本”假设。
 
 ---
@@ -181,7 +185,7 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 | `window_days` | 126 | 单窗口长度（约 6 个月） |
 | `in_sample_ratio` | 0.70 | 前 70% 样本内选参，后 30% 样本外验证 |
 | `final_blind_days` | 63 | 最后约 3 个月完全留作盲测 |
-| `min_oos_days` | 252 | 样本外累计覆盖至少约 12 个月 |
+| `min_oos_days` | 30 | 样本外累计覆盖下限；`0 ~ 100000`，上限仅作服务端防御 |
 | `k_start/k_end/k_step` | 0.5 / 1.5 / 0.05 | 21 个 K 扫描点 |
 | `stop_losses` | `[0, 3, 5, 8]` | 破网止损（%，0 表示不止损） |
 | `primary_metric` | `total_return_pct` | 选参主指标；可选 `realized_annual_pct`、`sharpe`、`calmar`、`max_drawdown_pct` 等；`annual_pct` 会映射为 `total_annual_pct` |
@@ -348,7 +352,11 @@ curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/run \
 说明：`equity` 每个 5 分钟 bar 一个点，含 `date/timestamp/trading_day/equity/price/close/position_value`；
 `trades` 的 `reason` 取值 `grid` / `grid_gap` / `stop` / `stop_liquidation` / `init`；
 `summary.metrics_engine` 为 `quantstats`（已安装，252 日年化）或 `builtin`（本引擎 243 日口径）。
-参数/数据错误返回 HTTP 400：`{"detail": "..."}`。
+参数/数据错误返回 HTTP 400：`{"detail": "..."}`。若错误发生在 Pydantic 请求模型层，
+则由 `api/app.py` 统一返回 400 `INVALID_ARGUMENT`，`message` 为中文可读文案且不含
+`loc/type/input` 等原始结构；请求边界（含 `min_oos_days`、`lower/upper`、
+`price_limit_pct`、`stop_losses` 列表项）以 `API_SPEC.md` 的表格为准，`ReportRequest`
+继承 `RunRequest`，因此 `k`/`stop_loss_pct` 约束同样生效。
 
 ### 6.3 参数高原
 
@@ -547,3 +555,4 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 
 ## 2026-12-03 口径对齐
 - `PlateauRequest.min_oos_days` 与 `OptimizeRequest.min_oos_days` 默认值已与 `service.DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS` 对齐为 `30` 个交易日。
+- 请求边界与 `API_SPEC.md` 统一为同一口径：`min_oos_days 0 ~ 100000`（上限为服务端防御性边界）、`lower/upper >= 0.001`（ETF/可转债最小价位，`0.0005` 非法）、`price_limit_pct 0 ~ 50`（覆盖主板 10%/科创创业 20%/北交所 30%）；`ReportRequest` 继承 `RunRequest`，`k`/`stop_loss_pct` 等约束一并生效。

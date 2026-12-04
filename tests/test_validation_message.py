@@ -30,6 +30,11 @@ def test_field_label_nested_list_item() -> None:
     assert _field_label(("body", "stop_losses", 0)) == "破网止损列表第 1 项"
 
 
+def test_field_label_nested_list_second_item_is_one_based() -> None:
+    # pydantic 的 loc 从 0 开始，文案必须转换成人能读懂的 1-based 序号。
+    assert _field_label(("body", "stop_losses", 1)) == "破网止损列表第 2 项"
+
+
 def test_field_label_unknown_field_falls_back_to_name() -> None:
     assert _field_label(("query", "unknown_x")) == "unknown_x"
 

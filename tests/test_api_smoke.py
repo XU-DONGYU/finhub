@@ -325,6 +325,10 @@ def test_report_request_inherits_run_constraints():
         ReportRequest(code="600000", k=0)
     with pytest.raises(ValidationError):
         ReportRequest(code="600000", stop_loss_pct=-1)
+    with pytest.raises(ValidationError):
+        ReportRequest(code="600000", lower=0.0005)
+    with pytest.raises(ValidationError):
+        ReportRequest(code="600000", max_trades=0)
 
     valid = ReportRequest(code="600000")
     assert valid.engine == "auto"

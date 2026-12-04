@@ -102,6 +102,31 @@ def test_run_endpoint_returns_full_payload(client):
     assert result["trades"]
 
 
+def test_zero_percentage_rules_reach_engine_with_real_cache(client):
+    """0 是「关闭规则」的合法值，必须在有数据时真正跑完 API -> service -> engine。"""
+    response = client.post(
+        "/api/v1/backtest5m/run",
+        json={
+            "code": "600000",
+            "price_limit_pct": 0,
+            "stop_loss_pct": 0,
+            "slippage_pct": 0,
+            "stamp_tax_pct": 0,
+            "transfer_fee_pct": 0,
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()["data"]
+    config = payload["config"]
+    assert config["price_limit_pct"] == 0
+    assert config["stop_loss_pct"] == 0
+    assert config["slippage_pct"] == 0
+    assert config["stamp_tax_pct"] == 0
+    assert config["transfer_fee_pct"] == 0
+    # 关闭涨跌停后不再出现一字板锁死诊断。
+    assert payload["context"]["limit_locked_bars"] == 0
+
+
 def test_run_endpoint_returns_400_for_short_history(tmp_path, monkeypatch):
     short_daily = daily_series(100)
     short_bars = intraday_series(short_daily[:6])
