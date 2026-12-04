@@ -91,7 +91,7 @@ python -m finhub.cli initdb
 ### 第三步：参数 K 获取与 5 分钟回测工作台
 三个模块均直接继承左侧账户费率、代码、区间与单网格 1 手规则。本地没有该标的的 5 分钟缓存时，回测会直接失败，并提示缓存里已有哪些代码；不会在首次运行时自动从数据源补齐。`GET /api/v1/backtest5m/options` 的 `codes` 为空时，响应里的 `message` 会说明要补本地缓存或设置 `FINHUB_INTRADAY_CACHE`。
 
-一次只提交一个代码，没有批量回测入口。可以同时发多个「一个代码」的请求：应用本身不排队，也没有单独的并发配额。经仓库自带的 nginx 时，同一地址大约每秒 10 次、允许突发 30 次，超出返回 429。空的 `code` 目前会返回难读的校验原文，对外文案见 #40。
+一次只提交一个代码，没有批量回测入口。可以同时发多个「一个代码」的请求：应用本身不排队，也没有单独的并发配额；各接口的具体并发边界和 429 退避见本节后面的「缓存预热、并发与限流退避」。空的 `code` 会返回 400 与中文提示「参数校验失败：代码不能为空」，不再透出 pydantic 校验原文。
 
 1. **① 单次回测（按当前 K 值）**：给定固定 `k`（默认 `0.7`，即格距 = `0.7 × ATR%`），输出 5 分钟逐笔撮合的收益率、Sharpe/Calmar、最大回撤、权益曲线与逐笔成交明细，并支持一键生成自包含 HTML 绩效报告。
 2. **② 参数高原（寻找稳健 K 区间）**：
@@ -103,6 +103,113 @@ python -m finhub.cli initdb
 3. **③ 参数搜索（TPE 最优 K 寻优）**：
    - 将历史一刀切为样本内（70%）与样本外（30%），用 TPE 贝叶斯算法快速搜出样本内最优 `(k, 止损)` 并在样本外对照检验是否过拟合。
 - *提示：不常调整的滑点、涨跌停阈值、滚动窗口天数、TPE 预算与随机种子默认折叠在**「高级参数」**内，需要时点击展开即可。*
+
+#### 缓存预热、并发与限流退避（高并发必读）
+
+**一、缓存文件在哪、长什么样**
+
+5 分钟回测只读一个 SQLite 文件，`/run`、`/plateau`、`/optimize` 都不会在首次运行时自动下载数据。路径按以下顺序解析：
+
+1. 环境变量 `FINHUB_INTRADAY_CACHE`（推荐显式设置；仓库的生产示例为 `/srv/finhub/data/intraday.sqlite3`）；
+2. 当前工作目录下 `data/intraday.sqlite3`；
+3. 项目根目录下 `data/intraday.sqlite3`。
+
+`GET /api/v1/backtest5m/options` 会在响应的 `data.cache_path` 中返回实际读取的路径，`data.cache_available` 表示文件是否可读。缓存以只读方式打开；通过 API 补数时，只有显式调用 `POST /api/v1/backtest5m/ensure` 才会把拉取到的 5 分钟/日线写入该文件（离线脚本直接写缓存不在此列）。
+
+缓存内的 `bars` 表关键字段：
+
+| 字段 | 示例 | 说明 |
+|---|---|---|
+| `code` | `sh.600000` | 归一化代码：`sh.` / `sz.` + 6 位数字；当前只支持沪深股票，不支持 `bj`。 |
+| `frequency` | `5` / `d` | `5` 为 5 分钟线，`d` 为日线；回测需要两者。 |
+| `adjustflag` | `2` | 复权标记；当前长历史缓存为 `2`（前复权），读取时优先 `2`。 |
+| `timestamp` | `2026-11-26 09:35:00` | 5 分钟线为 `YYYY-MM-DD HH:MM:SS`；日线为 `YYYY-MM-DD`。 |
+| `trading_day` | `2026-11-26` | 交易日；T+1 判定使用。 |
+| `open` / `high` / `low` / `close` | `4.00` | 价格，单位元；`close<=0` 或 `high<low` 的行会被跳过。 |
+| `volume` | `1000` | 成交量；BaoStock 单位为股，东财/腾讯为手（×100），引擎只用 `volume<=0` 识别停牌。 |
+| `amount` | `4050` | 成交额，单位元。 |
+
+主键为 `(code, frequency, adjustflag, timestamp)`。5 分钟 bar 数不足 2000 根的标的不会出现在 `/options` 的 `codes` 中，`/run` 也会直接报错并列出已缓存代码；日线至少要有回测窗口开始日之前的 20 根上下文。
+
+**二、串行预热脚本（一次只补一个代码）**
+
+`ensure` 在应用进程内是互斥的：同一时刻只允许一个补数任务，重复请求会返回 400「已有回测数据补数任务在运行，请稍后重试」。因此不要并发预热，按下面的脚本串行执行。省略 `start` 时默认补最近 3 年的 5 分钟线，以及 2015 年以来的日线；显式指定 `start` 时仍要保证至少 2000 根 5 分钟 bar。
+
+```bash
+#!/usr/bin/env bash
+# 在 finhub 服务器上执行；默认直连应用 127.0.0.1:8200。
+# 走 nginx 时改成 FINHUB_API_BASE="https://<你的域名>/hub/api/v1"，并带上登录 Cookie。
+set -u
+BASE="${FINHUB_API_BASE:-http://127.0.0.1:8200/api/v1}"
+CODES=(600000 601398 002026 002541 300888)
+failed=0
+for code in "${CODES[@]}"; do
+  echo "==> ${code}"
+  body="$(curl -sS --max-time 600 -X POST "${BASE}/backtest5m/ensure" \
+    -H 'Content-Type: application/json' \
+    -d "{\"code\":\"${code}\"}")" || { echo "请求失败"; failed=1; continue; }
+  printf '%s\n' "${body}"
+  if ! printf '%s' "${body}" | python3 -c \
+    'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("ok") else 1)'; then
+    failed=1
+  fi
+done
+exit "${failed}"
+```
+
+成功时 `data` 返回 `code`、`bars_5m`、`bars_daily`、`start`、`end`；失败时看 `error.message`。脚本本身不并发，也不重试 400/409；遇到 429 按下一小节退避。
+
+**三、各接口的并发边界与建议并发度**
+
+应用本身没有全局并发队列或配额；所有 `/hub/` 请求先经过 nginx。仓库自带的 nginx 配置为 `rate=10r/s`、`burst=30`、`limit_conn 20`，超出时返回 `429`；这是按客户端 IP 统计的入口上限，不是回测引擎自己的队列。按客户端 IP 共享的入口限制如下：
+
+| 入口限制 | 值 | 说明 |
+|---|---|---|
+| `limit_req` | `10r/s` | 持续速率，约每秒 10 个请求 |
+| `burst` | `30` | 允许瞬时突发 30 个；超出返回 `429` |
+| `limit_conn` | `20` | 同一 IP 最多 20 个并发连接 |
+
+具体到接口：
+
+| 接口 | 应用层行为 | 建议 |
+|---|---|---|
+| `POST /backtest5m/ensure` | 进程内互斥，1 个；重复请求返回 400 | 严格串行，1 路 |
+| `POST /backtest5m/plateau` | 与 `/optimize` 共用重任务锁，1 个；重复请求返回 409 | 1 路，等当前任务完成 |
+| `POST /backtest5m/optimize` | 同上 | 1 路 |
+| `POST /backtest5m/run`、`/report`、`/grid/analyze` | 无应用层配额，CPU 密集 | 单进程 4~8 路 |
+| 只读查询（`/options`、`/health` 等） | 无应用层配额 | 正常浏览，勿与回测抢满 20 个连接 |
+
+单进程建议 **4~8 路**并发：低于 nginx 的 20 连接上限，给页面和只读请求留余量；超过 8 路时 CPU 排队会让单次回测变慢，并不会提高总吞吐。不要把并发开到 20 去压测生产。
+
+> **单进程边界**：`ensure` / `plateau` / `optimize` 的锁是**进程内** `threading.Lock`，只在当前 uvicorn 进程内有效。仓库的 systemd 单元按单进程启动，所以上面的「1 路」成立；如果你自行改成多 worker，多个进程之间不会共享锁，而且会同时写同一个 SQLite 缓存，必须由外部脚本串行化，或只保留一个 worker 负责补数。
+
+**四、被 nginx 返回 429 时怎么退避**
+
+429 是入口限流，不是回测失败。建议：
+
+- 只对 `429`、`502`、`503`、`504` 和网络超时重试；`400`（参数/缓存不足）、`403`、`404`、`409`（已有重任务）不要立刻重试。`409` 应等当前任务结束后再发。
+- 有 `Retry-After` 响应头时按它等待（秒）；nginx 默认的 429 可能没有该头，则用指数退避：第 1 次 1s、第 2 次 2s、第 3 次 4s、第 4 次 8s……上限 30s，并加 0~0.5s 随机抖动，最多 5 次。
+- 退避期间不要新开并发；重试请求同样占用 `10r/s` 和 20 个连接配额，重试风暴会让 429 持续更久。
+- 批量预热只串行；批量单次回测用 4~8 路，单路失败只重试该路。
+
+```python
+import random
+import time
+
+import requests
+
+
+def post_with_backoff(url, payload, attempts=5):
+    for i in range(attempts):
+        resp = requests.post(url, json=payload, timeout=600)
+        if resp.status_code != 429 and resp.status_code < 500:
+            return resp
+        if i == attempts - 1:
+            return resp
+        retry_after = resp.headers.get("Retry-After")
+        delay = float(retry_after) if retry_after else min(30, 2 ** i)
+        time.sleep(delay + random.uniform(0, 0.5))
+```
 
 ### 第四步：底部「④ 网格方案总结看板」
 固定预留 **9 个核心决策指标卡片**，随上方输入与下方 5 分钟回测/寻优结果自动刷新：
