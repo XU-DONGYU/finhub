@@ -288,6 +288,19 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
 | GET | `/track/dragon-tiger` | `date`、`board_type=all|org|hot_money` |
 
 `/track/main-force` 返回四大主力定义（`definitions`：`national_team` / `bank_insurer` / `institution` / `hot_money`）、当日流向汇总（`forces`）、累计趋势与沪深300基准（`series`）、统一线索流（`clues`）以及归因后的 `etf_items` / `dragon_items`。
+
+空态契约（与 `/screener/items` 的 `has_run=false` 同口径）：
+
+- 刚 `initdb`、`etf_flow_day` 与 `dragon_tiger_day` 都没有任何日期时，返回 **HTTP 200**
+  （不再是 503 `DATA_UNAVAILABLE`），`data.has_sync=false`、`data.date=null`，
+  `dates` / `forces` / `clues` / `etf_items` / `dragon_items` 为空数组；
+  `series.dates=[]`、`series.forces.<id>=[]`、`series.benchmark.close/ret=[]`，
+  `meta.as_of=null`。`definitions` 仍返回四大主力的静态定义，便于页面展开方法论。
+- 只要 `etf_flow_day` 或 `dragon_tiger_day` 任一存在数据，即返回 `has_sync=true`，
+  其余字段与旧契约一致；`date` 为所选交易日或最新可用交易日。
+- 前端 `#/track` 依据 `has_sync=false` 展示「尚未同步主力追踪数据」空态与 `#/ops`
+  同步入口；只有真实的读库/上游异常才显示「主力数据加载失败」「趋势加载失败」。
+
 ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 个合格日的稳健 z；
 `signal=L1` 单只异动，`group_l2=true` 组异动。金额不是机构披露，只是推断线索。
 

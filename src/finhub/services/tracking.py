@@ -418,12 +418,37 @@ def _index_returns_by_date(closes: dict[str, dict[str, float]]) -> dict[str, dic
     return out
 
 
+def _empty_main_force_payload() -> dict[str, Any]:
+    """空库主力驾驶舱契约：HTTP 200 + ``has_sync=false``，不伪装成服务异常。
+
+    与 ``/screener/items`` 的 ``has_run=false`` 同口径：``initdb`` 后从未同步
+    ETF 申赎/龙虎榜时，前端据此渲染「尚未同步主力追踪数据」空态引导，而不是
+    把「没有数据」显示成 503 错误驾驶舱。
+    """
+    return {
+        "has_sync": False,
+        "date": None,
+        "dates": [],
+        "definitions": main_force.FORCE_DEFINITIONS,
+        "forces": [],
+        "series": {
+            "dates": [],
+            "forces": {d["id"]: [] for d in main_force.FORCE_DEFINITIONS},
+            "benchmark": {"code": "000300", "name": "沪深300", "close": [], "ret": []},
+        },
+        "clues": [],
+        "etf_items": [],
+        "dragon_items": [],
+        "hot_money_items": [],
+    }
+
+
 def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> dict:
     flow_dates = repos.track.flow_dates(260)
     dt_dates = repos.track.dragon_tiger_dates()
     all_dates = sorted(set(flow_dates) | set(dt_dates), reverse=True)
     if not all_dates:
-        raise DataUnavailableError("暂无主力追踪数据")
+        return _empty_main_force_payload()
     target = day if day in all_dates else all_dates[0]
 
     # 趋势窗口：截至 target 的最近 days 个交易日（按时间升序）
@@ -582,6 +607,7 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
         c["tags"] = [t for t in c.get("tags", []) if t]
 
     return {
+        "has_sync": True,
         "date": target,
         "dates": all_dates,
         "definitions": main_force.FORCE_DEFINITIONS,
