@@ -902,10 +902,11 @@ result.codes       # tuple[str, ...]，便于 CI 做稳定断言
 - 测试映射识别 `tests/<path>::test_<name>`（含参数化 `[...]`）；人工映射识别
   `人工：` / `人工:`。嵌套的验证子项不会被误算成额外 AC。
 - 跨层判定只看改动声明：正文出现两个及以上 `src/finhub/{core,services,api,web}/`
-  路径，或「涉及层 / 改动层 / 影响范围 / 涉及模块：」行声明多个层。
+  路径，或「涉及层 / 改动层 / 影响范围 / 影响文件：」行声明多个层。
+  **「涉及模块：」不是层声明**，即使该行出现 `core`/`services` 字样也不触发
+  跨层判定；业务模块名（screener / grid / track / ops）同样不参与。
   **「回归影响面」小节不参与跨层判定**，避免把“可能影响 services 调用方”
-  误读为本次改 services。`web` 路径对外归并为「前端」；裸词 `web` 与业务模块名
-  （screener / grid / track / ops）不作为层 token。
+  误读为本次改 services。`web` 路径对外归并为「前端」；裸词 `web` 不作为层 token。
 - 跨层测试清单标题识别「测试清单 / 受影响测试 / 测试文件 / 回归测试 /
   新增用例」；层标签与 `tests/...::test_...` 必须同一行，且层标签必须在测试
   路径之前，避免相邻层串味或 `test_api.py` 反推 api 层已覆盖。
@@ -949,10 +950,16 @@ Issue 已被强制拦截。
 | `test_issue_lint_detects_cross_layer_from_layer_declaration` | 「涉及层：core、services」可触发跨层并要求逐层测试清单 |
 | `test_issue_lint_ignores_layer_declaration_with_none` | 「涉及层：无」不触发跨层 |
 | `test_issue_lint_ignores_business_module_names_in_layer_declaration` | 业务模块名（screener/backtest）不被当作层 token |
+| `test_issue_lint_ignores_layer_tokens_in_module_declaration` | 「涉及模块：core、services」不触发跨层（模块声明与层声明分离） |
 | `test_issue_lint_requires_new_test_inside_test_list_section` | 「新增用例」只写在回归影响面不满足跨层新增落点 |
 | `test_issue_lint_does_not_borrow_test_ref_from_next_layer` | 下一行的测试引用不能补上一层的缺用例 |
 | `test_issue_lint_does_not_treat_regression_section_as_cross_layer` | 回归影响面提到 services/api 路径不触发跨层 |
 | `test_issue_lint_rejects_stacked_none_without_reason` | 「无影响，无回归」这类堆叠仍视为缺理由 |
+| `test_issue_lint_rejects_all_stacked_none_variants` | 5 种纯「无/无影响/无回归/无风险」堆叠全部拒绝 |
+| `test_issue_lint_accepts_stacked_none_with_reason` | 堆叠后带「仅文档」等理由时放行 |
+| `test_issue_lint_empty_ac_without_mapping_is_unmapped` | 空 AC 标题行无映射 → `ac-unmapped` |
+| `test_issue_lint_rejects_layer_label_after_test_path` | 层标签在 `tests/` 之后不算该层已覆盖 |
+| `test_issue_lint_accepts_ac_under_level_three_heading` | `### 验收标准` 三级标题下仍能识别 AC |
 | `test_issue_lint_reason_uses_effective_max_ac` | `max_ac=3` 时 reason 同步写「≤3 条」而非硬编码 5 |
 | `test_web_prose_plus_api_word_not_cross_layer` | 裸词 web/api 的散文描述不触发跨层 |
 | `test_fenced_checkboxes_without_ac_heading_do_not_count` | 无 AC 标题时围栏内复选框不被当作 AC |
