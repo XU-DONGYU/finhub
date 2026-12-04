@@ -27,6 +27,36 @@ python -m finhub.cli initdb
 
 `initdb` 只创建空数据库。这时周报 Top 0、筛选页没有标的、`/api/v1/backtest5m/options` 的 `codes` 为空，都表示还没有筛选结果，也没有 5 分钟缓存，不是「市场上没有合格标的」。5 分钟回测只读本地缓存，不会在第一次点击时自动下载。
 
+### 1.2 空库冷启动与数据准备路径
+
+从 `initdb` 空库到跑通 **网格筛选 / 5 分钟回测 / 主力追踪** 三个核心场景，按以下最短路径准备数据：
+
+1. **前置环境变量与数据源说明**：
+   - **免 Token（需外网可达）**：`tencent`（日线/实时行情）与 `baostock`（5 分钟长历史，默认 `FINHUB_BAOSTOCK_ENABLED=true`，需已安装 `baostock` 依赖）无需 API Token。
+   - **需外部数据源凭证**：标的池（universe）与龙虎榜等扩展接口依赖 `HITHINK_FINANCE_API_KEY`（浮摇 fuyao）或 `IFIND_REFRESH_TOKEN` / `IFIND_ACCESS_TOKEN`（同花顺 iFinD）。若处于无外网或无凭据沙箱中，同步任务无法拉取线上行情，需由运维挂载预置 `finhub.db` 与 `intraday.sqlite3`。
+2. **触发首次筛选与主力追踪同步（场景一 & 场景三）**：
+   - **方式 A（推荐，Web 运维页）**：启动服务 `python -m finhub.cli serve` 后打开 `#/ops`（「数据与任务」），点击「全量同步」，或按需分别点击「网格筛选同步」「主力追踪同步」「龙虎榜同步」。
+   - **方式 B（API 脚本触发）**：先获取 CSRF Token 再触发后台任务：
+     ```bash
+     CSRF=$(curl -s http://127.0.0.1:8200/api/v1/csrf | python3 -c "import json,sys; print(json.load(sys.stdin)['data']['token'])")
+     curl -s -X POST http://127.0.0.1:8200/api/v1/ops/jobs/all -H "X-CSRF-Token: ${CSRF}"
+     ```
+     支持 `{name}`：`all`（全量）、`screen`（网格筛选）、`track`（主力追踪与 ETF 重叠）、`overlap`（仅 ETF 重叠）、`dragon`（龙虎榜）、`backup`（数据库备份）。
+   - **方式 C（命令行 `run-job`）**：直接同步执行指定任务（`--id` 与 `--name` 均为必填，离线独立执行可传 `--id 0`）：
+     ```bash
+     python -m finhub.cli run-job --id 0 --name screen
+     python -m finhub.cli run-job --id 0 --name track
+     ```
+     *(注：`python -m finhub.cli sync <screen|track|dragon|all>` 的旧参数对齐修复已在 Issue #75 跟踪，修复前请优先使用上述 `run-job` 或 `/api/v1/ops/jobs/{name}`。)*
+   - 完成后可通过 `GET /api/v1/health` 确认 `last_screen_run` 与 `last_track_sync` 已非 `null`。
+3. **预热 5 分钟回测本地缓存（场景二）**：
+   - 调用 `POST /api/v1/backtest5m/ensure` 逐个标的串行预热（详见第 4 节）。
+   - **前置与目录说明**：`ensure` 会自动创建 `FINHUB_INTRADAY_CACHE`（默认 `data/intraday.sqlite3`）的父目录并建表，**无需手工预建目录**；**不需要** `HITHINK_FINANCE_API_KEY` 或 `IFIND_REFRESH_TOKEN`；需要 `baostock` 与外网可达（东财/腾讯兜底仅覆盖约 31 个交易日 / 320 根，新标的不足回测所需的 2000 根）。
+   - **`ensure` 典型返回样例**：
+     - 成功（`200`）：`{"ok": true, "data": {"code": "sh.600000", "bars_5m": 14400, "bars_daily": 2650, "start": "2023-12-05", "end": "2026-12-04"}}`
+     - 沙箱无网络 / BaoStock 失败 / 5 分钟 bar 数不足 2000 根（`503`）：`{"ok": false, "error": {"code": "DATA_UNAVAILABLE", "message": "600000 在 2023-12-05 ~ 2026-12-04 没有可用 5 分钟数据..."}}` 或 `"600000 的 5 分钟历史只有 1488 根，不足以做回测（至少需要 2000 根）"`
+     - 并发调用 `ensure` 冲突（`400`）：`{"ok": false, "error": {"code": "INVALID_ARGUMENT", "message": "已有回测数据补数任务在运行，请稍后重试"}}`
+
 ---
 
 ## 2. 顶部导航与六大功能模块
@@ -192,9 +222,12 @@ exit "${failed}"
 - 退避期间不要新开并发；重试请求同样占用 `10r/s` 和 20 个连接配额，重试风暴会让 429 持续更久。
 - 批量预热只串行；批量单次回测用 4~8 路，单路失败只重试该路。
 
-仓库已把同一口径实现为 `finhub/utils/retry.py::post_with_backoff`，离线脚本可直接复用；下面是等价的独立示例（不依赖 finhub 包）：
+仓库已把同一口径实现为 `finhub/utils/retry.py::post_with_backoff`，离线脚本可直接复用；下面是等价的独立示例（不依赖 finhub 包），并附 **4 路并发 `/api/v1/backtest5m/run` 验证脚本**：
+
+> **空库验证前置**：若 `GET /api/v1/backtest5m/options` 返回 `codes: []`，请先用上面的串行脚本对至少 1 个代码（例如 `600000`）调用 `POST /api/v1/backtest5m/ensure` 预热成功，并确认 `/options` 已返回该代码后，再运行下方的并发 `/run` 脚本（可对同一已预热代码传不同 `k` 值，或对多个已预热代码并发验证）。
 
 ```python
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import random
 import time
 
@@ -217,6 +250,28 @@ def post_with_backoff(url, payload, attempts=5):
             retry_after = resp.headers.get("Retry-After")
         base = min(30.0, float(retry_after)) if retry_after else min(30.0, 2 ** i)
         time.sleep(base + random.uniform(0, 0.5))
+
+
+if __name__ == "__main__":
+    base = "http://127.0.0.1:8200/api/v1"
+    # 1. 先检查已有缓存标的；若为空需先串行 ensure 至少 1 个代码（如 600000）
+    opts = requests.get(f"{base}/backtest5m/options", timeout=15).json()["data"]
+    codes = [item["code"] for item in opts.get("codes", [])]
+    if not codes:
+        ensure_resp = post_with_backoff(f"{base}/backtest5m/ensure", {"code": "600000"})
+        ensure_resp.raise_for_status()
+        codes = [ensure_resp.json()["data"]["code"]]
+
+    # 2. 构造 4~8 组单次回测任务并发请求（单进程建议 max_workers=4~8）
+    tasks = [
+        {"code": codes[i % len(codes)], "k": round(0.5 + 0.1 * i, 2), "stop_loss_pct": 5.0}
+        for i in range(6)
+    ]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(post_with_backoff, f"{base}/backtest5m/run", p) for p in tasks]
+        for fut in as_completed(futs):
+            r = fut.result()
+            print(r.status_code, r.json().get("ok"))
 ```
 
 ### 第四步：底部「④ 网格方案总结看板」
@@ -240,6 +295,7 @@ def post_with_backoff(url, payload, attempts=5):
 4. **活跃游资**（一线游资、活跃营业部）：追踪**龙虎榜游资营业部净买入**与短线标的活跃度。
 
 **使用方式**：
+- **首次使用前提**：`initdb` 空库下 `/api/v1/health` 的 `last_track_sync` 为 `null`，需先前往 `#/ops` 点击「主力追踪同步」（或通过 `POST /api/v1/ops/jobs/track`、`python -m finhub.cli run-job --id 0 --name track`）完成首次数据同步（`#/track` 空库引导提示优化已在 Issue #74 跟进）。
 - **四卡联动筛选**：点击任意主力卡片即可将下方的**累计资金流向趋势图**（支持叠加沪深300走势对比）、**主力异动线索流**以及底部**ETF 申赎归因 / 龙虎榜席位明细**切换为该主力的专属视角；再次点击或点「查看全部主力」恢复全景对比。
 
 ### 5.2 ETF 重叠分析（`#/overlap`）
