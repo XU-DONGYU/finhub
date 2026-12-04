@@ -12,22 +12,9 @@ import requests
 from ..core import screen_config
 from ..db.repositories import Repos, now_iso
 from ..errors import ValidationError
+from . import screening
 
 log = logging.getLogger(__name__)
-
-
-def _screen_has_run(repos: Repos) -> bool:
-    """判断是否已有筛选运行，与 ``GET /api/v1/health`` 的 ``last_screen_run`` 同口径。
-
-    空库既没有成功的 screen 任务，也没有任何 ``screen_run``，此时周报必须写
-    「尚未执行筛选」；不能把“还没跑过筛选”误报成“筛选后没有合格标的”。
-    """
-    last_screen = repos.ops.last_success("screen")
-    if not last_screen:
-        run = repos.screen.latest_run()
-        if run:
-            last_screen = {"finished_at": run.get("finished_at") or run.get("started_at")}
-    return bool((last_screen or {}).get("finished_at"))
 
 
 def build_weekly_digest(
@@ -102,7 +89,7 @@ def build_weekly_digest(
 
     return {
         "generated_at": now_iso(),
-        "screen_has_run": _screen_has_run(repos),
+        "screen_has_run": screening.screen_has_run(repos),
         "top_picks": top_picks,
         "anomalies": anomalies[:20],
         "source_alerts": source_alerts,

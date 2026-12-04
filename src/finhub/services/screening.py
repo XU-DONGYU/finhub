@@ -18,6 +18,32 @@ ASSETS = screen_config.ASSETS
 SCREEN_BARS = 750
 
 
+def last_screen_run_at(repos: Repos) -> str | None:
+    """返回最近一次筛选运行的时间戳，供 ``/health`` 与周报共用。
+
+    这是 ``/health.last_screen_run`` 与 ``digest.screen_has_run`` 的唯一口径实现，
+    调用方不得再各自重写，避免两处语义漂移。口径：
+
+    - 优先取最近一次成功的 ``screen`` 任务（``job_run``）；
+    - 否则取最新 ``screen_run``：已结束用 ``finished_at``，运行中用 ``started_at``；
+    - 空库（两者皆无）返回 ``None``；
+    - 运行中或失败但已结束的 run 都算「已执行过筛选」，因此返回非空时间戳；
+    - 成功任务缺少 ``finished_at`` 的脏数据按未执行处理（与历史 ``/health`` 行为
+      保持一致），且不会回退到 ``screen_run``。
+    """
+    last_screen = repos.ops.last_success("screen")
+    if not last_screen:
+        run = repos.screen.latest_run()
+        if run:
+            last_screen = {"finished_at": run.get("finished_at") or run.get("started_at")}
+    return (last_screen or {}).get("finished_at")
+
+
+def screen_has_run(repos: Repos) -> bool:
+    """是否已有筛选运行；与 ``/health.last_screen_run`` 同源，空库为 ``False``。"""
+    return bool(last_screen_run_at(repos))
+
+
 def _canonical_metric_values(rows) -> dict[str, float]:
     """用 canonical 定义重算跨页面指标（DB 存小数比例，API 层再转百分数）。
 
