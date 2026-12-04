@@ -35,10 +35,10 @@
 | 涨跌停 | 主板 10%、创业板/科创板 20%、ST 5%；一字板无法成交 | `engine.run_backtest(price_limit_pct=...)`：`high == low` 且相对前收达阈值 → 该 bar 不撮合 | `test_limit_locked_bar_is_not_matched`、`test_limit_up_locked_bar_is_not_sold` | `sys_simulation.price_limit`：涨停拒买、跌停拒卖（实测，见 §2.1；差异见 §2.2） |
 | 滑点 | 买入上滑、卖出下滑 | `slippage_pct`：买 ×(1+s)，卖 ×(1−s) | `test_slippage_moves_buy_and_sell_fills` | `sys_simulation` 滑点配置 |
 | 整手 | 100 股/100 份 | `grid.build_grid`：`shares_per_grid` 向下取整到 100 | `test_backtest5m_data.py` / `grid` 测试 | `LOT_SIZE` 约束 |
-| 过户费 | 沪市万 0.1（ETF 免） | 当前未单独计费（含在佣金近似中） | — | 需在 `--rqalpha` 对齐时确认差额 |
+| 过户费 | 沪深股票每边万 0.1（0.001%，往返 0.002%）；ETF/可转债免 | `engine.run_backtest(transfer_fee_pct=...)` 按成交额每边计费；service 默认股票 `0.001`、ETF/可转债 `0` | `test_transfer_fee_is_charged_per_side_at_0_001_pct` | 当前对齐脚本未显式加过户费，差额 ≤ 0.002%/往返 |
 
 > 已知差异（有意保留，记录在案）：
-> - 过户费未单列；对 5 分钟网格的影响约 0.001%/笔，量级低于滑点。
+> - 过户费已在 5 分钟引擎按单边 0.001% 计费（沪深股票，往返 0.002%）；RQAlpha 日线对齐脚本尚未显式加过户费，差额约 0.002%/往返，量级低于滑点。
 > - 印花税固定 0.05%，跨 2023-08-28 之前的历史区间会低估成本。
 > - 涨跌停只按“一字板”识别，未覆盖“盘中触及后打开”的情形。
 > - 涨跌停是“整根 bar 跳过”，而 RQAlpha/真实市场只拦“涨停买、跌停卖”；方向性差异

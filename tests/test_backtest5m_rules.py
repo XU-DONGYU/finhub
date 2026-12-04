@@ -203,7 +203,7 @@ def test_limit_up_locked_bar_is_not_sold():
 
 
 def test_etf_sell_has_zero_stamp_tax_and_transfer_fee():
-    """ETF 卖出免印花税与过户费；沪市股票计双边过户费。"""
+    """ETF 卖出免印花税与过户费；沪深股票按单边 0.001% 计过户费。"""
     bars = [
         _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
         _bar("2024-01-03", "09:35", 108.0, 110.0, 107.0, 109.0),
@@ -216,6 +216,46 @@ def test_etf_sell_has_zero_stamp_tax_and_transfer_fee():
 
     sh_res = _run(bars, stop_loss_pct=0.0, stamp_tax_rate=0.0005, transfer_fee_pct=0.001)
     assert all(t["transfer_fee"] > 0.0 for t in sh_res["trades"])
+
+
+def test_transfer_fee_is_charged_per_side_at_0_001_pct():
+    """沪深股票过户费为单边 0.001%：买入、卖出各按成交额收一次，往返 0.002%。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        _bar("2024-01-03", "09:35", 108.0, 110.0, 107.0, 109.0),
+    ]
+    result = _run(
+        bars,
+        stop_loss_pct=0.0,
+        stamp_tax_rate=0.0005,
+        transfer_fee_pct=0.001,
+    )
+    trades = result["trades"]
+    assert any(t["side"] == "buy" for t in trades)
+    assert any(t["side"] == "sell" for t in trades)
+    for trade in trades:
+        expected = round(trade["amount"] * 0.001 / 100.0, 4)
+        assert trade["transfer_fee"] == expected
+        assert trade["transfer_fee"] > 0.0
+
+    # 佣金 25×2 + 过户费 1×2 = 52 元 / 10 万 = 0.052%（不含印花税）。
+    round_trip = engine.round_trip_cost_pct(
+        100_000.0, 0.025, 5.0, stamp_tax_rate=0.0, transfer_fee_pct=0.001
+    )
+    assert round_trip == pytest.approx(0.052)
+
+
+def test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar():
+    """ST 由调用方显式传 5%：-5% 一字板被锁死；主板默认 9.9% 则不锁。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 100.0, 100.0),
+        _bar("2024-01-03", "09:35", 95.0, 95.0, 95.0, 95.0),
+    ]
+    st_res = _run(bars, stop_loss_pct=0.0, price_limit_pct=5.0)
+    assert "2024-01-03" in st_res["limit_locked_days"]
+
+    board_res = _run(bars, stop_loss_pct=0.0, price_limit_pct=9.9)
+    assert "2024-01-03" not in board_res["limit_locked_days"]
 
 
 def test_limit_down_blocks_open_stop_liquidation():

@@ -32,5 +32,7 @@ gh issue list --state open --label user-feedback
 ## 历史遗留口径追踪（本轮已修复）
 
 - `docs/technical/backtest5m.md`、`docs/technical/API_SPEC.md` 的 `min_oos_days` 示例统一为 `30`；
-- `docs/technical/TECHNICAL-MANUAL.md` 的过户费统一为「沪深股票买卖双边各 `0.001%`，ETF / 可转债 `0`」；
+- `docs/technical/TECHNICAL-MANUAL.md` 的过户费统一为「沪深股票每边 `0.001%`（往返 `0.002%`），ETF / 可转债 `0`」；
+- `docs/technical/RQALPHA-CHECKLIST.md`、`TECH-ARCHITECTURE.md` 同步删除「未单列 / 未计费」旧口径；
+- 回归证据：`tests/test_pm_docs_contract.py::test_technical_docs_min_oos_and_transfer_fee_are_aligned`；
 - 代码默认值仍以 `finhub/backtest5m/service.py` 的 `DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS` 为唯一事实来源，手册只做引用，不复制第二套口径。

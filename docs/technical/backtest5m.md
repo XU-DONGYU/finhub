@@ -588,9 +588,11 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 | 未指定 `price_limit_pct` 时按板块推导（主板 / 创业板 / 科创板 / ETF / 可转债 / 北交所） | `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board` |
 | 板块未知时降级为主板 `9.9%`，不关闭规则 | `tests/test_backtest5m_limit_pct.py::test_unknown_board_falls_back_to_main_board` |
 | ST 无法仅凭代码识别，需显式 `price_limit_pct=5.0` | `tests/test_backtest5m_limit_pct.py::test_st_limit_requires_explicit_override` |
+| ST 显式 `5.0%` 时 -5% 一字板被引擎锁死 | `tests/test_backtest5m_rules.py::test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar` |
 | 显式 `0` 关闭涨跌停，不被板块默认值覆盖 | `tests/test_backtest5m_limit_pct.py::test_explicit_zero_disables_limit_even_for_growth_board` |
 | 默认 `min_oos_days=30` 且可覆盖 | `tests/test_config_defaults.py::test_min_oos_days_default_30`、`::test_min_oos_days_can_be_overridden` |
 | 过户费单边 `0.001%`、买卖各计一次 | `tests/test_fees.py::test_transfer_fee_single_side`、`::test_transfer_fee_is_not_charged_on_stamp_tax` |
+| 逐笔成交明细按每边 `0.001%` 计过户费 | `tests/test_backtest5m_rules.py::test_transfer_fee_is_charged_per_side_at_0_001_pct` |
 | 429 / 5xx / 超时退避与 `Retry-After` 上限 | `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered`、`::test_429_without_retry_after_uses_exponential_backoff` |
 | T+1、一字板、停牌、滑点与止损 | `tests/test_backtest5m_rules.py`（README 与 API_SPEC 的映射表） |
 
