@@ -316,7 +316,11 @@ curl http://127.0.0.1:8200/api/v1/backtest5m/options
 }
 ```
 
-缓存缺失时仍返回 200，`codes=[]`、`cache_available=false`、`message` 说明原因，方便前端降级。
+缓存缺失/不可读时仍返回 200，`codes=[]`、`cache_available=false`、`message` 保留
+「缓存不存在」并给出 `FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3` 示例与可复制的
+`/api/v1/backtest5m/ensure` 串行补数命令；缓存可读但无达标标的时同样返回 200 与
+`codes=[]`，`message` 保留「没有 5 分钟」并附带相同示例。该接口只读探测，不创建
+缓存文件、不触发下载，方便前端降级。
 
 ### 6.2 单次回测
 
