@@ -124,9 +124,18 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 {"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true}}
 ```
 
-缓存缺失或没有达到 `min_bars_5m=2000` 的标的时，`codes=[]`、HTTP 仍为 200，
-`cache_available=false` 且 `message` 说明原因。空 `codes` 只表示本地缓存为空，不表示
-「市场上没有可回测标的」；该接口只读缓存，不会触发下载或补数。
+缓存缺失/不可读或没有达到 `min_bars_5m=2000` 的标的时，`codes=[]`、HTTP 仍为 200。
+`message` 除说明原因与当前探测路径外，必须给出可直接复制执行的恢复步骤：
+
+- 环境变量路径示例：`FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3`；
+- 串行补数请求示例：
+  `curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/ensure -H "Content-Type: application/json" -d '{"code":"600000"}'`。
+
+其中缓存文件不存在或不可读时 `cache_available=false`，`message` 保留「缓存不存在」
+关键提示；缓存可读但没有达标标的时 `cache_available=true`，`message` 保留
+「没有 5 分钟」关键提示。两种空态都只做本地只读探测：不创建缓存文件、不触发任何
+下载；补数必须由用户/运维显式调用 `/backtest5m/ensure`，并应逐个标的串行执行，
+避免并发补数冲突。空 `codes` 只表示本地缓存为空，不表示「市场上没有可回测标的」。
 
 ### `POST /backtest5m/run`
 

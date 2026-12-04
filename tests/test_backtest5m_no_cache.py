@@ -16,6 +16,12 @@ from fastapi.testclient import TestClient
 from finhub.api.routers import backtest as ensure_router
 from finhub.backtest5m import data, router
 
+# 契约要求 message 中给出可直接复制的补数命令，而不是只提示「检查环境变量」。
+_EXPECTED_ENSURE = (
+    "curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/ensure "
+    '-H "Content-Type: application/json" -d \'{"code":"600000"}\''
+)
+
 
 def _client() -> TestClient:
     app = FastAPI()
@@ -69,7 +75,11 @@ def test_options_empty_cache_returns_empty_codes_without_download(tmp_path, monk
     assert payload["ok"] is True
     assert payload["data"]["codes"] == []
     assert payload["data"]["cache_available"] is False
-    assert "缓存不存在" in payload["data"]["message"]
+    message = payload["data"]["message"]
+    assert "缓存不存在" in message
+    assert str(missing) in message, "message 应保留当前探测路径"
+    assert "FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3" in message
+    assert _EXPECTED_ENSURE in message, "message 应给出可复制的串行补数命令"
     assert not missing.exists(), "读 options 不应创建缓存文件"
 
 
@@ -85,7 +95,30 @@ def test_options_cache_with_no_bars_returns_empty_codes(tmp_path, monkeypatch, n
     assert payload["ok"] is True
     assert payload["data"]["codes"] == []
     assert payload["data"]["cache_available"] is True
-    assert "没有 5 分钟" in payload["data"]["message"]
+    message = payload["data"]["message"]
+    assert "没有 5 分钟" in message
+    assert str(cache) in message, "message 应保留当前探测路径"
+    assert "FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3" in message
+    assert _EXPECTED_ENSURE in message, "message 应给出可复制的串行补数命令"
+
+
+def test_options_unreadable_cache_keeps_recovery_hint(tmp_path, monkeypatch, no_download):
+    cache = tmp_path / "broken.sqlite3"
+    cache.write_text("not a sqlite database", encoding="utf-8")
+    monkeypatch.setenv(data.ENV_CACHE, str(cache))
+
+    response = _client().get("/api/v1/backtest5m/options")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert payload["data"]["codes"] == []
+    assert payload["data"]["cache_available"] is False
+    message = payload["data"]["message"]
+    assert "缓存不存在" in message
+    assert str(cache) in message
+    assert "FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3" in message
+    assert _EXPECTED_ENSURE in message
 
 
 def test_run_uncached_code_fails_with_cached_code_list(tmp_path, monkeypatch, no_download):
