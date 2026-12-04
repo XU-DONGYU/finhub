@@ -52,11 +52,16 @@ python -m finhub.cli initdb
      python -m finhub.cli sync overlap   # 只同步指数权重并重建重叠矩阵
      python -m finhub.cli sync dragon    # 只同步最近交易日龙虎榜
      ```
-     也可直接执行单个后台任务（`--id` 与 `--name` 均为必填，离线独立执行可传 `--id 0`；`--name` 必须是 `screen|track|overlap|dragon|backup|all`）：
+
+     成功时 stdout 输出一段 JSON；空库/上游无数据时输出 `{"ok": false, "command": "sync", "what": "track", "error": {"code": "DATA_UNAVAILABLE", "message": "..."}}` 并以非零码退出。诊断 traceback 只写 stderr，因此 stdout 始终可直接 `json.loads`；`sync all` 若部分阶段失败，会保留各阶段 `error` 摘要并返回 1。
+
+     若要从旧 grid-screener / ashare 系统导入历史数据，请先用 `migrate` 子命令（旧库参数只属于 `migrate`）：
+
      ```bash
-     python -m finhub.cli run-job --id 0 --name screen
-     python -m finhub.cli run-job --id 0 --name track
+     python -m finhub.cli migrate --screener-db /path/to/grid_screener.db
      ```
+
+     `run-job --id ... --name ...` 是 Web 后台任务的内部入口（`--id`、`--name` 必填，离线独立执行可传 `--id 0`；`--name` 必须是 `screen|track|overlap|dragon|backup|all`），普通用户不需要手动执行。
    - 完成后可通过 `GET /api/v1/health` 确认 `last_screen_run` 与 `last_track_sync` 已非 `null`。
 3. **预热 5 分钟回测本地缓存（场景二）**：
    - 调用 `POST /api/v1/backtest5m/ensure` 逐个标的串行预热（详见第 4 节）。
@@ -66,7 +71,7 @@ python -m finhub.cli initdb
      - 沙箱无网络 / BaoStock 失败 / 5 分钟 bar 数不足 2000 根（`503`）：`{"ok": false, "error": {"code": "DATA_UNAVAILABLE", "message": "600000 在 2023-12-05 ~ 2026-12-04 没有可用 5 分钟数据..."}}` 或 `"600000 的 5 分钟历史只有 1488 根，不足以做回测（至少需要 2000 根）"`
      - 并发调用 `ensure` 冲突（`400`）：`{"ok": false, "error": {"code": "INVALID_ARGUMENT", "message": "已有回测数据补数任务在运行，请稍后重试"}}`
 
-命令行成功时输出一段 JSON。外部数据源未配置凭证、网络不可用或上游返回错误时，`sync` 会输出带 `ok: false` 与 `error.code` / `error.message` 的 JSON，并以非零退出码结束，不会把 Python traceback 直接抛给用户；`sync all` 若只有部分阶段失败，会保留各阶段的 `error` 摘要并返回退出码 1。
+命令行成功或失败都只会向 stdout 输出一段 JSON；外部数据源未配置凭证、网络不可用或上游返回错误时，`error.code` / `error.message` 说明原因，详细 traceback 仅写 stderr，不会污染机器可读输出。
 
 ---
 
@@ -306,7 +311,7 @@ if __name__ == "__main__":
 4. **活跃游资**（一线游资、活跃营业部）：追踪**龙虎榜游资营业部净买入**与短线标的活跃度。
 
 **使用方式**：
-- **首次使用前提**：`initdb` 空库下 `/api/v1/health` 的 `last_track_sync` 为 `null`，需先前往 `#/ops` 点击「主力追踪同步」（或通过 `POST /api/v1/ops/jobs/track`、`python -m finhub.cli run-job --id 0 --name track`）完成首次数据同步；同步完成前 `#/track` 会展示「尚未同步主力追踪数据」空态与同步入口（见下一条）。
+- **首次使用前提**：`initdb` 空库下 `/api/v1/health` 的 `last_track_sync` 为 `null`，需先前往 `#/ops` 点击「主力追踪同步」（或通过 `POST /api/v1/ops/jobs/track`、`python -m finhub.cli sync track`）完成首次数据同步；同步完成前 `#/track` 会展示「尚未同步主力追踪数据」空态与同步入口（见下一条）；空库缺少 ETF 份额/日历时该命令会给出中文 JSON 错误（详见 1.2）。
 - **四卡联动筛选**：点击任意主力卡片即可将下方的**累计资金流向趋势图**（支持叠加沪深300走势对比）、**主力异动线索流**以及底部**ETF 申赎归因 / 龙虎榜席位明细**切换为该主力的专属视角；再次点击或点「查看全部主力」恢复全景对比。
 - **首次使用 / 空库引导**：刚 `initdb`、还没有同步过 ETF 申赎或龙虎榜数据时，页面不会显示「主力数据加载失败 / 趋势加载失败」的错误驾驶舱，而是在四个区块统一提示「尚未同步主力追踪数据」，并说明空库不等于「没有主力资金」。点击「前往数据与任务」（`#/ops`），在「主力追踪同步」卡片点击运行（或执行后台任务 `python -m finhub.cli sync track`）；同步完成后回到 `#/track` 点击「重新加载」，即可看到四大主力卡片、趋势图与异动线索流。
 

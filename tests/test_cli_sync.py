@@ -218,3 +218,38 @@ def test_run_job_failure_returns_nonzero_and_json(wired, monkeypatch, capsys):
     payload = _stdout_json(capsys)
     assert payload["ok"] is False
     assert payload["error"] == "unknown job"
+
+
+def test_sync_help_lists_targets_and_drops_legacy_db_options(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["sync", "--help"])
+
+    assert exc.value.code == 0
+    text = capsys.readouterr().out
+    assert "{screen,track,overlap,dragon,all}" in text
+    assert "migrate" in text
+    for obsolete in ("--screener-db", "--ashare-db", "--ashare-www"):
+        assert obsolete not in text
+
+
+def test_sync_unexpected_error_keeps_stdout_json_parseable(wired, monkeypatch, capsys):
+    """诊断 traceback 只进 stderr；stdout 必须仍是一段可直接解析的 JSON。"""
+    def broken(db, repos):
+        raise AttributeError("module 'finhub.services.sync' has no attribute "
+                             "'sync_legacy_bars'")
+
+    monkeypatch.setattr(cli.sync, "sync_live_bars", broken)
+
+    assert cli.main(["sync", "screen"]) == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "INTERNAL_ERROR"
+    assert "sync_legacy_bars" in payload["error"]["message"]
+    assert "Traceback" in captured.err
+
+
+def test_dispatch_sync_rejects_unknown_target(wired):
+    db, repos = wired
+    with pytest.raises(ValueError, match="未知同步目标"):
+        cli._dispatch_sync("nope", db, repos)
