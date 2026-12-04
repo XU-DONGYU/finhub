@@ -108,6 +108,22 @@ export function mount(root, ctx) {
     return defs.find((d) => d.id === state.selectedForce) || null;
   }
 
+  /** 空库尚未同步与真正的接口异常是两种状态，不能都渲染成红色错误态。 */
+  function notSynced() {
+    return !!(state.data && state.data.has_sync === false);
+  }
+
+  function syncEmptyState() {
+    return stateEmpty(
+      '尚未同步主力追踪数据',
+      '当前数据库还没有 ETF 申赎或龙虎榜数据。请前往「数据与任务」运行「主力追踪同步」，完成后再回来查看四大主力动向。',
+      [
+        { label: '前往数据与任务', action: 'goto-ops', kind: 'primary' },
+        { label: '重新加载', action: 'retry' },
+      ],
+    );
+  }
+
   function renderToolbar() {
     if (methodBtn) {
       methodBtn.textContent = state.showMethodology ? '收起主力定义' : '主力定义与追踪方法';
@@ -142,7 +158,9 @@ export function mount(root, ctx) {
 
     if (filterStatusEl) {
       const def = activeForceDef();
-      if (def) {
+      if (notSynced()) {
+        filterStatusEl.innerHTML = '<span class="muted tf-active-hint">尚未同步主力追踪数据，请先前往「数据与任务」执行「主力追踪同步」</span>';
+      } else if (def) {
         filterStatusEl.innerHTML =
           '<span class="tf-active-pill">当前筛选：<b style="color:' + esc(def.color) + '">' + esc(def.short_name) + '</b></span>' +
           '<button type="button" class="btn btn-sm" data-action="reset-force">查看全部主力</button>';
@@ -186,6 +204,10 @@ export function mount(root, ctx) {
   function renderForces() {
     const el = root.querySelector('#tf-forces');
     if (!el) return;
+    if (notSynced()) {
+      el.innerHTML = sectionCard({ title: '四大主力动向总览', body: syncEmptyState() });
+      return;
+    }
     if (state.error && !state.data) {
       el.innerHTML = sectionCard({ title: '四大主力动向总览', body: stateError(state.error, 'main-force', '主力数据加载失败') });
       return;
@@ -235,6 +257,10 @@ export function mount(root, ctx) {
   function renderTrend() {
     const el = root.querySelector('#tf-trend');
     if (!el) return;
+    if (notSynced()) {
+      el.innerHTML = sectionCard({ title: '主力资金趋势', body: syncEmptyState() });
+      return;
+    }
     if (state.error && !state.data) {
       el.innerHTML = sectionCard({ title: '主力资金趋势', body: stateError(state.error, 'main-force', '趋势加载失败') });
       return;
@@ -266,6 +292,10 @@ export function mount(root, ctx) {
   function renderClues() {
     const el = root.querySelector('#tf-clues');
     if (!el) return;
+    if (notSynced()) {
+      el.innerHTML = sectionCard({ title: '主力异动线索流', body: syncEmptyState() });
+      return;
+    }
     if (state.loading && !state.data) {
       el.innerHTML = sectionCard({ title: '主力异动线索流', body: stateLoading('正在整理异动线索…', 'list') });
       return;
@@ -307,6 +337,10 @@ export function mount(root, ctx) {
   function renderDetails() {
     const el = root.querySelector('#tf-details');
     if (!el) return;
+    if (notSynced()) {
+      el.innerHTML = sectionCard({ title: '标的明细下钻', body: syncEmptyState() });
+      return;
+    }
     if (state.loading && !state.data) {
       el.innerHTML = sectionCard({ title: '标的明细下钻', body: stateLoading('正在加载明细…', 'table') });
       return;
@@ -492,6 +526,16 @@ export function mount(root, ctx) {
   root.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+
+    if (target.closest('[data-action="goto-ops"]')) {
+      location.hash = '#/ops';
+      return;
+    }
+
+    if (target.closest('[data-action="retry"]')) {
+      loadMainForce();
+      return;
+    }
 
     const forceCard = target.closest('[data-force]');
     if (forceCard) {

@@ -162,6 +162,14 @@ finhub/
   旧库缺 `screen_run`/`job_run` 表，或 run 的 `started_at`/`finished_at` 都为空时降级为
   `screen_has_run=false`，不让周报预览、健康检查或筛选页整体失败。读周报/列表不会为了
   「补齐状态」而写入新的 run。
+- 主力追踪空态语义：`services.tracking.main_force_payload()` 用 `has_sync` 区分「空库尚未同步」
+  与「服务异常」。`etf_flow_day` 与 `dragon_tiger_day` 都没有日期（刚 `initdb`）时不再抛
+  `DATA_UNAVAILABLE`(503)，而是返回 HTTP 200 的结构化空态：`has_sync=false`、`date=null`、
+  `dates/forces/clues/etf_items/dragon_items` 为空数组、`series` 保持空数组与四个主力的空
+  序列，静态 `definitions` 仍保留。任一数据存在时返回 `has_sync=true` 与原有驾驶舱内容。
+  前端 `#/track` 据此渲染「尚未同步主力追踪数据」空态及 `#/ops`「主力追踪同步」入口，
+  真正的读库/上游异常才走错误态。该口径与筛选页 `has_run` 一致：空库不等于业务结论
+  （「没有数据」不是「没有主力资金」）。
 - API 单位：为兼容旧 screener 契约，`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
 - 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。
@@ -246,6 +254,7 @@ finhub/
 | POST | `/backtest5m/report` | 生成绩效 HTML 报告（内置渲染 / quantstats） |
 | GET | `/backtest5m/report/{file}` | 下载/预览报告（文件名白名单） |
 | GET | `/market/quote` | 实时快照 |
+| GET | `/track/main-force` | 四大主力驾驶舱；空库返回 `has_sync=false` 的 200 空态 |
 | GET | `/track/etf/flow` | 某交易日 ETF 申赎明细 |
 | GET | `/track/etf/series` | 分组净申赎序列 |
 | GET | `/track/etf/signals` | L1/L2 推断线索 |
@@ -266,7 +275,9 @@ finhub/
 
 - `/hub/` 单页应用，Hash 路由：`#/overview`、`#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`。
 - 原生 ES Modules，无构建、无 CDN、无内联事件；SVG 自绘图表。
-- 所有页面共享：顶部导航、数据日期条、加载骨架、错误提示、空状态。
+- 所有页面共享：顶部导航、数据日期条、加载骨架、错误提示、空状态。空态引导与错误态
+  严格分离：筛选页用 `has_run`、主力追踪页用 `has_sync`；空库提示「尚未执行/同步」并给出
+  入口（`#/ops` 或重新加载），真实异常才显示红色错误态与重试。
 - 列表统一分页（默认 50/页）、排序、搜索防抖；详情用右侧抽屉。
 - 免责声明固定可见：研究工具，不构成投资建议。
 
