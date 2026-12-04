@@ -20,12 +20,27 @@ if [ "${1:-}" = "--disable" ]; then
 fi
 
 [ -f deploy/auto-deploy.sh ] || { echo "缺少 deploy/auto-deploy.sh" >&2; exit 1; }
-[ -f deploy/finhub-autodeploy.service ] || { echo "缺少 service 单元" >&2; exit 1; }
-[ -f deploy/finhub-autodeploy.timer ] || { echo "缺少 timer 单元" >&2; exit 1; }
+
+# 一并安装服务与任务类单元：代码目录结构（如 finhub/ → src/finhub/）变化时，
+# 单元的 PYTHONPATH / ExecStart 路径必须与代码同步，否则重启即 import 失败。
+for unit in finhub.service \
+            finhub-autodeploy.service finhub-autodeploy.timer \
+            finhub-screen.service finhub-screen.timer \
+            finhub-track.service finhub-track.timer \
+            finhub-dragon.service finhub-dragon.timer \
+            finhub-backup.service finhub-backup.timer; do
+  [ -f "deploy/$unit" ] || { echo "缺少 deploy/$unit" >&2; exit 1; }
+done
 
 chmod 0755 deploy/auto-deploy.sh
-install -m 0644 deploy/finhub-autodeploy.service "$SYSD/finhub-autodeploy.service"
-install -m 0644 deploy/finhub-autodeploy.timer "$SYSD/finhub-autodeploy.timer"
+for unit in finhub.service \
+            finhub-autodeploy.service finhub-autodeploy.timer \
+            finhub-screen.service finhub-screen.timer \
+            finhub-track.service finhub-track.timer \
+            finhub-dragon.service finhub-dragon.timer \
+            finhub-backup.service finhub-backup.timer; do
+  install -m 0644 "deploy/$unit" "$SYSD/$unit"
+done
 systemctl daemon-reload
 systemctl enable --now finhub-autodeploy.timer
 

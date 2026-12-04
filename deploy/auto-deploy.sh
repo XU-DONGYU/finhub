@@ -80,6 +80,24 @@ cleanup_backups() {
   )
 }
 
+# 把仓库里的 systemd 单元同步到 /etc/systemd/system。
+# 代码目录结构变化（如 finhub/ → src/finhub/）时，单元的 PYTHONPATH 等路径也要跟着变，
+# 否则重启后 import 失败；前向部署和回滚都调用它，保证单元与工作树版本一致。
+sync_units() {
+  local unit name synced=""
+  for unit in "$REPO"/deploy/*.service "$REPO"/deploy/*.timer; do
+    [ -f "$unit" ] || continue
+    name="$(basename "$unit")"
+    if ! cmp -s "$unit" "/etc/systemd/system/$name"; then
+      install -m 0644 "$unit" "/etc/systemd/system/$name" && synced="$synced $name"
+    fi
+  done
+  if [ -n "$synced" ]; then
+    systemctl daemon-reload || log "warn: systemctl daemon-reload 失败"
+    log "units synced:$synced"
+  fi
+}
+
 print_status() {
   local cur rem behind
   cur="$(head_sha)"
@@ -152,15 +170,19 @@ if [ -n "$BUSY" ] && [ "$FORCE" = 0 ]; then
   exit 0
 fi
 
-# ---- 3. 备份当前代码 ----
+# ---- 3. 备份当前代码（整仓快照，排除运行期目录；不再依赖具体源码目录名）----
 log "== 部署 $(short "$CUR") -> $(short "$REM") : $(git log -1 --format=%s "$REM")"
 mkdir -p backup
 BK="backup/code-$TS-autodeploy.tgz"
-if ! tar czf "$BK" --exclude='__pycache__' finhub deploy pyproject.toml README.md docs scripts 2>>"$LOG"; then
+if ! tar czf "$BK" \
+      --exclude='./.git' --exclude='./.venv' --exclude='./data' --exclude='./backup' \
+      --exclude='__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
+      --exclude='./.pytest_cache' --exclude='./.tmpdata' --exclude='*.egg-info' \
+      -C "$REPO" . 2>>"$LOG"; then
   log "ERROR: 代码备份失败，放弃本次部署（保持现状）"
   exit 1
 fi
-log "backup=$BK"
+log "backup=$BK ($(du -h "$BK" | cut -f1))"
 
 # ---- 4. 切换到目标提交 ----
 if ! git reset --hard "$REM" >>"$LOG" 2>&1; then
@@ -179,9 +201,25 @@ else
   log "warn: 未找到 $REPO/.venv/bin/python，跳过依赖安装"
 fi
 
+# 单元里的 PYTHONPATH 指向源码目录，目录结构变化后必须同步，否则重启即 import 失败
+sync_units
+
 # ---- 5. 重启 + 健康检查 + 冒烟 ----
 FAILED=0
-if ! systemctl restart finhub >>"$LOG" 2>&1; then
+
+# 5.1 环境变量与代码布局一致性：FINHUB_WEB_ROOT 仍指向迁移前路径时，
+#     静态资源会 404（health 仍是 ok），表现为冒烟里前端 token 全部缺失。
+if [ -x "$REPO/.venv/bin/python" ]; then
+  WEB_ROOT="$(set -a; . /etc/finhub/finhub.env 2>/dev/null; set +a; \
+    PYTHONPATH="$REPO/src" "$REPO/.venv/bin/python" \
+    -c 'from finhub.config import Settings; print(Settings.from_env().web_root)' 2>/dev/null || true)"
+  if [ -n "$WEB_ROOT" ] && [ ! -f "$WEB_ROOT/index.html" ]; then
+    log "ERROR: FINHUB_WEB_ROOT=$WEB_ROOT 下没有 index.html（/etc/finhub/finhub.env 与代码目录不匹配）"
+    FAILED=1
+  fi
+fi
+
+if [ "$FAILED" = 0 ] && ! systemctl restart finhub >>"$LOG" 2>&1; then
   log "ERROR: systemctl restart finhub 失败"
   FAILED=1
 fi
@@ -217,6 +255,7 @@ else
   if ! git reset --hard "$CUR" >>"$LOG" 2>&1; then
     log "ERROR: 回滚 git reset 失败，需要人工介入（备份：$BK）"
   fi
+  sync_units
   systemctl restart finhub >>"$LOG" 2>&1 || log "ERROR: 回滚后重启 finhub 失败"
   if wait_health; then
     log "rollback ok, health=ok, HEAD=$(short "$(head_sha)")"

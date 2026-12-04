@@ -169,11 +169,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 | 安装脚本 | `/srv/finhub/deploy/install-autodeploy.sh` |
 | 日志 | `/srv/finhub/data/logs/autodeploy.log`（另见 `journalctl -u finhub-autodeploy`） |
 | 状态 | `/srv/finhub/data/autodeploy.state`（上次部署失败的提交） |
-| 代码备份 | `/srv/finhub/backup/code-<时间戳>-autodeploy.tgz`（保留最近 10 份） |
+| 代码备份 | `/srv/finhub/backup/code-<时间戳>-autodeploy.tgz`（整仓快照，排除 `.git/.venv/data/backup`；保留最近 10 份） |
 
-一次部署的顺序：`git fetch` → 比对 `HEAD` 与 `origin/main` → 备份代码 → `git reset --hard` →
-`pip install -e .`（缺 `optuna` 时补装）→ `systemctl restart finhub` → 等 `/api/v1/health` 通过 →
-`deploy/smoke-deploy.sh` 冒烟。
+一次部署的顺序：`git fetch` → 比对 `HEAD` 与 `origin/main` → 备份代码（整仓快照）→ `git reset --hard` →
+`pip install -e .`（缺 `optuna` 时补装）→ 同步 `deploy/*.service|*.timer` 到 `/etc/systemd/system` 并
+`daemon-reload` → 校验 `FINHUB_WEB_ROOT` 下存在 `index.html` → `systemctl restart finhub` →
+等 `/api/v1/health` 通过 → `deploy/smoke-deploy.sh` 冒烟。
+
+### 代码目录结构变更（如 `finhub/` → `src/finhub/`）
+
+- 单元文件里的 `Environment=PYTHONPATH=/srv/finhub/src` 与 `ExecStart` 随仓库演进，自动部署会把
+  `deploy/*.service|*.timer` 同步到 `/etc/systemd/system` 并 `daemon-reload`；**回滚时也会同步回旧单元**，
+  避免"新单元 + 旧代码"或"旧单元 + 新代码"导致 import 失败。
+- **环境变量不在仓库里**：目录迁移后需要手动把 `/etc/finhub/finhub.env` 的 `FINHUB_WEB_ROOT`
+  改成新路径（当前为 `/srv/finhub/src/finhub/web`），否则 health 仍是 ok、但静态资源 404，
+  冒烟会在"前端资源 token"处失败。部署脚本会在重启前预检该路径，缺 `index.html` 时直接判失败并回滚。
+- 备份改为整仓快照，不再写死源码目录名，后续再调整目录结构也不会因为 `tar` 找不到目录而放弃部署。
 
 - **成功**：清除失败记录，清理旧备份。
 - **失败**（重启 / 健康检查 / 冒烟任一不过）：自动 `git reset --hard` 回滚到部署前的提交并重启，
@@ -217,6 +228,12 @@ sudo bash deploy/install-autodeploy.sh --disable  # 彻底停用并移除单元
 2. 冒烟会跑 `/run`、`/report`、`/optimize`、`/plateau`，CPU 占用较高（约 1–2 分钟）；
    交易时段频繁推送会有短时负载，每次重启约 3–5 秒不可用。
 3. 回滚只回滚代码，不回滚数据库（数据库回滚见「回滚」一节）。
+4. 目录结构大改（如引入 `src/` 布局）时，仓库内的单元会随部署自动同步，但
+   `/etc/finhub/finhub.env` 的路径类变量（`FINHUB_WEB_ROOT` 等）需要人工同步。
 
 上线记录：2026-11-26 23:07 在 `remote-donkey` 启用；实测 `git push` 后约 1 分钟内自动部署，
 备份 + 重启 + 冒烟约 25 秒完成。
+
+迁移记录：2026-12-04 仓库改为 `src/finhub/` 布局。首次部署因 `FINHUB_WEB_ROOT` 仍指向
+`/srv/finhub/finhub/web` 导致静态资源 404、冒烟失败并自动回滚。随后把环境变量改为
+`/srv/finhub/src/finhub/web`，并给部署脚本补上「整仓备份 + 单元同步 + web root 预检」。

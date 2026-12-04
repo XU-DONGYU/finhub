@@ -7,7 +7,11 @@ cd /srv/finhub
 
 TS=$(date +%Y%m%d-%H%M%S)
 BK="backup/code-${TS}-pre-git.tgz"
-tar czf "$BK" --exclude='__pycache__' finhub deploy pyproject.toml README.md docs scripts
+tar czf "/srv/finhub/$BK" \
+  --exclude='./.git' --exclude='./.venv' --exclude='./data' --exclude='./backup' \
+  --exclude='__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
+  --exclude='./.pytest_cache' --exclude='./.tmpdata' --exclude='*.egg-info' \
+  -C /srv/finhub .
 echo "backup=$BK size=$(du -h "$BK" | cut -f1)"
 
 if [ ! -d .git ]; then
@@ -23,6 +27,13 @@ echo "remote=$(git remote get-url origin)"
 if [ -x .venv/bin/python ]; then
   .venv/bin/pip install -q --no-deps -e . || echo "warn: editable install failed"
 fi
+
+# 同步 systemd 单元（代码目录结构/PYTHONPATH 变化时必需）
+for unit in deploy/*.service deploy/*.timer; do
+  [ -f "$unit" ] || continue
+  install -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"
+done
+systemctl daemon-reload
 
 systemctl restart finhub
 sleep 4
