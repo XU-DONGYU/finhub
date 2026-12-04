@@ -33,6 +33,11 @@ db/ (数据库模块)        SQLite(WAL) + Repository + UnitOfWork + 迁移 + �
 > `backtest5m/` 是独立包，不在主依赖链上，在图中右列中部单独绘制。
 `core` 不导入 FastAPI、requests、sqlite3；`api` 不写 SQL；`web` 不复制业务公式。
 
+`ci/` 是**工程基建辅助包**（当前为 PR 合并后关闭关联 Issue 的解析与 `gh` 编排），
+只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services` 引用；
+它不操作数据库、不读取业务配置。GitHub Actions 的 YAML 仍由维护者维护，开发 Agent
+按仓库宪法不得修改 `.github/workflows/`。
+
 ## 2. 设计模式
 
 | 模式 | 落点 | 目的 |
@@ -56,6 +61,8 @@ finhub/
 ├─ pyproject.toml
 ├─ finhub/
 │  ├─ config.py            # 环境变量、路径、阈值、数据源开关
+│  ├─ ci/
+│  │  └─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
 │  ├─ db/
@@ -113,6 +120,7 @@ finhub/
 │  │  └─ routers/          # overview/screener/grid/track/overlap/ops
 │  └─ web/                 # index.html + static/{css,js}
 ├─ scripts/
+│  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
 │  ├─ migrate_legacy.py    # 迁移旧 screener/ashare 数据
 │  ├─ sync.py              # CLI 同步入口
 │  └─ smoke_test.py        # 本地/线上冒烟
@@ -182,6 +190,18 @@ finhub/
 ```json
 {"ok": false, "error": {"code": "NOT_FOUND", "message": "..."}}
 ```
+
+参数校验失败统一由 `api/app.py` 的 `RequestValidationError` 处理器映射为 400
+`INVALID_ARGUMENT`：`message` 用中文指出第一个不合法字段（如「代码不能为空」），
+不把 Pydantic `errors()` 的 `type`/`loc`/`input`/`ctx` 或原始结构放进 `detail`。
+查询参数、路径参数、请求体与非法 JSON 共用这条出口；校验层的 `error` 只有
+`code` + `message`，业务层 `FinHubError` 的 `INVALID_ARGUMENT` 才保留 `detail`。
+
+字段中文名集中在 `api/app.py` 的 `_FIELD_LABELS`；`fee`（`backtest5m`）与 `fee_pct`
+（`grid`）都是百分比费率但分属不同接口，分别显示为「回测手续费率」「网格佣金费率」。
+`backtest5m/router.py` 的请求模型在 API 边界先做与 `service` 一致的 `ge/le` 约束
+（资金、K、滑点、涨跌停、印花税、过户费、止损等），非法值不再进入回测；`0` 保留为
+「关闭规则」的合法语义。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -263,3 +283,61 @@ finhub/
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、
   `initdb` 幂等、`weekly-notify --dry-run` 全表逐行无写库、真实 `serve` 健康探测与
   active run 读路径，以及 schema 缺失时 `initdb`/`weekly-notify`/`serve` 的负向失败。
+- CI 辅助：`tests/unit/test_close_linked_issues.py`、`tests/integration/test_gh_issue_close.py`
+  覆盖关联 Issue 解析、`gh` 失败分类与部分失败退出码；`tests/frontend/test_workflow_yaml.py`
+  静态校验工作流最小权限。工作流文件本身受保护，需维护者审批后接线。
+
+## 10. CI 辅助：PR 合并后关闭关联 Issue
+
+实现：`src/finhub/ci/close_linked_issues.py`；CLI 包装：`scripts/close_linked_issues.py`；
+工作流：`.github/workflows/close-linked-issues.yml`（维护者维护，开发 Agent 不修改）。
+
+### 10.1 输入与候选规则
+
+工作流在 `pull_request.closed` 且 `merged == true` 时注入：
+
+| 环境变量 | 来源 | 用途 |
+|---|---|---|
+| `PR_NUM` | `github.event.pull_request.number` | 关闭评论中的 PR 编号；缺失时脚本退出码 2 |
+| `HEAD_REF` | `github.event.pull_request.head.ref` | 分支名候选 |
+| `PR_TITLE` / `PR_BODY` | 同名事件字段 | 关键字候选 |
+
+`extract_candidates(head_ref, title, body) -> set[str]` 的规则：
+
+1. **分支名**：`(?:^|/)issue-(\d+)(?=$|[-_/])`。`issue-42-fix`、`feat/issue-42` 命中；
+   `hotfix-issue-99`、`issue-42foo`、`issue-123-hotfix-issue-456` 中的 `456` 不命中。
+2. **标题/正文**：只识别 `close/closes/closed`、`fix/fixes/fixed`、
+   `resolve/resolves/resolved` 后紧邻的 `#N` 列表；支持 `Closes #1, fixes #2`、
+   `fixes: #3`、`closes #1, #2`、`closes #10 and #2`，大小写不敏感。
+3. **不解析** `(#38)`：GitHub squash-merge 会在标题末尾放 PR 自身编号，把它当 Issue
+   会误关 PR（安全缺陷 P0-2）。
+4. **代码块**：三反引号 / 三波浪号围栏（含未闭合围栏）与行内反引号内容不解析，避免示例文本误关。
+5. 编号去前导零后按整数排序（`{"10","2"}` → `["2","10"]`）。
+
+### 10.2 `gh` 调用与失败语义
+
+对每个候选依次执行：
+
+1. `gh issue view <n> --json number,state,title,isPullRequest`
+   - `isPullRequest=true` → 跳过，绝不 `close`；
+   - `state != OPEN` → 跳过；
+   - 退出码非零且 stderr 属于 not found（`not found` / `could not resolve to an issue` /
+     `no issue with number` / HTTP 404）→ 视为非 Issue，跳过；
+   - 其它非零（限流、401、网络）→ 记录失败并继续处理其余候选，最终退出码 1，
+     不再静默吞掉（P1-1）。
+2. `gh issue edit <n> --remove-label in-progress`：尽力而为，失败只告警，不阻断关闭。
+3. `gh issue close <n> --comment "已随 PR #<num> 合入 main，自动关闭。"`
+   - 单个失败不中断循环，全部处理完后汇总失败编号并退出 1（P1-2）。
+
+退出码：`0` 全部成功/无可关闭项；`1` 存在查询/解析/关闭失败；`2` 缺少 `PR_NUM`。
+
+### 10.3 权限与可测性
+
+- 工作流最小权限为 `issues: write`（关闭/改标签）与 `pull-requests: read`；
+  不 checkout 代码、不读仓库内容。若改为调用 `scripts/close_linked_issues.py`，
+  需要由维护者增加 `actions/checkout` 并显式声明 `contents: read`。
+- 执行器可注入：`close_linked_issues(..., runner=...)`，默认 `subprocess.run`；
+  测试用 `unittest.mock.patch("subprocess.run")` 模拟 `gh`，不访问网络。
+- 已知限制：`isPullRequest` 依赖较新的 GitHub CLI；字段缺失时按 `false` 处理，
+  因此 CI 应固定/升级 `gh` 版本。代码块内关键字按设计不解析，需在正文外的
+  显式 `Closes #N` 中声明关联。
