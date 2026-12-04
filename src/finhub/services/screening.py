@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sqlite3
 import time
 from typing import Iterable
 
@@ -29,13 +30,25 @@ def last_screen_run_at(repos: Repos) -> str | None:
     - 空库（两者皆无）返回 ``None``；
     - 运行中或失败但已结束的 run 都算「已执行过筛选」，因此返回非空时间戳；
     - 成功任务缺少 ``finished_at`` 的脏数据按未执行处理（与历史 ``/health`` 行为
-      保持一致），且不会回退到 ``screen_run``。
+      保持一致），且不会回退到 ``screen_run``；
+    - 未迁移旧库缺 ``screen_run`` / ``job_run`` 表，或 run 的 ``started_at`` /
+      ``finished_at`` 都为空时降级为 ``None``（按「尚未执行筛选」处理），不让
+      周报/健康检查整体失败。
     """
-    last_screen = repos.ops.last_success("screen")
+    try:
+        last_screen = repos.ops.last_success("screen")
+    except sqlite3.Error:
+        last_screen = None
     if not last_screen:
-        run = repos.screen.latest_run()
+        try:
+            run = repos.screen.latest_run()
+        except sqlite3.Error:
+            run = None
+        # 至少要有启动或结束时间；两者都为空属于旧库脏数据，不能当成跑过筛选。
         if run:
-            last_screen = {"finished_at": run.get("finished_at") or run.get("started_at")}
+            stamp = run.get("finished_at") or run.get("started_at")
+            if str(stamp or "").strip():
+                last_screen = {"finished_at": stamp}
     return (last_screen or {}).get("finished_at")
 
 

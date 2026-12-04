@@ -111,7 +111,7 @@
 ### 5.3 CLI 与每周巡检推送（`cli.py` & `services/notify.py`）
 - 数据同步与备份：`python -m finhub.cli sync [screen|track|dragon|all]`、`backup`（保留最近 7 份）、`initdb`。
 - 每周巡检推送：`python -m finhub.cli weekly-notify [--webhook URL] [--top-n 5] [--dry-run]`。HTTP `POST /api/v1/ops/notify/send` 只使用环境变量 `FINHUB_NOTIFY_WEBHOOK`，忽略请求体里的地址。`send_webhook` 只接受 `https`，并拒绝解析到回环、链路本地、私网或云元数据的地址；命令行 `--webhook` 走同一套校验。支持飞书、企业微信、钉钉与通用 JSON Webhook。
-- 周报空状态：`build_weekly_digest` 产出 `screen_has_run`，与 `GET /api/v1/health` 的 `last_screen_run` 共用 `services.screening.last_screen_run_at`——优先看最后一次成功的 `screen` 任务，否则看最新 `screen_run`（已结束用 `finished_at`，运行中用 `started_at`）。运行中、失败但已结束的 run 都算“已执行过筛选”。空库两者皆无时，各类别写「尚未执行筛选」；已有筛选运行但通过列表为空时，仍写「暂无通过筛选的标的」，避免把“还没跑筛选”误报成“筛选后没有合格标的”。成功任务缺 `finished_at` 的脏数据按未执行处理，不静默回退 `screen_run`。两份入口不再各自实现该判断，防止口径漂移。
+- 周报空状态：`build_weekly_digest` 产出 `screen_has_run`，与 `GET /api/v1/health` 的 `last_screen_run` 共用 `services.screening.last_screen_run_at`——优先看最后一次成功的 `screen` 任务，否则看最新 `screen_run`（已结束用 `finished_at`，运行中用 `started_at`）。运行中、失败但已结束的 run 都算“已执行过筛选”。空库两者皆无时，各类别写「尚未执行筛选」；已有筛选运行但通过列表为空时，仍写「暂无通过筛选的标的」，避免把“还没跑筛选”误报成“筛选后没有合格标的”。成功任务缺 `finished_at` 的脏数据按未执行处理，不静默回退 `screen_run`。旧库缺 `screen_run`/`job_run` 表或 run 的 `started_at`/`finished_at` 都为空时降级为 `screen_has_run=false`，不抛异常，也不写入新 run。两份入口不再各自实现该判断，防止口径漂移。
 
 ### 5.4 主力资金归因引擎与指数重叠增强（`core/main_force.py` & `core/overlap.py`）
 - **四大主力归因（`core/main_force.py`）**：
@@ -135,6 +135,9 @@ python -m pytest tests -q
 - `tests/test_screen_rules.py` & `tests/test_metrics_canonical.py`：硬过滤边界、250 日位置安全分、Tick 对齐、1 手门槛校验与跨模块指标口径一致；
 - `tests/test_grid_api.py`：股票与 ETF（`510300`/`159915`）接口与 `secid` 路由；
 - `tests/test_stability_notify.py`：BaoStock 全局 socket 超时恢复、周报 Webhook 推送，以及 `screen_has_run` 与 `/health.last_screen_run` 的交叉断言（空库/运行中/失败/成功任务/脏数据、旧摘要默认值与多资产独立渲染）；
+- `tests/test_weekly_notify_empty_db.py`：真实 SQLite 上的空库/筛选后无标的/有标的三种周报文案，以及旧库缺 `screen_run` 表或 `started_at` 为空时的降级；
+- `tests/test_screener_empty_state.py`：`/screener/assets` 与 `/screener/items` 的 `has_run` 空态契约；
+- `tests/test_backtest5m_no_cache.py`：空缓存 `options.codes=[]`、未缓存代码回测明确失败且零补数；
 - `tests/test_web_assets.py` & `tests/test_web_backtest_page.py`：前端静态资源完整性、无外链/无内联事件、页面结构与路由契约检查；
 - `tests/test_packaging.py`：wheel/sdist 均含与源码逐字节一致、表清单完整的 `db/schema.sql`；隔离 `pip --target` 安装后 `initdb`（幂等）、`weekly-notify --dry-run`（全部业务表逐行无写库）与真实 `serve` 健康探测（空库 + active run 读路径）；删除 schema 后 `initdb`/`weekly-notify`/`serve` 均负向失败。
 - `tests/test_backtest5m_rules.py`：T+1、一字板涨跌停、`volume=0` 停牌不撮合且阻断止损清仓、`volume` 缺失兼容、双边滑点、跳空止损与滑点叠加、逐笔费用只计一次。

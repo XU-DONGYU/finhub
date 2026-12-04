@@ -203,7 +203,8 @@ flowchart LR
 - SQLite（WAL 模式）+ `schema.sql` 单一 DDL 来源 + `migrations.py` 版本迁移；
 - Repository / UnitOfWork：SQL 集中、事务边界明确；
 - 读路径使用物化结果表（`screen_result`、`overlap_pair`、`etf_flow_signal` 等）；
-- 写路径通过 `screen_run` / `job_run` / `source_status` 记录每次刷新，可追溯、可回滚。
+- 写路径通过 `screen_run` / `job_run` / `source_status` 记录每次刷新，可追溯、可回滚；
+  周报与筛选页空态也读 `screen_run` 成功 run，不以 Top 0 反推是否跑过筛选。
 
 ---
 
@@ -309,13 +310,16 @@ flowchart LR
 |---|---|---|
 | GET | `/backtest5m/options` | 可用标的、覆盖区间、默认参数 |
 | POST | `/backtest5m/run` | 单次回测 |
-| POST | `/backtest5m/ensure` | 应用层补缓存（BaoStock→腾讯） |
+| POST | `/backtest5m/ensure` | 显式运维补缓存（BaoStock→腾讯）；页面/CLI 不自动调用 |
 | POST | `/backtest5m/plateau` | 参数高原（默认 TPE，可 grid） |
 | POST | `/backtest5m/optimize` | TPE 参数搜索 + 样本外验证 + 穷举对照 |
 | POST | `/backtest5m/report` | 生成 HTML 报告（auto→quantstats） |
 | GET | `/backtest5m/report/{file_name}` | 下载报告（文件名白名单） |
 
-完整字段见 [API.md](API.md) 与 [backtest5m.md](backtest5m.md)。
+`backtest5m/options` 在缓存缺失/不足时返回 `codes=[]` 且 HTTP 200；`/run`、`/plateau`、`/optimize`
+在未缓存标的上直接 400 并列出已缓存代码，不触发下载。`/ensure` 只是显式运维入口。
+
+完整字段见 [API_SPEC.md](API_SPEC.md) 与 [backtest5m.md](backtest5m.md)。
 
 ---
 

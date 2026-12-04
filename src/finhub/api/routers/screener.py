@@ -27,8 +27,8 @@ def assets(repos: Repos = Depends(get_repos)) -> dict:
     run = repos.screen.latest_run() or {}
     states = [repos.screen.state(a) for a in screen_config.ASSETS]
     as_of = max((s.get("as_of") for s in states if s and s.get("as_of")), default=None)
-    return envelope({"run_id": run.get("id"), "as_of": as_of,
-                     "assets": screening.asset_stats(repos)})
+    return envelope({"run_id": run.get("id"), "has_run": screening.screen_has_run(repos),
+                     "as_of": as_of, "assets": screening.asset_stats(repos)})
 
 
 @router.get("/screener/export")
@@ -72,7 +72,8 @@ def items(asset: str = Query("stock"), only_pass: bool = Query(True),
     state = repos.screen.state(asset) or {}
     data = {
         "asset": asset, "label": screen_config.ASSET_LABELS[asset],
-        "run_id": state.get("run_id"), "as_of": state.get("as_of"),
+        "run_id": state.get("run_id"), "has_run": screening.screen_has_run(repos),
+        "as_of": state.get("as_of"),
         "items": rows, **paginate(total, page, page_size),
     }
     return envelope(data, as_of=state.get("as_of"))

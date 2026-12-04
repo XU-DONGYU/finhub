@@ -36,6 +36,8 @@
   仅当成功任务与 `screen_run` 都不存在（空库）时为 `false`，此时周报正文写「尚未执行筛选」。
 - 已有筛选运行但通过列表为空时，正文仍写「暂无通过筛选的标的」。
 - 成功任务缺少 `finished_at` 的脏数据按未执行处理，且不回退到 `screen_run`（与历史 `/health` 行为一致）。
+- 旧库缺 `screen_run`/`job_run` 表，或 run 的 `started_at`/`finished_at` 都为空时降级为
+  `screen_has_run=false`，预览/健康检查不抛异常。
 
 ## 网格筛选
 
@@ -45,6 +47,12 @@
 | GET | `/screener/items` | `asset=stock|etf|cb|us_etf`、`only_pass=true`、`q`、`sort`、`order`、`page`、`page_size`、`min_score` |
 | GET | `/screener/items/{asset}/{code}` | 详情 + 250 日序列 |
 | GET | `/screener/export` | 同列表参数，返回 CSV（UTF-8 BOM） |
+
+`/screener/assets` 与 `/screener/items` 额外返回 `has_run`，与周报 `digest.screen_has_run`、
+`/health.last_screen_run` 共用 `services.screening.last_screen_run_at` 口径：`false` 表示空库
+（`initdb` 后从未筛选），此时筛选页写「尚未执行筛选」；`true` 表示至少有一次筛选运行，此时
+Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_run` 表或 run 的两个时间戳
+都为空时降级为 `false`，不会让筛选页/周报预览整体失败。
 
 排序字段：`score/code/name/close/change_pct/vol_ann/atr_pct/amp20/adf_p/hurst/half_life/adx/ch_width/crossings/slope_ann/avg_amount/turnover/limit_ratio/suspend_ratio`，
 可转债额外 `premium_rate/pure_bond_premium/double_low/remain_years/issue_scale/rating_rank/redeem_progress/ytm/cb_price`。
@@ -97,6 +105,10 @@
 {"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true}}
 ```
 
+缓存缺失或没有达到 `min_bars_5m=2000` 的标的时，`codes=[]`、HTTP 仍为 200，
+`cache_available=false` 且 `message` 说明原因。空 `codes` 只表示本地缓存为空，不表示
+「市场上没有可回测标的」；该接口只读缓存，不会触发下载或补数。
+
 ### `POST /backtest5m/run`
 
 单次 5 分钟回测；网格区间与 ATR 只用测试窗开始日之前的日线（无未来函数），
@@ -115,7 +127,7 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 
 ### `POST /backtest5m/ensure`
 
-为独立回测补缓存（应用层编排；`backtest5m` 包本身仍只读）。默认补最近 3 年
+显式补缓存接口（应用层编排；`backtest5m` 包本身仍只读）。默认补最近 3 年
 5 分钟 + 2015 年以来日线，BaoStock 优先、腾讯兜底：
 
 ```json
@@ -123,7 +135,8 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 ```
 
 返回 `{code,bars_5m,bars_daily,start,end}`；之后 `/run` 可直接读取缓存。
-未缓存标的在独立回测页首次运行时，前端会自动调用该接口并显示“补数中”。
+该接口**不会**被独立回测页或 CLI 自动调用；页面/`/run` 在缓存缺失时直接失败并
+列出已有缓存代码，由运维显式决定是否补数。对应地，`/run` 不会自动下载。
 
 ### `POST /backtest5m/plateau`
 
