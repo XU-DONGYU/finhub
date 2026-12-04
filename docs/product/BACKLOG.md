@@ -11,7 +11,7 @@ gh issue list --state open --label ready-for-dev
 gh issue list --state open --label user-feedback
 ```
 
-- 2026-12-04 15:45 UTC / 23:45 香港时间复核：#103 已随 PR #104 合入并闭环；当前 `user-feedback` 开放单为 #98，已拆分并新开 2 张 `ready-for-dev` 子单（#107 `weekly-notify` 空库数据源状态区分未同步与全部正常、#108 `scripts/seed_offline_demo.py` 离线演示库生成脚本），待开发与测试闭环后统一关闭 #98。
+- 2026-12-04 16:56 UTC / 2026-12-05 00:56 香港时间复核：子单 #107（PR #110）与 #108（PR #114）及文档 PR #109 均已合入并关闭，测试证据已复跑通过，父反馈单 #98 已关闭；当前无待分诊的 `user-feedback` 与 `ready-for-dev` 开放 Issue。
 - 若命令输出与本条不一致，以 GitHub 为准，更新本条时间戳与结论；**禁止沿用旧快照，禁止写死 `open=0`**。
 
 ## 已合入项与验收证据

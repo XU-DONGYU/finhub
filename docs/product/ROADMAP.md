@@ -44,5 +44,12 @@
   `tests/cli/test_cli_sync_contract.py::test_cli_sync_screen_exit_zero`
 
 ## Sprint 5 (离线冷启动与空态真实性)
-- [ ] `weekly-notify` 空库下数据源状态区分「尚未同步」与「全部正常」（父单 #98，子单 #107）
-- [ ] 新增 `scripts/seed_offline_demo.py` 一键生成离线演示库，打通无外网三场景与并发复现（父单 #98，子单 #108）
+- [x] `weekly-notify` 空库下数据源状态区分「尚未同步」与「全部正常」（父单 #98，子单 #107，PR #110）；
+  证据：`tests/test_weekly_notify_empty_db.py::test_empty_initdb_source_status_not_normal`、
+  `tests/test_weekly_notify_empty_db.py::test_initialized_healthy_sources_show_all_normal`、
+  `tests/test_weekly_notify_empty_db.py::test_format_digest_without_sources_initialized_defaults_healthy`
+- [x] 新增 `scripts/seed_offline_demo.py` 一键生成离线演示库，打通无外网三场景与并发复现（父单 #98，子单 #108，PR #114）；
+  证据：`tests/scripts/test_seed_offline_demo.py::test_seed_offline_demo_populates_and_guards_existing_db`、
+  `tests/scripts/test_seed_offline_demo.py::test_seeded_db_serves_screener_and_track_endpoints`、
+  `tests/scripts/test_seed_offline_demo.py::test_seeded_intraday_supports_5m_backtest_run`、
+  `tests/scripts/test_seed_offline_demo.py::test_seeded_intraday_supports_verify_concurrency`
