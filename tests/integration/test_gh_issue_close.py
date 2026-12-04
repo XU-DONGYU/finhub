@@ -157,6 +157,71 @@ def test_unsupported_field_still_skips_pull_request() -> None:
     assert any("Pull Request" in line for line in out)
 
 
+def test_unsupported_field_pr_probe_404_gateway_does_not_close() -> None:
+    """网关/代理的 HTTP 404 不是 GraphQL 的“不是 Pull Request”，不能关闭。"""
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "issue", "view"]:
+            if "isPullRequest" in command[5]:
+                return completed(returncode=1, stderr=_UNKNOWN_FIELD)
+            return completed(stdout=issue_json(command[3]))
+        if command[:3] == ["gh", "pr", "view"]:
+            return completed(returncode=1, stderr="HTTP 404: Not Found")
+        return completed()
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 1
+    assert _subcommand(calls, "close") == []
+    assert any("无法判断" in line for line in out)
+
+
+def test_unsupported_field_pr_probe_oserror_does_not_close() -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "issue", "view"]:
+            if "isPullRequest" in command[5]:
+                return completed(returncode=1, stderr=_UNKNOWN_FIELD)
+            return completed(stdout=issue_json(command[3]))
+        if command[:3] == ["gh", "pr", "view"]:
+            raise OSError("gh: command not found")
+        return completed()
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 1
+    assert _subcommand(calls, "close") == []
+    assert any("无法判断" in line for line in out)
+
+
+def test_unsupported_field_compat_view_rate_limit_does_not_close() -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "issue", "view"]:
+            if "isPullRequest" in command[5]:
+                return completed(returncode=1, stderr=_UNKNOWN_FIELD)
+            return completed(returncode=1, stderr="API rate limit exceeded for user ID 1")
+        return completed()
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 1
+    assert _subcommand(calls, "close") == []
+    assert any("限流" in line for line in out)
+
+
 def test_unsupported_field_pr_probe_failure_does_not_close() -> None:
     calls: list[list[str]] = []
 
