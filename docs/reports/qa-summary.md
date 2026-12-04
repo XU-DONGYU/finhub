@@ -419,3 +419,57 @@ $ python -m pytest
 - 不修改 `.github/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
 - 生产 `.github/workflows/agent-dev-conflict.yml` 仍未接线；需维护者按
   `docs/technical/ARCHITECTURE.md` §12.7 接入后能力才在生产路径生效。
+
+---
+
+## PR #101 — `docs(pm): 补齐拆单口径的可机械校验判据（PR #99 QA 返工）`
+
+**结论**：第 1/3 轮 QA 打回意见已处理。原先
+`test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` 只断言提示词
+文本里“出现过”判据，无法拦截 6 条 AC 或未映射 AC 的 Issue；本轮把判据落成
+标准库纯函数 `finhub.pm.issue_lint::lint_issue_body`，并新增行为级单测。
+提示词存在性断言保留，用于防止 `pm.md` 回退。
+
+### QA 意见与修复映射
+
+| QA 项 | 修复 | 行为级证据 |
+|---|---|---|
+| P1 仅字符串存在性断言 | 新增 `src/finhub/pm/issue_lint.py`；`lint_issue_body` 返回 `ok/reason/violations/codes`，一次返回全部不合格项 | `test_issue_lint_rejects_six_acs_and_requires_small_steps`、`test_issue_lint_rejects_acs_without_test_or_manual_mapping`、`test_issue_lint_reports_all_violations_in_one_pass` |
+| P1 边界：恰好 5 条 / 6 条 / 无映射 | AC 解析支持 `-`、`1.`、`AC1:` 与缩进续行；只计最外层 AC | `test_issue_lint_accepts_exactly_five_mapped_acs`、`test_issue_lint_does_not_count_nested_mapping_as_extra_ac` |
+| P1 「回归影响面」判据 | 小节缺失/为空/只写「无」均拒绝；`无（理由）` 通过 | `test_issue_lint_requires_regression_section_to_be_present_and_non_empty`、`test_issue_lint_requires_reason_when_regression_is_none` |
+| P2 脆弱的旧文案否定断言 | 改为正则 `1\s*[-~到至]\s*2\s*个核心文件`，语义不变不再误判 | `test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` |
+| P2 跨层测试清单 | 两个及以上 `src/finhub/{core,services,api,web}/` 路径或「涉及层」声明视为跨层；要求每层用例 + 新增用例落点 | `test_issue_lint_requires_test_list_for_cross_layer_changes`、`test_issue_lint_rejects_cross_layer_without_new_test_location`、`test_issue_lint_accepts_cross_layer_with_per_layer_and_new_test` |
+| 大需求拆小步 | 超限 `ac-limit` 的 `reason` 明确要求拆成小步迭代 | `test_issue_lint_rejects_six_acs_and_requires_small_steps` |
+| 文档同步 | `ARCHITECTURE.md` §13 记录 API、错误码、解析口径、CI 接线状态与测试锚点；`pm.md` 第 3 条写明可解析格式 | `test_technical_docs_document_pm_issue_lint_contract` |
+
+### 覆盖率（判据维度）
+
+| 判据 | 行为级覆盖 |
+|---|---|
+| AC ≤ 5 | ✅ 5 条通过 / 6 条拒绝 / 嵌套映射不重复计数 |
+| 每条 AC 映射测试或人工步骤 | ✅ 无映射拒绝 / `人工：` 通过 |
+| 跨层必列测试清单 | ✅ 缺清单拒绝 / 缺层拒绝（由逐层检查覆盖）/ 缺新增落点拒绝 / 完整通过 |
+| 回归影响面存在且非空 | ✅ 缺失、空、仅「无」、`无（理由）` 四种边界 |
+| 大需求拆小步 | ✅ 超限原因含「AC 上限」与「拆小步」 |
+| 旧「1-2 个核心文件」移除 | ✅ 正则防回退，不依赖精确旧措辞 |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -q tests/test_pm_docs_contract.py
+25 passed
+
+$ python -m pytest -q
+1134 tests collected，1 skipped，无 failed
+```
+
+### 边界与未接线项
+
+- 本 PR 不修改 `.github/workflows/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
+- linter 已是可被 CI 调用的纯函数，但尚未接入生产 workflow；接线前由
+  `tests/test_pm_docs_contract.py` 作为离线门禁，不宣称生产 Issue 已被强制拦截。
+  接线方式见 `docs/technical/ARCHITECTURE.md` §13.4。
+- `docs/product/USER_GUIDE.md` 无需更新：无用户可见 CLI/API/前端行为变更。

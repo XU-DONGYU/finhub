@@ -42,6 +42,13 @@ Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
 它不操作数据库、不读取业务配置。GitHub Actions 的 YAML 仍由维护者维护，开发 Agent
 按仓库宪法不得修改 `.github/workflows/`。
 
+`pm/` 是 **PM 工作流辅助包**（当前为 Issue 拆单判据的机械校验），与 `ci/` 同类：
+只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services`
+引用。它只解析 Issue 正文（纯字符串），不读写数据库、不访问网络。PM 提示词
+`.agents/prompts/pm.md` 是判据的文字来源，`finhub/pm/issue_lint.py` 是可执行的
+契约；两者由 `tests/test_pm_docs_contract.py` 同时锁定，避免“提示词写了、实际
+Issue 仍可超限”的漂移。详见 §13。
+
 ## 2. 设计模式
 
 | 模式 | 落点 | 目的 |
@@ -69,6 +76,8 @@ finhub/
 │  │  ├─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
 │  │  ├─ conflict_resolution.py # Dev 冲突解决：标记/保护路径/熔断/lease/输入校验
 │  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
+│  ├─ pm/
+│  │  └─ issue_lint.py     # PM Issue 拆单判据：AC≤5/映射/跨层测试清单/回归影响面（标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
 │  ├─ utils/
@@ -838,3 +847,93 @@ python -m pytest -q
 > 并补充上述边界回归（`staticmethod` 显式 `self`、常规 `classmethod`、全角路径分隔符、
 > NFKC 后的 `.githubx` / `AGENTS.md.bak` / `docs/AGENTS.md`）。这些用例只加强
 > 回归覆盖，不改变 §12.2 的判定语义。
+
+## 13. 工程辅助：PM Issue 拆单的机械校验
+
+实现：`src/finhub/pm/issue_lint.py`；测试：`tests/test_pm_docs_contract.py`。
+本模块承接 PR #99 的 QA 返工：原实现只断言 PM 提示词里“出现过”判据字样，
+无法拦截一个写了 8 条 AC 的 Issue；现在把判据落成纯函数，测试针对函数行为，
+而不是提示词文本。
+
+`pm/` 与 `ci/` 一样属于工程基建：只依赖 Python 标准库，不在
+`api -> services -> core -> parsing/sources -> db` 运行时依赖链上，不读写
+数据库、不访问网络，也不被 `web` / `api` / `services` 引用。
+
+### 13.1 API
+
+```python
+from finhub.pm.issue_lint import lint_issue_body
+
+result = lint_issue_body(issue_body)   # issue_body: str
+result.ok          # bool
+result.reason      # "OK" 或全部不合格原因的拼接（含判据关键词）
+result.violations  # tuple[LintViolation, ...]，每项有 code / message
+result.codes       # tuple[str, ...]，便于 CI 做稳定断言
+```
+
+`lint_issue_body(body, *, max_ac=5)` 只接受 `str`；`max_ac` 必须在 `1..5`，
+越界抛 `ValueError`，非字符串抛 `TypeError`。`max_ac` 仅供调用方收紧，不得
+放大到破坏仓库约定。
+
+### 13.2 判据与错误码
+
+| 判据 | 错误码 | `reason` 关键词 / 语义 |
+|---|---|---|
+| 必须有非空「验收标准 (AC)」小节 | `ac-missing` / `ac-empty` | 「验收标准」；无列表项时判空 |
+| AC 不超过 5 条 | `ac-limit` | 「AC 上限」「拆小步」；超限即视为未拆小步 |
+| 每条 AC 映射到用例或人工步骤 | `ac-unmapped` | 「无法映射」；逐条列出缺映射的 AC 序号 |
+| 跨层必须有测试清单 | `cross-layer-tests` | 「跨层必列测试清单」「测试文件」「新增用例落点」 |
+| 每个被改层至少一条回归用例 | `cross-layer-layer-missing` | 列出缺用例的层 |
+| 写明新增用例落点 | `cross-layer-new-test-missing` | 必须有「新增」+ `tests/...::test_...` |
+| 必须有「回归影响面」小节 | `regression-missing` / `regression-empty` | 「回归影响面」；空小节同样拒绝 |
+| 写「无」必须附理由 | `regression-no-reason` | 仅 `无` / `无影响` 不通过；`无（仅改提示词与测试）` 通过 |
+
+一次调用会返回全部不合格项，不会在第一个错误处短路；`ok=False` 时
+`reason` 用「；」拼接，CI 可直接打印，测试可按关键词或 `codes` 断言。
+
+### 13.3 解析口径
+
+- 标题按 Markdown `#`～`######` 切分；「验收标准」/「AC」标题下的**最外层**
+  列表项计为 AC，支持 `-` / `*` / `+` / `1.` / `1、` / `AC1:`，以及
+  `- [ ]` 复选框；缩进续行并入所属 AC，因此映射可写在下一行。
+- 测试映射识别 `tests/<path>::test_<name>`（含参数化 `[...]`）；人工映射识别
+  `人工：` / `人工:`。嵌套的验证子项不会被误算成额外 AC。
+- 跨层判定：正文出现两个及以上 `src/finhub/{core,services,api,web}/` 路径，
+  或「涉及层 / 改动层 / 影响范围：」行声明多个层。`web` 对外展示为「前端」。
+- 跨层测试清单标题识别「测试清单 / 受影响测试 / 测试文件 / 回归测试 /
+  新增用例」；每个层名与测试引用需出现在同一行或其后的两行内，避免只写
+  「已有测试覆盖」。
+- 「回归影响面」会去掉标题、HTML 注释、列表符号与加粗后再判空；只写
+  `无` / `无影响`（含句末标点）视为缺理由。
+
+### 13.4 与提示词、CI 的关系
+
+`.agents/prompts/pm.md` 第 3 条是判据的文字来源；本模块是其可执行版本，
+`tests/test_pm_docs_contract.py` 同时断言提示词包含判据、且 `lint_issue_body`
+在边界输入上的行为正确（恰好 5 条通过、6 条拒绝、无映射拒绝、跨层缺清单
+拒绝、回归影响面为「无」+理由通过）。
+
+当前 PR **不修改** `.github/workflows/`（受保护），因此 linter 已可被 CI
+调用但尚未接入生产 workflow；接线时应在 Issue 打 `ready-for-dev` 标签前调用
+`lint_issue_body`，`ok=False` 时直接拒绝并打印 `reason`。在该接线完成前，
+`tests/test_pm_docs_contract.py` 是防止判据回退的离线门禁，并不宣称生产
+Issue 已被强制拦截。
+
+### 13.5 测试锚点
+
+| 用例 | 断言要点 |
+|---|---|
+| `test_issue_lint_accepts_exactly_five_mapped_acs` | 边界：恰好 5 条且全部映射 → 通过 |
+| `test_issue_lint_rejects_six_acs_and_requires_small_steps` | 6 条 → `ac-limit`，含「AC 上限」「拆小步」 |
+| `test_issue_lint_rejects_acs_without_test_or_manual_mapping` | 无映射 → `ac-unmapped`，含「无法映射」 |
+| `test_issue_lint_accepts_manual_acceptance_step_as_mapping` | `人工：` 可作为合法映射 |
+| `test_issue_lint_requires_regression_section_to_be_present_and_non_empty` | 缺失/空「回归影响面」均拒绝 |
+| `test_issue_lint_requires_reason_when_regression_is_none` | 仅「无」拒绝；「无（理由）」通过 |
+| `test_issue_lint_requires_test_list_for_cross_layer_changes` | 跨层无「测试清单」→ 拒绝 |
+| `test_issue_lint_rejects_cross_layer_missing_one_layer_case` | 跨层少列一个层的用例 → 拒绝并点名该层 |
+| `test_issue_lint_rejects_cross_layer_without_new_test_location` | 缺「新增用例」落点 → 拒绝 |
+| `test_issue_lint_supports_numbered_and_checkbox_ac_items` | `1. [ ]` / `2. [x]` 与 `人工：` 均可解析 |
+| `test_issue_lint_accepts_cross_layer_with_per_layer_and_new_test` | 四个层各有回归用例 + 新增落点 → 通过 |
+| `test_issue_lint_reports_all_violations_in_one_pass` | 一次返回 AC 超限、无映射、无理由三类问题 |
+| `test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` | 提示词仍保留判据；旧「1-2 个核心文件」用正则防回退 |
+
