@@ -131,5 +131,4 @@ jobs:
           git commit -m "fix(rework): address QA review on PR #${PR_NUM} (round ${NEXT_ROUND})"
           git push origin "${HEAD_REF}"
 
-          gh pr comment "${PR_NUM}" --body "<!-- [DEV-REWORK] -->
-🔧 **Dev 自动返工完成（第 ${NEXT_ROUND}/${MAX_FIX_ROUNDS} 轮）**：已根据最新 QA 审查意见修复并提交至 \`${HEAD_REF}\`，本地 \`pytest\` 全绿，等待门禁与 QA 复审。"
+          gh pr comment "${PR_NUM}" --body "$(printf '<!-- [DEV-REWORK] -->\n🔧 **Dev 自动返工完成（第 %s/%s 轮）**：已根据最新 QA 审查意见修复并提交至 `%s`，本地 `pytest` 全绿，等待门禁与 QA 复审。' "${NEXT_ROUND}" "${MAX_FIX_ROUNDS}" "${HEAD_REF}")"
