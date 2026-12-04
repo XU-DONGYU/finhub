@@ -19,7 +19,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27", "beautifulsoup4>=4.12"]
+dev = [
+  "pytest>=8",
+  "httpx>=0.27",
+  "beautifulsoup4>=4.12",
+  # tests/test_packaging.py 在临时目录构建 wheel，需保证构建后端可用
+  "setuptools>=68",
+  "wheel>=0.42",
+]
 # 参数搜索：optuna TPE（缺失时自动退化为网格穷举，见 backtest5m/optimizer.py）
 optimize = ["optuna>=3.0"]
 # 绩效报告：quantstats HTML（缺失时使用内置自包含渲染器，见 backtest5m/report.py）
@@ -30,6 +37,11 @@ crosscheck = ["rqalpha>=6.4"]
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["finhub*"]
+
+# db/schema.sql 是运行期必需的 DDL（connection.py 用 Path(__file__).with_name 读取），
+# 必须随 wheel/sdist 一起安装，否则干净环境 pip install 后 initdb/serve 会 FileNotFoundError。
+[tool.setuptools.package-data]
+finhub = ["db/schema.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

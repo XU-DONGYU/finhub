@@ -59,7 +59,7 @@ finhub/
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
 │  ├─ db/
-│  │  ├─ schema.sql        # 全部 DDL（唯一事实来源）
+│  │  ├─ schema.sql        # 全部 DDL（唯一事实来源；作为 package-data 随安装包分发）
 │  │  ├─ connection.py     # 连接、PRAGMA、事务、备份
 │  │  ├─ migrations.py     # schema_version 迁移
 │  │  └─ repositories.py   # Instrument/Bar/Metric/Screen/Track/Ops 仓库
@@ -126,6 +126,9 @@ finhub/
 - 写进程只有一个（同步 CLI / 后台任务）；Web 进程只读连接。
 - 所有刷新写入「新 run」，完成后切换 `screen_state.active_run_id`，读路径永远读已激活 run，避免半成品。
 - 表清单见 `finhub/db/schema.sql`；金额单位统一为元，比例统一为小数（0.0123 = 1.23%）。
+  该文件不是 Python 模块，`pyproject.toml` 通过 `[tool.setuptools.package-data]` 显式声明
+  `finhub = ["db/schema.sql"]`，确保 wheel/sdist 安装后在 `site-packages/finhub/db/schema.sql` 可读；
+  `connection.py` 仍用 `Path(__file__).with_name("schema.sql")` 定位，源码运行与安装运行一致。
   为兼容旧 screener 契约，API 中 `change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
 - 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。
@@ -210,6 +213,9 @@ finhub/
 ## 8. 部署
 
 - 代码 `/srv/finhub`；数据 `/srv/finhub/data`；备份 `/srv/finhub/backup`；密钥 `/etc/finhub/finhub.env`（600）。
+- 打包：wheel/sdist 必须包含 `finhub/db/schema.sql`（`package-data`）。非可编辑安装后
+  `python -m finhub.cli initdb` 从 `site-packages/finhub/db/schema.sql` 读取 DDL；
+  `initdb`、`weekly-notify --dry-run`、`serve` 均依赖该文件，缺失会在启动时 `FileNotFoundError`。
 - `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`。
 - nginx `location /hub/` 反代并剥前缀；复用 `/_kb_check` 登录。
 - 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。
