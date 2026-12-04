@@ -8,6 +8,8 @@
 > PNG 为同一 SVG 的渲染快照）。Mermaid 源码见 [ARCHITECTURE.mmd](ARCHITECTURE.mmd)。
 > 面向新人的完整导读（分层、数据流、开源项目、术语表）见
 > [TECH-ARCHITECTURE.md](TECH-ARCHITECTURE.md)。
+> 开发 Agent 的提交前 rebase、`CONFLICTING` 冲突解决与边界用例契约见
+> [DEV_WORKFLOW.md](DEV_WORKFLOW.md)；可执行断言在 `tests/unit/test_prompt_contract.py`。
 
 ## 1. 总体分层
 

@@ -141,3 +141,4 @@ python -m pytest tests -q
 - `tests/test_web_assets.py` & `tests/test_web_backtest_page.py`：前端静态资源完整性、无外链/无内联事件、页面结构与路由契约检查；
 - `tests/test_packaging.py`：wheel/sdist 均含与源码逐字节一致、表清单完整的 `db/schema.sql`；隔离 `pip --target` 安装后 `initdb`（幂等）、`weekly-notify --dry-run`（全部业务表逐行无写库）与真实 `serve` 健康探测（空库 + active run 读路径）；删除 schema 后 `initdb`/`weekly-notify`/`serve` 均负向失败。
 - `tests/test_backtest5m_rules.py`：T+1、一字板涨跌停、`volume=0` 停牌不撮合且阻断止损清仓、`volume` 缺失兼容、双边滑点、跳空止损与滑点叠加、逐笔费用只计一次。
+- `tests/unit/test_prompt_contract.py`：开发 Agent 提示词的提交前 rebase、`CONFLICTING` 冲突解决、并发锁 / 429 退避与 A 股边界用例条款静态断言；并用临时 git 仓库真实制造 rebase 冲突，验证解决后双方有效改动均保留、无冲突标记且工作区干净。
