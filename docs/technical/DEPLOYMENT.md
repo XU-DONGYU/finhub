@@ -146,8 +146,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 `pip install --no-deps -e .`（可选装 `optuna`）→ `systemctl restart finhub` →
 运行 `deploy/smoke-deploy.sh` 冒烟。
 
-- **冒烟内容**：options / run（含 `price_limit_pct` 与涨跌停诊断）/ report（生成 + 下载）/
+- **冒烟内容**：options / run（含涨跌停诊断）/ report（生成 + 下载）/
   optimize（TPE）/ plateau / 前端资源 token / systemd active；输出 `SMOKE OK` 才算成功。
+  `options` 的默认 `price_limit_pct` 必须是 `null`（按板块自动推导）；
+  对主板 `600000` 的 `/run` 仍断言解析结果为 `9.9`。源码在 `src/finhub/`（不是 `source/`）。
 - **回滚**：`ssh root@139.224.231.53 'cd /srv/finhub && tar xzf backup/code-<时间戳>.tgz && systemctl restart finhub'`。
 - **可选依赖**：`optuna` 由部署脚本安装（缺失时 `/optimize` 与 `sampler=tpe` 自动退化为网格穷举）；
   `quantstats` 已安装在服务器（报告默认 `engine="auto"` → 优先 quantstats，未安装/异常时自动回退内置）。
