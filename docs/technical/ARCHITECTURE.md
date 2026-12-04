@@ -236,6 +236,10 @@ finhub/
   active/draft 两条 run 下只读 active run。
   负向用例删除已安装的 `schema.sql` 后，分别验证 `initdb`、`weekly-notify --dry-run`、`serve`
   都以 `FileNotFoundError` 非零退出且不生成空库。
+- 自动返工/审查护栏：`tests/test_agent_workflow_guardrails.py` 只读断言
+  `.github/workflows/agent-dev-rework.yml` 仅由仓库主人触发、拒绝外部 fork、
+  在 commit/push 前拦截 `.github/` 与 `AGENTS.md` 改动，并保持 `MAX_FIX_ROUNDS=3` 熔断；
+  `agent-qa.yml` / `agent-security.yml` 使用同一 3 轮阈值。测试只读取 workflow 文本。
 - `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`。
 - nginx `location /hub/` 反代并剥前缀；复用 `/_kb_check` 登录。
 - 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。

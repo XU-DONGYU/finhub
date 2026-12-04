@@ -456,6 +456,7 @@ python -m pytest tests -q
   `max_positions`、破网止损 + T+1 次日清仓、权益恒等式、指标聚合；
 - **A 股规则黄金用例**（`test_backtest5m_rules.py`）：T+1、万 2.5/最低 5 元佣金、
   卖出 0.05% 印花税、一字板涨跌停不撮合、双边滑点、`volume=0` 停牌不撮合且阻断止损清仓、
+  **连续停牌 bar 按收盘价重估权益、持仓/现金不变、复牌首根恢复撮合**、
   `volume` 缺失兼容、跳空止损与滑点同时生效且逐笔费用只计一次；`scripts/crosscheck_rules.py`
   可独立运行同一组用例并接 CI；
 - 单次回测只用窗口前日线（把未来日线改成极端值，结果必须完全不变）；
@@ -467,6 +468,13 @@ python -m pytest tests -q
   locked.selection 为 `tpe_fold_selection`、盲测仍有效；
 - 绩效报告：自包含（无外链）、HTML 转义、空结果降级、文件名安全、quantstats 缺失回退；
 - FastAPI 路由（options/run/plateau/optimize/report/下载）与 400/404 错误。
+
+停牌/无成交的权益口径由 `test_backtest5m_rules.py` 的
+`test_consecutive_zero_volume_bars_revalue_equity_without_trading` 固定：
+连续三根 `volume=0` bar 不产生成交，持仓与现金不变，每根 bar 的权益严格等于
+`期初现金 + 持仓股数 × 该 bar 收盘价`；复牌首根恢复正常撮合。另由
+`test_zero_volume_bar_blocks_stop_liquidation` 断言停牌 bar 即使开盘跌破止损线也不清仓，
+复牌后才按止损规则处理。
 
 ---
 

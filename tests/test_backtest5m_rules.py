@@ -390,6 +390,60 @@ def test_zero_volume_suspended_bar_does_not_trade():
     ), "复牌次日应恢复撮合"
 
 
+def test_consecutive_zero_volume_bars_revalue_equity_without_trading():
+    """连续停牌 bar 只按收盘价重估权益，持仓/现金不变；复牌首根恢复撮合。"""
+    opening = _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0)
+    suspended = [
+        _bar("2024-01-03", "09:35", 95.0, 95.0, 95.0, 95.0, volume=0.0),
+        _bar("2024-01-03", "10:00", 96.0, 96.0, 96.0, 96.0, volume=0.0),
+        _bar("2024-01-03", "14:55", 97.0, 97.0, 97.0, 97.0, volume=0.0),
+    ]
+    resume = _bar("2024-01-04", "09:35", 108.0, 110.0, 107.0, 109.0)
+
+    # 首根 bar 向下击穿 100/95/90 三档，持有 300 股；停牌期间不允许改变现金或持仓。
+    baseline = _run([opening], stop_loss_pct=0.0)
+    assert baseline["end_holding_qty"] == 300
+
+    paused = _run([opening, *suspended], stop_loss_pct=0.0)
+    assert paused["buy_count"] == baseline["buy_count"] == 3
+    assert paused["sell_count"] == 0
+    assert paused["end_holding_qty"] == baseline["end_holding_qty"] == 300
+    assert paused["end_cash"] == pytest.approx(baseline["end_cash"])
+    assert paused["end_holding_value"] == pytest.approx(300 * 97.0)
+    assert paused["net_profit"] == pytest.approx(
+        paused["end_cash"] + paused["end_holding_value"] - 100_000.0
+    )
+
+    # 三根停牌 bar 的权益 = 期初现金 + 300 股 × 该 bar 收盘价，不产生任何现金流。
+    suspended_points = [
+        point for point in paused["equity_curve"] if point["trading_day"] == "2024-01-03"
+    ]
+    assert [point["timestamp"] for point in suspended_points] == [
+        "2024-01-03 09:35:00",
+        "2024-01-03 10:00:00",
+        "2024-01-03 14:55:00",
+    ]
+    for point in suspended_points:
+        assert point["position_value"] == pytest.approx(300 * point["close"])
+        assert point["equity"] == pytest.approx(
+            baseline["end_cash"] + 300 * point["close"]
+        )
+    assert [
+        trade for trade in paused["trades"] if trade["trading_day"] == "2024-01-03"
+    ] == [], "连续停牌期间不应产生成交"
+
+    # 复牌首根：开盘 108 高于 105 目标价，3 格持仓全部按开盘价卖出。
+    resumed = _run([opening, *suspended, resume], stop_loss_pct=0.0)
+    resumed_sells = [
+        trade
+        for trade in resumed["trades"]
+        if trade["side"] == "sell" and trade["trading_day"] == "2024-01-04"
+    ]
+    assert len(resumed_sells) == 3
+    assert all(trade["price"] == pytest.approx(108.0) for trade in resumed_sells)
+    assert resumed["end_holding_qty"] == 0
+
+
 def test_zero_volume_bar_blocks_stop_liquidation():
     """停牌 bar 即使开盘已跌破止损线，也不能撮合；复牌后才允许清仓。"""
     bars = [
