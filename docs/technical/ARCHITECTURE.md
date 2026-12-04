@@ -126,10 +126,17 @@ finhub/
 - 写进程只有一个（同步 CLI / 后台任务）；Web 进程只读连接。
 - 所有刷新写入「新 run」，完成后切换 `screen_state.active_run_id`，读路径永远读已激活 run，避免半成品。
 - 表清单见 `finhub/db/schema.sql`；金额单位统一为元，比例统一为小数（0.0123 = 1.23%）。
-  该文件不是 Python 模块，`pyproject.toml` 通过 `[tool.setuptools.package-data]` 显式声明
-  `finhub = ["db/schema.sql"]`，确保 wheel/sdist 安装后在 `site-packages/finhub/db/schema.sql` 可读；
-  `connection.py` 仍用 `Path(__file__).with_name("schema.sql")` 定位，源码运行与安装运行一致。
-  为兼容旧 screener 契约，API 中 `change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
+  该文件不是 Python 模块，`pyproject.toml` 同时声明 `[tool.setuptools] include-package-data = true`
+  与 `[tool.setuptools.package-data] finhub = ["db/schema.sql"]`：
+  - wheel 内路径为 `finhub/db/schema.sql`；
+  - sdist 内路径为 `finhub-<version>/src/finhub/db/schema.sql`，解包后重新构建 wheel 仍会带上该文件。
+  安装后在 `site-packages/finhub/db/schema.sql` 可读；`connection.py` 仍用
+  `Path(__file__).with_name("schema.sql")` 定位，源码运行与安装运行一致。
+- `Database.init()` 在建立连接前读取 DDL，文件缺失会直接抛 `FileNotFoundError`，不会生成空库。
+  CLI 的所有子命令在分发前统一调用 `get_db()`（内部执行一次 `db.init()`），`serve` 的 FastAPI
+  lifespan 还会再走同一条 `get_db().init()` 路径，因此 `initdb`、`weekly-notify`、`serve` 的
+  可运行性都依赖打包内的 schema.sql。
+- API 单位：为兼容旧 screener 契约，`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
 - 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。
 
@@ -213,9 +220,18 @@ finhub/
 ## 8. 部署
 
 - 代码 `/srv/finhub`；数据 `/srv/finhub/data`；备份 `/srv/finhub/backup`；密钥 `/etc/finhub/finhub.env`（600）。
-- 打包：wheel/sdist 必须包含 `finhub/db/schema.sql`（`package-data`）。非可编辑安装后
-  `python -m finhub.cli initdb` 从 `site-packages/finhub/db/schema.sql` 读取 DDL；
+- 打包：wheel/sdist 必须包含 `finhub/db/schema.sql`（`package-data` + `include-package-data`）。
+  非可编辑安装后 `python -m finhub.cli initdb` 从 `site-packages/finhub/db/schema.sql` 读取 DDL；
   `initdb`、`weekly-notify --dry-run`、`serve` 均依赖该文件，缺失会在启动时 `FileNotFoundError`。
+- 打包回归（离网、无需真实发布）：
+  ```bash
+  python -m pytest -q tests/test_packaging.py
+  ```
+  该测试真实构建 wheel 与 sdist，校验两者都含核心表完整的 `schema.sql`；用
+  `pip install --no-deps --target` 安装到隔离目录，执行 `initdb`（含幂等二次初始化）、
+  `weekly-notify --dry-run`（断言任务/筛选/审计表无写入），并启动真实 `finhub.cli serve`
+  子进程探测 `/api/v1/health`。另有负向用例删除已安装的 `schema.sql`，断言 `initdb`
+  以 `FileNotFoundError` 非零退出且不生成空库。
 - `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`。
 - nginx `location /hub/` 反代并剥前缀；复用 `/_kb_check` 登录。
 - 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。
@@ -232,3 +248,5 @@ finhub/
 - 页面可打开六个页签；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据。
 - 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
 - 安全：无密钥入库/入前端；写接口需登录 + CSRF；SQL 注入与路径穿越测试通过。
+- 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性、隔离安装、`initdb` 幂等、
+  `weekly-notify --dry-run` 无写库、真实 `serve` 健康探测，以及 schema 缺失时的负向失败。

@@ -34,6 +34,10 @@ report = ["quantstats>=0.0.60"]
 # A 股规则对齐：RQAlpha（见 scripts/crosscheck_rules.py，官方免费数据包仅日线）
 crosscheck = ["rqalpha>=6.4"]
 
+[tool.setuptools]
+# sdist 默认根据 package-data 收集非 .py 文件；显式声明避免不同 setuptools 版本行为漂移。
+include-package-data = true
+
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["finhub*"]

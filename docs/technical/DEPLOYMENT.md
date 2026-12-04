@@ -34,6 +34,50 @@ set -a; . /etc/finhub/finhub.env; set +a
 .venv/bin/python -m finhub.cli backup
 ```
 
+## 打包与安装校验（Issue #18）
+
+`finhub/db/schema.sql` 不是 Python 模块，必须由 `pyproject.toml` 的
+`[tool.setuptools] include-package-data = true` 与
+`[tool.setuptools.package-data] finhub = ["db/schema.sql"]` 一并带入 wheel / sdist。
+
+发布前可离线跑打包回归：
+
+```bash
+python -m pytest -q tests/test_packaging.py
+```
+
+该测试会：
+
+1. 在临时目录复制构建所需文件（`pyproject.toml`、`README*`、`LICENSE*`、`MANIFEST.in` /
+   `setup.cfg` / `setup.py` 若存在）并真实构建 wheel 与 sdist；
+2. 断言 wheel 的 `finhub/db/schema.sql` 与 sdist 的
+   `finhub-<version>/src/finhub/db/schema.sql` 存在，且包含 `instrument`、`bar_daily`、
+   `metric`、`screen_*`、`etf_share`、`index_weight`、`overlap_pair`、`dragon_tiger_day`、
+   `job_run`、`source_status`、`audit_log` 等核心表；
+3. 解包 sdist 后重新构建 wheel，确认发布链路的第二段仍包含 `finhub/db/schema.sql`；
+4. 用 `pip install --no-deps --no-index --target <隔离目录>` 安装 wheel，确认实际 import
+   来自隔离目录而非仓库 `src/`；
+5. 在隔离安装上执行 `initdb`（连续两次验证幂等）、`weekly-notify --dry-run`
+   （断言 `job_run` / `screen_run` / `audit_log` / `schema_version` 行数不变）；
+6. 启动真实 `python -m finhub.cli serve --host 127.0.0.1 --port <随机回环端口>`
+   子进程，探测 `/api/v1/health` 并确认 `db=true`、数据库文件已创建；
+7. 负向删除隔离目录里的 `schema.sql`，断言 `initdb` 以 `FileNotFoundError` 非零退出，
+   且不会留下空库。
+
+排障时先确认安装位置：
+
+```bash
+python - <<'CHECK'
+import finhub, pathlib
+root = pathlib.Path(finhub.__file__).parent
+print(root)
+print((root / "db" / "schema.sql").is_file())
+CHECK
+```
+
+若输出 `False`，说明安装包未带上 DDL，应检查 `pyproject.toml` 的
+`include-package-data` / `package-data` 配置并重新构建安装，而不是在运行环境手工复制文件。
+
 ## 数据
 
 - 主库：`/srv/finhub/data/finhub.db`（WAL，约 0.9GB）
