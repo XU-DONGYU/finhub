@@ -229,9 +229,9 @@ finhub/
   ```
   该测试真实构建 wheel 与 sdist，校验两者都含核心表完整的 `schema.sql`；用
   `pip install --no-deps --target` 安装到隔离目录，执行 `initdb`（含幂等二次初始化）、
-  `weekly-notify --dry-run`（断言任务/筛选/审计表无写入），并启动真实 `finhub.cli serve`
-  子进程探测 `/api/v1/health`。另有负向用例删除已安装的 `schema.sql`，断言 `initdb`
-  以 `FileNotFoundError` 非零退出且不生成空库。
+  `weekly-notify --dry-run`（动态枚举全部业务表，断言无写入），并启动真实 `finhub.cli serve`
+  子进程探测 `/api/v1/health`、空库读路径，以及 active/draft 两条 run 下只读 active run。
+  另有负向用例删除已安装的 `schema.sql`，断言 `initdb` 以 `FileNotFoundError` 非零退出且不生成空库。
 - `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`。
 - nginx `location /hub/` 反代并剥前缀；复用 `/_kb_check` 登录。
 - 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。

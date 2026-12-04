@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import textwrap
 import time
 import urllib.request
 import zipfile
@@ -72,6 +73,8 @@ def _stage_project(project: Path) -> None:
 
 def _build(project: Path, out_dir: Path, kind: str) -> Path:
     """用 setuptools 构建后端真实构建 wheel 或 sdist，不依赖 ``build`` 包。"""
+    pytest.importorskip("setuptools", reason="dev extra 应安装 setuptools>=68")
+    pytest.importorskip("wheel", reason="dev extra 应安装 wheel>=0.42")
     out_dir.mkdir(parents=True, exist_ok=True)
     entrypoint = "build_wheel" if kind == "wheel" else "build_sdist"
     pattern = "finhub-*.whl" if kind == "wheel" else "finhub-*.tar.gz"
@@ -208,11 +211,24 @@ def _assert_schema_sql(sql: str) -> None:
         ), f"schema.sql 缺少核心表 {table}"
 
 
-def _table_counts(db_path: Path, tables: tuple[str, ...]) -> dict[str, int]:
+def _all_business_tables(db_path: Path) -> tuple[str, ...]:
+    """动态枚举 schema 中全部业务表，避免 dry-run 只盯四张表造成假绿。"""
+    with sqlite3.connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+    return tuple(str(row[0]) for row in rows)
+
+
+def _table_counts(
+    db_path: Path, tables: tuple[str, ...] | None = None
+) -> dict[str, int]:
+    names = tables if tables is not None else _all_business_tables(db_path)
     with sqlite3.connect(db_path) as conn:
         return {
             table: int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-            for table in tables
+            for table in names
         }
 
 
@@ -297,7 +313,8 @@ def test_installed_package_weekly_notify_dry_run(
 ) -> None:
     home = tmp_path / "home"
     db_path = _init_db(installed_site, home)
-    watched = ("job_run", "screen_run", "audit_log", "schema_version")
+    watched = _all_business_tables(db_path)
+    assert {"instrument", "bar_daily", "metric", "etf_share", "overlap_pair"} <= set(watched)
     before = _table_counts(db_path, watched)
 
     proc = _run(
@@ -326,7 +343,8 @@ def test_missing_schema_fails_initdb(installed_site: Path, tmp_path: Path) -> No
         tmp_path,
     )
     assert proc.returncode != 0
-    assert "FileNotFoundError" in proc.stderr or "schema.sql" in proc.stderr
+    assert "FileNotFoundError" in proc.stderr
+    assert "schema.sql" in proc.stderr
     assert not db_path.exists()
 
 
@@ -336,24 +354,84 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _health(port: int) -> dict:
-    url = f"http://127.0.0.1:{port}/api/v1/health"
+def _get_json(port: int, path: str) -> dict:
+    url = f"http://127.0.0.1:{port}{path}"
     with urllib.request.urlopen(url, timeout=1.0) as response:
         assert response.status == 200
         return json.loads(response.read().decode("utf-8"))
 
 
-def test_installed_package_serve_starts_real_uvicorn(
-    installed_site: Path, tmp_path: Path
-) -> None:
-    """启动真实的 ``finhub.cli serve`` 子进程，而不是 TestClient 近似 lifespan。"""
-    home = tmp_path / "home"
-    db_path = home / "finhub.db"
+def _wait_health(port: int, proc: subprocess.Popen[str], timeout: float = 30.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"serve 提前退出，code={proc.returncode}")
+        try:
+            return _get_json(port, "/api/v1/health")
+        except (OSError, ValueError, AssertionError) as exc:
+            last_error = exc
+        time.sleep(0.1)
+    raise TimeoutError(f"serve 在 {timeout:.0f} 秒内未通过 /api/v1/health: {last_error}")
+
+
+_SEED_SCREEN_RUNS = textwrap.dedent(
+    """
+    import json
+
+    from finhub.api.deps import get_db, get_repos
+
+    get_db()
+    repos = get_repos()
+
+    def add(code, name, score, trigger):
+        iid = repos.instrument.upsert("stock", code, name)
+        run_id = repos.screen.start_run(trigger)
+        repos.screen.save_results(run_id, "stock", [{
+            "instrument_id": iid,
+            "passed": True,
+            "score": score,
+            "grade": "A",
+            "fail_reasons": [],
+            "reasons": ["seed"],
+            "flags": [],
+            "checks": [],
+            "plan": {"lower": 9.0, "upper": 13.0, "step_pct": 0.02},
+            "score_detail": {"total": score / 100.0},
+        }])
+        repos.screen.finish_run(
+            run_id, "success", stats={"stock": {"passed": 1}}, data_as_of="2026-01-02"
+        )
+        return run_id
+
+    active_run = add("600001", "Active", 88.0, "seed-active")
+    draft_run = add("600002", "Draft", 66.0, "seed-draft")
+    repos.screen.activate(active_run, ["stock"], "2026-01-02")
+    print(json.dumps({"active_run": active_run, "draft_run": draft_run}))
+    """
+)
+
+
+def _seed_screen_runs(
+    installed_site: Path, home: Path, db_path: Path, cwd: Path
+) -> dict[str, int]:
+    proc = _run(
+        [sys.executable, "-c", _SEED_SCREEN_RUNS],
+        _installed_env(installed_site, home, db_path),
+        cwd,
+    )
+    assert proc.returncode == 0, f"预置筛选 run 失败:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def _serve_once(
+    installed_site: Path, home: Path, db_path: Path, cwd: Path
+) -> dict:
+    """启动一次真实 serve；返回健康检查、空库读路径、active run 读路径与日志。"""
     port = _free_port()
-    env = {
-        **_installed_env(installed_site, home, db_path),
-        "FINHUB_PORT": str(port),
-    }
+    env = {**_installed_env(installed_site, home, db_path), "FINHUB_PORT": str(port)}
+    log_path = cwd / f"serve-{port}.log"
+    log_file = log_path.open("w", encoding="utf-8")
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -365,46 +443,91 @@ def test_installed_package_serve_starts_real_uvicorn(
             "--port",
             str(port),
         ],
-        cwd=tmp_path,
+        cwd=cwd,
         env=env,
-        stdout=subprocess.PIPE,
+        stdout=log_file,
         stderr=subprocess.STDOUT,
         text=True,
         start_new_session=True,
     )
-    output = ""
+    outcome: dict = {
+        "health": None,
+        "empty": None,
+        "seed": None,
+        "active": None,
+        "error": None,
+    }
     try:
-        deadline = time.monotonic() + 30
-        payload: dict | None = None
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                break
-            try:
-                payload = _health(port)
-                break
-            except (OSError, ValueError, AssertionError) as exc:
-                last_error = exc
-            time.sleep(0.1)
-        else:
-            last_error = TimeoutError("serve 在 30 秒内未通过 /api/v1/health")
-
-        if proc.poll() is not None:
-            output = proc.communicate(timeout=10)[0]
-            pytest.fail(f"serve 提前退出（code={proc.returncode}）:\n{output}")
-        if payload is None:
-            pytest.fail(f"serve 健康检查失败: {last_error}\n{output}")
-
-        assert payload["ok"] is True
-        assert payload["data"]["db"] is True
-        assert db_path.is_file()
+        outcome["health"] = _wait_health(port, proc)
+        outcome["empty"] = _get_json(
+            port, "/api/v1/screener/items?asset=stock&page_size=10"
+        )
+        outcome["seed"] = _seed_screen_runs(installed_site, home, db_path, cwd)
+        outcome["active"] = _get_json(
+            port, "/api/v1/screener/items?asset=stock&page_size=10"
+        )
+    except Exception as exc:  # noqa: BLE001 - 失败信息带子进程日志返回给断言
+        outcome["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         if proc.poll() is None:
             proc.terminate()
         try:
-            tail = proc.communicate(timeout=10)[0]
+            proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
-            tail = proc.communicate(timeout=10)[0]
-        if not output:
-            output = tail or ""
+            proc.wait(timeout=10)
+        log_file.close()
+    outcome["returncode"] = proc.returncode
+    outcome["db_exists"] = db_path.is_file()
+    outcome["output"] = (
+        log_path.read_text(encoding="utf-8", errors="replace")
+        if log_path.exists()
+        else ""
+    )
+    return outcome
+
+
+def test_installed_package_serve_starts_real_uvicorn(
+    installed_site: Path, tmp_path: Path
+) -> None:
+    """启动真实 ``finhub.cli serve``，并验证空库与 active run 两条读路径。"""
+    failures: list[dict] = []
+    outcome: dict | None = None
+    for attempt in range(3):
+        home = tmp_path / f"home-{attempt}"
+        db_path = home / "finhub.db"
+        outcome = _serve_once(installed_site, home, db_path, tmp_path)
+        if outcome["error"] is None:
+            break
+        failures.append(outcome)
+        busy = (
+            "address already in use" in outcome["output"].lower()
+            or "errno 98" in outcome["output"].lower()
+        )
+        if busy:
+            continue
+        pytest.fail(
+            f"serve 启动/健康检查失败: {outcome['error']}\n{outcome['output']}"
+        )
+    else:
+        logs = "\n\n".join(
+            f"attempt {i}: {item['error']}\n{item['output']}" for i, item in enumerate(failures)
+        )
+        pytest.fail(f"serve 连续 3 次启动失败（含端口被抢占）:\n{logs}")
+
+    assert outcome is not None
+    assert outcome["error"] is None, f"{outcome['error']}\n{outcome['output']}"
+    assert outcome["health"]["ok"] is True
+    assert outcome["health"]["data"]["db"] is True
+    assert outcome["db_exists"] is True
+
+    empty = outcome["empty"]["data"]
+    assert empty["total"] == 0
+    assert empty["items"] == []
+
+    seed = outcome["seed"]
+    active = outcome["active"]["data"]
+    assert active["total"] == 1
+    assert active["run_id"] == seed["active_run"]
+    assert [item["code"] for item in active["items"]] == ["600001"]
+    assert all(item["code"] != "600002" for item in active["items"])

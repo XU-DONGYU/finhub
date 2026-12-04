@@ -58,9 +58,11 @@ python -m pytest -q tests/test_packaging.py
 4. 用 `pip install --no-deps --no-index --target <隔离目录>` 安装 wheel，确认实际 import
    来自隔离目录而非仓库 `src/`；
 5. 在隔离安装上执行 `initdb`（连续两次验证幂等）、`weekly-notify --dry-run`
-   （断言 `job_run` / `screen_run` / `audit_log` / `schema_version` 行数不变）；
+   （从 `sqlite_master` 动态枚举全部业务表，断言 dry-run 前后行数不变）；
 6. 启动真实 `python -m finhub.cli serve --host 127.0.0.1 --port <随机回环端口>`
-   子进程，探测 `/api/v1/health` 并确认 `db=true`、数据库文件已创建；
+   子进程，探测 `/api/v1/health` 并确认 `db=true`、数据库文件已创建；先断言空库
+   `/api/v1/screener/items` 返回空列表，再预置 active / draft 两条 `screen_run`，
+   断言读路径只返回 active run 的结果；
 7. 负向删除隔离目录里的 `schema.sql`，断言 `initdb` 以 `FileNotFoundError` 非零退出，
    且不会留下空库。
 

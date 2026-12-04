@@ -519,11 +519,12 @@ def run_backtest(
     limit_locked_days: list[str] = []
 
     unpacked = [
-        (bar["open"], bar["close"], bar["high"], bar["low"], _bar_day(bar), _bar_stamp(bar))
+        (bar["open"], bar["close"], bar["high"], bar["low"], bar.get("volume"),
+         _bar_day(bar), _bar_stamp(bar))
         for bar in klines
     ]
 
-    for o, c, h, low, current_day, stamp in unpacked:
+    for o, c, h, low, volume, current_day, stamp in unpacked:
 
         if last_day is None:
             last_day = current_day
@@ -533,6 +534,12 @@ def run_backtest(
             last_day = current_day
             day_close = None
         day_close = c
+
+        # 停牌/无成交 bar：只记录权益，不撮合。volume 缺失（历史调用方）保持兼容。
+        if volume is not None and float(volume) <= 0:
+            record_bar(c, current_day, stamp)
+            prev_close = c
+            continue
 
         # 涨跌停一字板：相对前一交易日收盘已到阈值且整根 bar 无振幅 → 无法撮合
         if limit_pct > 0 and prev_day_close and prev_day_close > 0:

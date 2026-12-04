@@ -8,6 +8,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from finhub.backtest5m import engine  # noqa: E402
@@ -21,7 +23,9 @@ GRID = {
 }
 
 
-def _bar(day: str, hhmm: str, o: float, h: float, low: float, c: float) -> dict:
+def _bar(
+    day: str, hhmm: str, o: float, h: float, low: float, c: float, *, volume: float = 1_000_000.0
+) -> dict:
     return {
         "timestamp": f"{day} {hhmm}:00",
         "trading_day": day,
@@ -29,7 +33,7 @@ def _bar(day: str, hhmm: str, o: float, h: float, low: float, c: float) -> dict:
         "high": h,
         "low": low,
         "close": c,
-        "volume": 1_000_000.0,
+        "volume": volume,
         "amount": 100_000_000.0,
     }
 
@@ -361,3 +365,45 @@ def test_cb_t_plus_0_and_lot_size_10():
     assert res_t0["buy_count"] >= 1 and res_t0["sell_count"] >= 1, "T+0 应允许当日买入后当日卖出"
     res_t1 = engine.run_backtest(bars, grid, 0.025, 0.0, stop_loss_pct=0.0, t_plus=1, stamp_tax_rate=0.0)
     assert res_t1["sell_count"] == 0, "T+1 不应允许当日卖出"
+
+
+def test_zero_volume_suspended_bar_does_not_trade():
+    """停牌/无成交 bar（volume=0）只记录权益，不撮合买卖。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        # 若按价格路径撮合，这根 bar 会从 95 拉到 110，触发 100/105 两档卖出；
+        # volume=0 表示停牌，必须跳过。
+        _bar("2024-01-03", "09:35", 95.0, 110.0, 95.0, 108.0, volume=0.0),
+        _bar("2024-01-04", "09:35", 108.0, 110.0, 107.0, 109.0),
+    ]
+    result = _run(bars, stop_loss_pct=0.0)
+    day2_trades = [
+        trade for trade in result["trades"] if trade["trading_day"] == "2024-01-03"
+    ]
+    assert day2_trades == [], "停牌日不应产生成交"
+    assert result["equity_curve"][1]["trading_day"] == "2024-01-03"
+    assert any(
+        trade["side"] == "sell" and trade["trading_day"] == "2024-01-04"
+        for trade in result["trades"]
+    ), "复牌次日应恢复撮合"
+
+
+def test_stop_liquidation_applies_slippage_once():
+    """跳空跌破止损线时，止损价与滑点同时生效，且每笔只计一次费用。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        # 前收 95 → 止损线 90.25；开盘 80 直接跳空破网
+        _bar("2024-01-03", "09:35", 80.0, 81.0, 79.0, 80.0),
+    ]
+    result = _run(bars, stop_loss_pct=5.0, slippage_pct=1.0)
+    sells = [trade for trade in result["trades"] if trade["side"] == "sell"]
+    assert sells, "跳空破止损应清仓"
+    assert all(trade["reason"] == "stop" for trade in sells)
+    assert all(trade["price"] == pytest.approx(80.0 * 0.99) for trade in sells)
+    assert result["stop_fill_price"] == pytest.approx(80.0)
+    assert result["total_fees"] == pytest.approx(
+        sum(
+            trade["fee"] + trade["stamp_tax"] + trade["transfer_fee"]
+            for trade in result["trades"]
+        )
+    )
