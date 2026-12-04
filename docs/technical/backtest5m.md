@@ -590,18 +590,19 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 - 板块默认阈值真正参与一字板判定（端到端），以及 ST 显式 `5%` 的引擎锁死；
 - `min_oos_days` 默认 `30` 且可显式覆盖；
 - 过户费为每边 `0.001%`，买入、卖出各计一次；ETF / 可转债为 `0`；
+- T+1 当日买入不可当日卖出；停牌 `volume=0` 不撮合且阻断止损清仓，
+  `volume` 缺省时兼容历史调用方；
 - 429 / 5xx / 超时退避、`Retry-After` 封顶与 `0~0.5s` 抖动。
 
-本轮新增的引擎级锚点（完整表仍以 §9.1 为准）：
-`tests/test_backtest5m_rules.py::test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar`、
-`tests/test_backtest5m_rules.py::test_transfer_fee_is_charged_per_side_at_0_001_pct`。
+本轮新增的引擎级锚点（ST 一字板、逐笔过户费、T+1、停牌 `volume=0`、
+`volume` 缺省兼容）均已登记在 §9.1，本文不再重复测试名。
 
 快速复跑：
 
 ```bash
 python -m pytest tests/test_backtest5m_limit_pct.py tests/test_config_defaults.py \
   tests/test_fees.py tests/unit/test_backoff.py \
-  tests/test_backtest5m_rules.py tests/static/test_docs_evidence.py -q
+  tests/test_backtest5m_rules.py tests/test_docs_evidence.py -q
 ```
 
 ## 口径对齐（2026-12-04 复核）

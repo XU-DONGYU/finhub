@@ -171,7 +171,8 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 
 `/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、
 `k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、
-`in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days 0 ~ 100000`、
+`in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days 0 ~ 100000`
+（`0` 表示不设最低样本外覆盖）、
 `n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`。
 `/backtest5m/report` 的 `ReportRequest` 继承 `RunRequest`，因此 `k`、`stop_loss_pct` 等
 边界同样生效。
