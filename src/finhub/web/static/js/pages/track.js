@@ -110,13 +110,16 @@ export function mount(root, ctx) {
 
   /** 空库尚未同步与真正的接口异常是两种状态，不能都渲染成红色错误态。 */
   function notSynced() {
-    return !!(state.data && state.data.has_sync === false);
+    if (!state.data) return false;
+    if (state.data.has_sync === false || state.data.has_data === false) return true;
+    // 兼容旧后端：既无日期也无主力汇总时同样按未同步处理。
+    return !arr(state.data.dates).length && !arr(state.data.forces).length;
   }
 
   function syncEmptyState() {
     return stateEmpty(
       '尚未同步主力追踪数据',
-      '当前数据库还没有 ETF 申赎或龙虎榜数据。请前往「数据与任务」运行「主力追踪同步」，完成后再回来查看四大主力动向。',
+      '当前数据库还没有 ETF 申赎或龙虎榜数据。请前往「数据与任务」运行「主力追踪同步 / 全量同步」，或在命令行运行 python -m finhub.cli sync track 后刷新。',
       [
         { label: '前往数据与任务', action: 'goto-ops', kind: 'primary' },
         { label: '重新加载', action: 'retry' },

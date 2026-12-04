@@ -424,9 +424,12 @@ def _empty_main_force_payload() -> dict[str, Any]:
     与 ``/screener/items`` 的 ``has_run=false`` 同口径：``initdb`` 后从未同步
     ETF 申赎/龙虎榜时，前端据此渲染「尚未同步主力追踪数据」空态引导，而不是
     把「没有数据」显示成 503 错误驾驶舱。
+
+    ``has_data`` 是与 ``has_sync`` 等价的兼容别名（Issue #76 契约），两者同源同值。
     """
     return {
         "has_sync": False,
+        "has_data": False,
         "date": None,
         "dates": [],
         "definitions": main_force.FORCE_DEFINITIONS,
@@ -448,6 +451,7 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
     dt_dates = repos.track.dragon_tiger_dates()
     all_dates = sorted(set(flow_dates) | set(dt_dates), reverse=True)
     if not all_dates:
+        # 空库不是服务故障：返回 200 结构化空态，由前端提示先同步。
         return _empty_main_force_payload()
     target = day if day in all_dates else all_dates[0]
 
@@ -608,6 +612,7 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
 
     return {
         "has_sync": True,
+        "has_data": True,
         "date": target,
         "dates": all_dates,
         "definitions": main_force.FORCE_DEFINITIONS,

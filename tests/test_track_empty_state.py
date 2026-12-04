@@ -1,8 +1,9 @@
-"""主力追踪空态契约：`has_sync` 区分空库与真正异常。
+"""主力追踪空态契约：`has_sync` / `has_data` 区分空库与真正异常。
 
 `initdb` 后从未同步 ETF 申赎/龙虎榜时，`GET /api/v1/track/main-force` 必须返回
-HTTP 200 + `has_sync=false` 的结构化空态（与 `/screener/items` 的 `has_run=false`
-同口径），页面据此展示「尚未同步主力追踪数据」引导，而不是 503 错误驾驶舱。
+HTTP 200 + `has_sync=false` / `has_data=false` 的结构化空态（与 `/screener/items`
+的 `has_run=false` 同口径），页面据此展示「尚未同步主力追踪数据」引导，而不是
+503 错误驾驶舱。
 """
 from __future__ import annotations
 
@@ -75,6 +76,7 @@ def test_main_force_payload_empty_db_returns_structured_empty_state(client):
     payload = tracking.main_force_payload(repos, days=20)
 
     assert payload["has_sync"] is False
+    assert payload["has_data"] is False
     assert payload["date"] is None
     assert payload["dates"] == []
     assert payload["forces"] == []
@@ -101,6 +103,7 @@ def test_main_force_api_empty_db_returns_200_empty_contract(client):
     assert body["ok"] is True
     data = body["data"]
     assert data["has_sync"] is False
+    assert data["has_data"] is False
     assert data["date"] is None
     assert data["forces"] == []
     assert data["dates"] == []
@@ -120,6 +123,7 @@ def test_main_force_api_etf_synced_has_sync_true(client):
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["has_sync"] is True
+    assert data["has_data"] is True
     assert data["date"] == "2026-11-24"
     assert data["series"]["dates"] == ["2026-11-21", "2026-11-24"]
     assert len(data["forces"]) == 4
@@ -137,6 +141,7 @@ def test_main_force_payload_dragon_tiger_only_has_sync_true(client):
     payload = tracking.main_force_payload(repos, days=20)
 
     assert payload["has_sync"] is True
+    assert payload["has_data"] is True
     assert payload["date"] == "2026-11-24"
     assert len(payload["forces"]) == 4
     assert payload["dragon_items"]
@@ -148,7 +153,9 @@ def test_track_page_renders_not_synced_empty_state():
     js = TRACK_JS.read_text(encoding="utf-8")
 
     assert "has_sync === false" in js
+    assert "has_data === false" in js
     assert "尚未同步主力追踪数据" in js
+    assert "python -m finhub.cli sync track" in js
     assert "前往数据与任务" in js
     assert "action: 'goto-ops'" in js
     assert "location.hash = '#/ops'" in js
