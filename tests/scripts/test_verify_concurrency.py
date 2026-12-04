@@ -1,16 +1,21 @@
-"""``scripts/verify_concurrency.py`` 离线契约（QA PR #78 P1-2）。
+"""``scripts/verify_concurrency.py`` 离线契约（QA PR #78 / #93 P1-2）。
 
 重点锁定空库冷启动边界：
 1. ``options.codes == []`` 时先调用一次 ``ensure``，再进入并发 ``/run``；
 2. ``ensure`` 返回 503 时脚本非 0 退出，且一个 ``/run`` 都不发；
-3. 已有缓存时不再调用 ``ensure``。
+3. 已有缓存时不再调用 ``ensure``；
+4. 并发阶段网络异常属于并发失败（退出码 2），不是前置失败（退出码 1）；
+5. 生成的 ``k`` 始终落在 ``/run`` 的 ``0.05 ~ 5.0`` 合法区间。
 """
 from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 from pathlib import Path
 from typing import Any
+
+import requests
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "verify_concurrency.py"
@@ -47,6 +52,7 @@ class _FakeSession:
         ensure: _Response | None = None,
         run_status: int = 200,
         run_ok: bool = True,
+        post_sequence: list[Any] | None = None,
     ) -> None:
         self.codes = codes or []
         self.ensure = ensure or _Response(
@@ -54,16 +60,25 @@ class _FakeSession:
         )
         self.run_status = run_status
         self.run_ok = run_ok
+        self.post_sequence = list(post_sequence or [])
         self.calls: list[tuple[str, str]] = []
+        self._lock = threading.Lock()
 
     def get(self, url: str, timeout: float | None = None):
-        self.calls.append(("GET", url))
+        with self._lock:
+            self.calls.append(("GET", url))
         return _Response(200, {"ok": True, "data": {"codes": self.codes}})
 
     def post(self, url: str, json: Any = None, timeout: float | None = None):
-        self.calls.append(("POST", url))
-        if url.endswith("/backtest5m/ensure"):
-            return self.ensure
+        with self._lock:
+            self.calls.append(("POST", url))
+            if url.endswith("/backtest5m/ensure"):
+                return self.ensure
+            if self.post_sequence:
+                item = self.post_sequence.pop(0)
+                if isinstance(item, BaseException):
+                    raise item
+                return item
         return _Response(self.run_status, {"ok": self.run_ok, "data": {}})
 
 
@@ -143,3 +158,34 @@ def test_one_failed_run_returns_exit_code_two(capsys):
 
     assert rc == 2
     assert "2/2 个并发请求失败" in capsys.readouterr().err
+
+
+def test_network_error_during_concurrency_exits_two(capsys):
+    """并发阶段连接拒绝应计入失败数并退出 2，而不是前置失败 1。"""
+    script = _load_script()
+    session = _FakeSession(
+        codes=[{"code": "sh.600000"}],
+        post_sequence=[
+            _Response(200, {"ok": True, "data": {}}),
+            requests.ConnectionError("boom"),
+        ],
+    )
+
+    rc = _main(script, session, "--tasks", "2", "--workers", "2")
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "1/2 个并发请求失败" in captured.err
+    assert "REQUEST_FAILED" in captured.out
+
+
+def test_build_tasks_k_stays_within_run_domain():
+    """任务数增大时 k 仍须落在 API_SPEC 的 0.05~5.0 区间内。"""
+    script = _load_script()
+
+    tasks = script.build_tasks(["sh.600000"], 60)
+
+    assert len(tasks) == 60
+    assert all(0.05 <= task["k"] <= 5.0 for task in tasks)
+    assert [task["k"] for task in tasks[:3]] == [0.5, 0.6, 0.7]
+    assert tasks[0]["stop_loss_pct"] == 5.0

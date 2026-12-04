@@ -329,48 +329,56 @@ $ python -m pytest -q
 
 ---
 
-## PR #78 — `docs(product): 补齐空库冷启动路径、ensure 前置与 4~8 路并发验证脚本 (#70)`
+## PR #93 — `docs(qa): PR #78 返工 — 文档一致性与契约测试 (#70)`（第 1/3 轮）
 
-**结论**：第 1/3 轮返工已处理 QA 的 P0-1 / P0-2 / P0-3，并补 P1-1 / P1-2 / P1-3 的可测性锚点。
-本次为**文档 + 测试**返工；`#/track` 空态（#74，PR #83）与 `cli sync`（#75，PR #87）均已在 main 合入，
-所有新增契约改为硬断言，不再保留 xfail。
+**结论**：已处理 QA REQUEST CHANGES 的 P0-1 / P0-2 与 P1-1 / P1-2 / P1-3。
+`#/track` 空态（#74，PR #83）与 `cli sync`（#75，PR #87）均已在 main 合入，
+本次新增契约全部为硬断言，不再保留 xfail。
 
-### 修复点
+### QA 意见逐项处理
 
-| 项 | 处理 |
+| QA 项 | 处理 |
 |---|---|
-| P0-1 PRD 3.2 重复 | 删除重复段落，仅保留一份；子单统一为 #74（track 空态）/ #75（cli sync） |
-| P0-1 场景路由 | 明确「5 分钟回测」落在 `#/grid`，旧 `#/backtest` 仅兼容重定向 |
-| P0-2 ROADMAP 状态矛盾 | #70 手册交付合并为一条 `[x]`；#74/#75 留在 Sprint 4 且均随 PR #83 / #87 置 `[x]`；删除 #76/#77 |
-| P0-3 缺少测试 | 新增文档一致性、CLI sync、track 空态、ensure schema、并发脚本离线测试 |
-| P1-1 `ensure` 字段 | 确认实现返回 `bars_5m` / `bars_daily`；新增 schema 契约测试并明确 `bars` 仅指 SQLite 表 |
-| P1-2 并发脚本 | 抽出 `scripts/verify_concurrency.py`，空缓存先 `ensure`、503 不进入并发阶段，均有离线单测 |
-| P1-3 track 前端 | 静态断言 `has_sync` / `has_data` 空态标志与 `#/ops` 引导（原生 ES Modules `track.js`，非 Vue）；#74/#76 已合入，硬断言 |
+| P0-1 `ensure` 缺 400 并发锁用例；`code` 前缀口径未定义；`_bars()` 日期重复 | `tests/api/test_backtest5m_ensure_contract.py` 已有 `test_ensure_concurrent_request_returns_400`（含锁释放后再次补数成功），本轮补充 `test_ensure_normalizes_raw_code_to_exchange_prefix` 与 `test_ensure_no_data_returns_503_data_unavailable`；`_bars()` 改为连续唯一日期；`API_SPEC.md` 明确响应 `data.code` 为 `sh./sz.` 归一化格式，并给出 200/400/503 边界表 |
+| P0-2 `tests/scripts/test_verify_concurrency.py` 未出现在 diff | 文件在本分支中（`tests/scripts/test_verify_concurrency.py`，6 个用例），覆盖空缓存先 `ensure`、已有缓存跳过、`ensure` 503 非 0 且不发 `/run`、部分失败退出 2；此前仅为 diff 截断 |
+| P1-1 并发阶段 `RequestException` 误返回 1 | `run_concurrently` 在 worker 内捕获 `requests.RequestException` / `ConcurrencyError`，收敛为失败 `RunResult`，`main` 统一返回 2；新增 `test_network_error_during_concurrency_exits_two` |
+| P1-2 `k` 值域未对齐 | `API_SPEC.md` 已明确 `/run` 的 `k` 为 `0.05 ~ 5.0`；`build_tasks` 改为循环使用 `0.5, 0.6, ... 5.0` 的合法值（每 46 个任务循环），超出区间抛 `ConcurrencyError`；新增 `test_build_tasks_k_stays_within_run_domain` 覆盖 60 个任务 |
+| P1-3 `qa-summary` 的 16 passed 无法复现 | 原命令引用的 `tests/docs`、`tests/cli`、`tests/scripts`、`tests/frontend` 文件均在本分支；本轮按实际文件重跑并记录为 `20 passed`（见下方完整输出） |
+| 边界值建议：一字板/T+1/停牌 | 已由既有黄金用例覆盖：`tests/test_backtest5m_rules.py::test_same_day_buy_cannot_be_sold`、`::test_limit_locked_bar_is_not_matched`、`::test_limit_up_locked_bar_is_not_sold`、`::test_zero_volume_suspended_bar_does_not_trade`；`API_SPEC.md` 的 PRD §2.2 映射表已列出，无需重复造测试 |
 
-### 测试文件清单
+### 测试文件清单（均在本分支）
 
-| 文件 | 类型 | 覆盖点 |
+| 文件 | 用例数 | 覆盖点 |
 |---|---|---|
-| `tests/docs/test_prd_consistency.py` | 文档一致性 | 3.2 唯一、三文档 #74/#75 一致、无 #76/#77、ROADMAP 状态不冲突、路由口径 |
-| `tests/cli/test_cli_sync_contract.py` | 单元 + 静态 | `sync screen` 退出码 0（内存替身，硬断言）、CLI 只引用 `services/sync.py` 真实函数 |
-| `tests/api/test_track_main_force_empty_state.py` | API 契约 | 空库 `200` + `has_sync/has_data: false`（硬断言） |
-| `tests/api/test_backtest5m_ensure_contract.py` | API 契约 | `bars_5m`/`bars_daily` 字段、bar 不足 503、并发 400 |
-| `tests/scripts/test_verify_concurrency.py` | 离线脚本 | 空缓存先 `ensure`、已有缓存跳过、ensure 503 非 0 且不发 `/run`、部分失败退出 2 |
-| `tests/frontend/test_track_page_empty_state.py` | 前端静态 | `track.js` 使用 `has_sync` 与 `#/ops` 引导（硬断言） |
+| `tests/api/test_backtest5m_ensure_contract.py` | 5 | `bars_5m`/`bars_daily` 字段、`<2000` 503、无数据/无外网 503、并发锁 400 且锁释放、裸代码归一化 |
+| `tests/scripts/test_verify_concurrency.py` | 6 | 空缓存先 `ensure`、已有缓存跳过、`ensure` 503 非 0 且不发 `/run`、部分失败退出 2、并发网络异常退出 2、`k` 值域 |
+| `tests/docs/test_prd_consistency.py` | 4 | 3.2 唯一、三文档 #74/#75 一致、无 #76/#77、ROADMAP 状态不冲突、路由口径 |
+| `tests/cli/test_cli_sync_contract.py` | 3 | `sync screen` 退出码 0、CLI 只引用 `services/sync.py` 真实函数 |
+| `tests/api/test_track_main_force_empty_state.py` | 1 | 空库 `200` + `has_sync/has_data: false` |
+| `tests/frontend/test_track_page_empty_state.py` | 1 | `track.js` 使用 `has_sync` 与 `#/ops` 引导 |
+| `tests/test_backtest5m_rules.py` | 既有 | T+1、一字板涨跌停、停牌、滑点/费用黄金用例 |
 
-### 验证结果
+### 验证结果（可复现）
 
 ```text
-$ python -m compileall -q src tests scripts
+$ python -m compileall -q src tests
 (无输出，PASS)
 
-$ python -m pytest -q tests/docs tests/cli tests/api/test_track_main_force_empty_state.py \
-    tests/api/test_backtest5m_ensure_contract.py tests/scripts/test_verify_concurrency.py \
+$ python -m pytest tests/docs tests/cli/test_cli_sync_contract.py \
+    tests/api/test_track_main_force_empty_state.py \
+    tests/api/test_backtest5m_ensure_contract.py \
+    tests/scripts/test_verify_concurrency.py \
     tests/frontend/test_track_page_empty_state.py
-16 passed
+....................                                                     [100%]
+20 passed, 1 warning in 0.44s
 
-$ python -m pytest -q
-1069 tests collected，exit 0（全绿，无 xfail）
+$ python -m pytest tests/api/test_backtest5m_ensure_contract.py \
+    tests/scripts/test_verify_concurrency.py
+...........                                                              [100%]
+11 passed, 1 warning in 0.40s
+
+$ python -m pytest
+1102 passed, 1 skipped, 1 warning in 9.20s
 ```
 
 `#74` / `#75` 已闭环，本次新增契约全部为硬断言，不再有 `xfail`。

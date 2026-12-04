@@ -39,6 +39,16 @@ DEFAULT_TASKS = 6
 DEFAULT_WORKERS = 4
 DEFAULT_TIMEOUT = 600.0
 
+#: ``/backtest5m/run`` 的合法 ``k`` 区间（见 docs/technical/API_SPEC.md）。
+K_MIN = 0.05
+K_MAX = 5.0
+K_BASE = 0.5
+K_STEP = 0.1
+_K_VALUES = tuple(
+    round(K_BASE + K_STEP * index, 2)
+    for index in range(int(round((K_MAX - K_BASE) / K_STEP)) + 1)
+)
+
 
 class ConcurrencyError(RuntimeError):
     """options/ensure 前置失败或响应结构不符合契约。"""
@@ -170,6 +180,14 @@ def resolve_codes(
     return CodeSelection(codes=(ensured,), ensured=True)
 
 
+def _task_k(index: int) -> float:
+    """返回循环使用的合法 ``k``，避免任务数增大后越界被 API 判 400。"""
+    k = _K_VALUES[index % len(_K_VALUES)]
+    if not K_MIN <= k <= K_MAX:  # pragma: no cover - 常量表自身已保证
+        raise ConcurrencyError(f"生成的 k={k} 超出 /run 合法区间 {K_MIN}~{K_MAX}")
+    return k
+
+
 def build_tasks(codes: Sequence[str], task_count: int = DEFAULT_TASKS) -> list[dict[str, Any]]:
     """构造单次回测任务；同一代码可传不同 ``k`` 值，避免依赖多个缓存标的。"""
     if not codes:
@@ -179,11 +197,23 @@ def build_tasks(codes: Sequence[str], task_count: int = DEFAULT_TASKS) -> list[d
     return [
         {
             "code": codes[index % len(codes)],
-            "k": round(0.5 + 0.1 * index, 2),
+            "k": _task_k(index),
             "stop_loss_pct": 5.0,
         }
         for index in range(task_count)
     ]
+
+
+def _failed_result(exc: Exception) -> RunResult:
+    """把并发阶段异常收敛成单个失败结果，而不是误判为前置失败。"""
+    return RunResult(
+        status_code=0,
+        ok=False,
+        payload={
+            "ok": False,
+            "error": {"code": "REQUEST_FAILED", "message": str(exc)},
+        },
+    )
 
 
 def run_concurrently(
@@ -202,17 +232,22 @@ def run_concurrently(
         raise ConcurrencyError("workers 必须 >= 1")
 
     def submit(payload: Mapping[str, Any]) -> RunResult:
-        response = post_with_backoff(
-            f"{base_url}/backtest5m/run",
-            dict(payload),
-            attempts=attempts,
-            timeout=timeout,
-            session=session,
-            sleep=sleep,
-            jitter=jitter,
-        )
-        status = int(getattr(response, "status_code", 0) or 0)
-        payload_obj = _body(response)
+        try:
+            response = post_with_backoff(
+                f"{base_url}/backtest5m/run",
+                dict(payload),
+                attempts=attempts,
+                timeout=timeout,
+                session=session,
+                sleep=sleep,
+                jitter=jitter,
+            )
+            status = int(getattr(response, "status_code", 0) or 0)
+            payload_obj = _body(response)
+        except (requests.RequestException, ConcurrencyError) as exc:
+            # 请求已经进入并发阶段；连接拒绝/超时/非法 JSON 应计入失败数，
+            # 由 main 返回 2，而不是落到前置失败分支返回 1。
+            return _failed_result(exc)
         return RunResult(
             status_code=status,
             ok=200 <= status < 300 and bool(payload_obj.get("ok")),
@@ -223,7 +258,10 @@ def run_concurrently(
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(submit, task) for task in tasks]
         for future in as_completed(futures):
-            results.append(future.result())
+            try:
+                results.append(future.result())
+            except (requests.RequestException, ConcurrencyError) as exc:
+                results.append(_failed_result(exc))
     return results
 
 
@@ -302,7 +340,11 @@ def main(
 
     failed = [result for result in results if not result.ok]
     for result in results:
-        print(f"HTTP {result.status_code} ok={result.ok}")
+        detail = ""
+        error = result.payload.get("error")
+        if isinstance(error, Mapping):
+            detail = f" {error.get('code', '')}: {error.get('message', '')}".rstrip()
+        print(f"HTTP {result.status_code} ok={result.ok}{detail}")
     if failed:
         print(f"FAIL: {len(failed)}/{len(results)} 个并发请求失败", file=sys.stderr)
         return 2

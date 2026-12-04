@@ -207,10 +207,28 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 ```
 
 返回 `{code,bars_5m,bars_daily,start,end}`；字段名固定为 `bars_5m` / `bars_daily`，
-**不是**单数 `bars`（`bars` 仅指缓存 SQLite 的 `bars` 表）。之后 `/run` 可直接读取缓存。
-该接口**不会**被独立回测页或 CLI 自动调用；页面/`/run` 在缓存缺失时直接失败并
-列出已有缓存代码，由运维显式决定是否补数。对应地，`/run` 不会自动下载。
-响应字段与 200/400/503 边界由 `tests/api/test_backtest5m_ensure_contract.py` 离线锁定。
+**不是**单数 `bars`（`bars` 仅指缓存 SQLite 的 `bars` 表）。`code` 入参可写裸代码
+`600000`、`sh.600000` 或 `600000.SH`，服务端统一归一化为 BaoStock 风格（沪市 `sh.`、
+深市 `sz.`）；响应 `data.code` 始终是带交易所前缀的归一化格式，调用方不要假设它等于
+请求里的裸代码。仅支持沪深证券，其他市场或非法代码在补数前返回 400 `INVALID_ARGUMENT`。
+
+成功样例（`bars_5m >= 2000`）：
+
+```json
+{"ok":true,"data":{"code":"sh.600000","bars_5m":25712,"bars_daily":596,"start":"2024-08-12","end":"2026-11-25"}}
+```
+
+`start` / `end` 为首/末根 5 分钟 bar 的 `trading_day`（`YYYY-MM-DD`）。以下边界由
+`tests/api/test_backtest5m_ensure_contract.py` 离线锁定：
+
+| 状态 | 触发条件 | `error.code` |
+|---|---|---|
+| 200 | 归一化成功且 `bars_5m >= 2000` | — |
+| 400 | 代码非法/非沪深，或进程内补数锁已被占用 | `INVALID_ARGUMENT` |
+| 503 | 数据源无数据/网络不可用，或 `bars_5m < 2000` | `DATA_UNAVAILABLE` |
+
+之后 `/run` 可直接读取缓存。该接口**不会**被独立回测页或 CLI 自动调用；页面/`/run`
+在缓存缺失时直接失败并列出已有缓存代码，由运维显式决定是否补数。对应地，`/run` 不会自动下载。
 
 `ensure` 在应用进程内用 `threading.Lock`（`api/routers/backtest.py::_ENSURE_LOCK`）互斥：
 同一时刻只允许 1 个补数任务，重复请求返回 400 `INVALID_ARGUMENT`，message 为
@@ -219,9 +237,12 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 
 空库冷启动的并发验证可运行 `python scripts/verify_concurrency.py --workers 4 --tasks 6`：
 脚本先读 `/backtest5m/options`，`codes` 为空时串行调用一次 `ensure`；`ensure` 返回
-非 2xx（含 503 `DATA_UNAVAILABLE`）时退出码为 1 且不发起 `/run`，全部并发请求成功
-退出码为 0，任一 `/run` 失败退出码为 2。离线单测见
-`tests/scripts/test_verify_concurrency.py`。
+非 2xx（含 503 `DATA_UNAVAILABLE`）时退出码为 1 且不发起 `/run`。进入并发阶段后，
+全部 `/run` 成功退出码为 0；任一 `/run` 非 2xx、返回非法 JSON、或在并发中途抛出
+`requests.RequestException`（连接拒绝/超时等）均退出码为 2，不会被误判为前置失败。
+脚本生成的 `k` 循环落在 `/backtest5m/run` 的合法区间 `0.05 ~ 5.0`（默认
+`0.5, 0.6, ...`，每 46 个任务循环一次），避免任务数增大后被 API 判 400。
+离线单测见 `tests/scripts/test_verify_concurrency.py`。
 
 ### `POST /backtest5m/plateau`
 
