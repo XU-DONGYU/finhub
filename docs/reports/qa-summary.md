@@ -172,3 +172,63 @@ e3839a2f83197b239313cbc7fc5e30739fe63905 Merge pull request #47 from XU-DONGYU/f
 4. **PRD 未覆盖 CI 授权模型（P2-2）**：本 PR 的 `scope: infra` 由
    `docs/technical/ARCHITECTURE.md` §10.4 独立治理，PRD §2 不覆盖；需 PM 在 PRD
    中补充“研发流程自动化 AC”或书面声明豁免。
+
+---
+
+## PR #60 — `fix(backtest5m): options 空缓存时给出可复制的补数命令与路径示例`
+
+**结论**：QA 第 1/3 轮打回的 3 个阻塞项（不可读语义不可测、只读无副作用断言不完整、
+未验证 options 不触发 ensure）已全部修复；新增 7 个用例，`backtest5m/router.py` 全量
+行覆盖率由 92% 提升到 94%，未修改门禁或覆盖率阈值。
+
+### 返工处理
+
+| QA 项 | 处理 |
+|---|---|
+| 问题 1：不可读态语义未固化 | 新增机器可读字段 `cache_status`：`ready` / `empty` / `missing` / `unreadable`；`missing` 与 `unreadable` 不再合并，`API_SPEC.md` 给出判定表并明确前端按字段而非 `message` 文本降级；两者继续共用 `cache_available=false` 兼容旧客户端 |
+| 问题 2：无副作用断言不完整 | 新增可读空缓存 mtime/size 不变、不可读缓存字节不变两条用例，并额外断言不产生 `-journal`/`-wal`/`-shm` 旁路文件 |
+| 问题 3：未验证 options 不触发 ensure | 新增 `test_options_never_calls_ensure`：猴子补丁替换 `ensure_router.ensure`，断言调用列表为空且缓存文件未创建 |
+| 建议 1：文案断言过脆 | 改用「关键片段 + `router._ENSURE_EXAMPLE`」断言，避免测试与实现的空格/引号双写漂移 |
+| 建议 2：前缀分支未测 | 参数化覆盖 error 已含「缓存不存在」、不含关键词、error 为空三种分支 |
+| 建议 3：覆盖率 | 全量 `pytest --cov=finhub.backtest5m.router` 由 92% 升至 94%，见下表 |
+
+### 测试文件清单
+
+| 文件 | 用例数 | 覆盖点 |
+|---|---:|---|
+| `tests/test_backtest5m_no_cache.py` | 11 | missing/empty/unreadable/ready 状态、恢复文案、路径、只读无副作用、options 不调用 ensure、`_cache_error_message` 前缀分支、未缓存代码回显 |
+| `tests/test_backtest5m_router.py` | 原有 | 正常缓存响应新增 `cache_status=ready` 断言 |
+
+新增 7 个用例（4 个空态/副作用/ensure + 3 个前缀参数化），全量收集数 703 → 710。
+
+### 覆盖率（`pytest --cov=finhub.backtest5m.router --cov-branch`，全量测试）
+
+```text
+改动前（PR #60 第 1 轮 HEAD）:
+Name                              Stmts   Miss Branch BrPart  Cover
+src/finhub/backtest5m/router.py     144     11     14      1    92%
+
+返工后:
+Name                              Stmts   Miss Branch BrPart  Cover
+src/finhub/backtest5m/router.py     150      9     18      1    94%
+```
+
+新增的 `_cache_recovery_hint` / `_cache_error_message` / `_empty_codes_message` /
+`_cache_state` 均被用例覆盖；剩余未覆盖行集中在既有 `plateau` / `optimize` / `report`
+错误分支，不属于本 Issue 变更。覆盖率高于改动前基线，未降低阈值。
+
+### 回归验证
+
+```text
+$ python -m compileall -q src tests
+PASS
+
+$ python -m pytest -q
+710 collected, 709 passed, 1 skipped
+
+$ python -m pytest -q tests/test_backtest5m_no_cache.py tests/test_backtest5m_router.py
+20 passed
+```
+
+- `docs/technical/API_SPEC.md`、`docs/technical/backtest5m.md` 已同步 `cache_status` 契约。
+- 未修改 `.github/workflows/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。

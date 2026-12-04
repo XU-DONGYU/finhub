@@ -267,17 +267,22 @@ curl http://127.0.0.1:8200/api/v1/backtest5m/options
       }
     },
     "cache_available": true,
+    "cache_status": "ready",
     "cache_path": "/path/to/intraday.sqlite3",
     "message": null
   }
 }
 ```
 
-缓存缺失/不可读时仍返回 200，`codes=[]`、`cache_available=false`、`message` 保留
-「缓存不存在」并给出 `FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3` 示例与可复制的
-`/api/v1/backtest5m/ensure` 串行补数命令；缓存可读但无达标标的时同样返回 200 与
-`codes=[]`，`message` 保留「没有 5 分钟」并附带相同示例。该接口只读探测，不创建
-缓存文件、不触发下载，方便前端降级。
+`cache_status` 为机器可读状态，取值 `ready` / `empty` / `missing` / `unreadable`：
+`missing` 表示探测路径不存在，`unreadable` 表示文件存在但只读探测失败（非 SQLite、
+缺 `bars` 表/字段、权限或 I/O 错误），两者**不合并**；前端应据此区分「配置缓存路径」
+与「重建损坏缓存」，同时继续用 `cache_available=false` 兼容旧客户端。缓存缺失/不可读时
+仍返回 200、`codes=[]`、`cache_available=false`、`message` 保留「缓存不存在」并给出
+`FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3` 示例与可复制的
+`/api/v1/backtest5m/ensure` 串行补数命令；缓存可读但无达标标的时 `cache_status=empty`，
+同样返回 200 与 `codes=[]`，`message` 保留「没有 5 分钟」并附带相同示例。该接口只读
+探测，不创建/改写缓存文件、不产生 SQLite 旁路文件、不触发下载，方便前端降级。
 
 ### 6.2 单次回测
 

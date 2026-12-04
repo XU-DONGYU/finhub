@@ -121,21 +121,33 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 返回可用代码、缓存覆盖区间、5m/日线 bar 数、默认参数与限制说明：
 
 ```json
-{"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true}}
+{"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true,"cache_status":"ready"}}
 ```
 
-缓存缺失/不可读或没有达到 `min_bars_5m=2000` 的标的时，`codes=[]`、HTTP 仍为 200。
+`cache_status` 是稳定的机器可读缓存状态，`cache_available` 仅为兼容旧客户端的布尔字段：
+
+| `cache_status` | 判定 | `cache_available` | `message` |
+|---|---|---|---|
+| `ready` | 缓存可读且至少 1 个标的达到 `min_bars_5m=2000` | `true` | `null` |
+| `empty` | 缓存可读，但没有达标标的 | `true` | 含「没有 5 分钟」+ 恢复示例 |
+| `missing` | 探测路径不存在 | `false` | 含「缓存不存在」+ 恢复示例 |
+| `unreadable` | 文件存在但只读探测失败（非 SQLite、缺 `bars` 表/字段、权限或 I/O 错误） | `false` | 含「缓存不存在或不可读」+ 底层原因 + 恢复示例 |
+
+产品决策：`missing` 与 `unreadable` **不合并**。前端应按 `cache_status` 区分「提示配置
+缓存路径」与「提示重建损坏缓存」，不要依赖 `message` 文本；两者仍共用
+`cache_available=false` 以兼容旧客户端。缓存缺失/不可读或没有达到
+`min_bars_5m=2000` 的标的时，`codes=[]`、HTTP 仍为 200。
 `message` 除说明原因与当前探测路径外，必须给出可直接复制执行的恢复步骤：
 
 - 环境变量路径示例：`FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3`；
 - 串行补数请求示例：
   `curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/ensure -H "Content-Type: application/json" -d '{"code":"600000"}'`。
 
-其中缓存文件不存在或不可读时 `cache_available=false`，`message` 保留「缓存不存在」
-关键提示；缓存可读但没有达标标的时 `cache_available=true`，`message` 保留
-「没有 5 分钟」关键提示。两种空态都只做本地只读探测：不创建缓存文件、不触发任何
-下载；补数必须由用户/运维显式调用 `/backtest5m/ensure`，并应逐个标的串行执行，
-避免并发补数冲突。空 `codes` 只表示本地缓存为空，不表示「市场上没有可回测标的」。
+`missing`/`unreadable` 保留「缓存不存在」关键提示；`empty` 保留「没有 5 分钟」关键
+提示。三种空态都只做本地只读探测：不创建缓存文件、不改写缓存、不产生
+`-journal`/`-wal`/`-shm` 旁路文件，也不触发任何下载；补数必须由用户/运维显式调用
+`/backtest5m/ensure`，并应逐个标的串行执行，避免并发补数冲突。空 `codes` 只表示
+本地缓存为空，不表示「市场上没有可回测标的」。
 
 ### `POST /backtest5m/run`
 

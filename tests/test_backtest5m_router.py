@@ -42,6 +42,7 @@ def test_options_endpoint_lists_cached_codes(client):
     assert payload["ok"] is True
     data_payload = payload["data"]
     assert data_payload["cache_available"] is True
+    assert data_payload["cache_status"] == "ready"
     codes = data_payload["codes"]
     assert len(codes) == 1
     item = codes[0]

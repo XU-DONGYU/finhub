@@ -65,6 +65,21 @@ def _empty_codes_message(cache_path: str) -> str:
     )
 
 
+def _cache_state(
+    status: dict[str, Any], *, probe_ok: bool = True, has_codes: bool = False
+) -> str:
+    """返回机器可读缓存状态：``missing`` / ``unreadable`` / ``empty`` / ``ready``。
+
+    ``missing`` 与 ``unreadable`` 不合并：前端可据此区分「配置缓存路径」与
+    「重建损坏缓存」。两者仍共用 ``cache_available=false`` 与恢复提示。
+    """
+    if not status.get("exists"):
+        return "missing"
+    if not probe_ok or status.get("error"):
+        return "unreadable"
+    return "ready" if has_codes else "empty"
+
+
 class _CommonRequest(BaseModel):
     """单次回测 / 参数高原 / 参数搜索共用的参数与边界。
 
@@ -177,6 +192,7 @@ def options() -> dict:
                 "codes": [],
                 "defaults": defaults,
                 "cache_available": False,
+                "cache_status": _cache_state(status, probe_ok=False),
                 "cache_path": status["path"],
                 "message": _cache_error_message(status),
             },
@@ -190,6 +206,7 @@ def options() -> dict:
                 "codes": [],
                 "defaults": defaults,
                 "cache_available": False,
+                "cache_status": _cache_state(status, probe_ok=False),
                 "cache_path": status["path"],
                 "message": _cache_error_message(
                     {
@@ -208,6 +225,7 @@ def options() -> dict:
             "codes": codes,
             "defaults": defaults,
             "cache_available": bool(status["exists"] and not status["error"]),
+            "cache_status": _cache_state(status, has_codes=bool(codes)),
             "cache_path": status["path"],
             "message": message,
         },
