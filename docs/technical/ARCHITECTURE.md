@@ -167,9 +167,10 @@ finhub/
   `DATA_UNAVAILABLE`(503)，而是返回 HTTP 200 的结构化空态：`has_sync=false`、`date=null`、
   `dates/forces/clues/etf_items/dragon_items` 为空数组、`series` 保持空数组与四个主力的空
   序列，静态 `definitions` 仍保留。任一数据存在时返回 `has_sync=true` 与原有驾驶舱内容。
+  `has_data` 为同源同值的兼容别名（Issue #76 契约），两字段同时返回，避免客户端二选一。
   前端 `#/track` 据此渲染「尚未同步主力追踪数据」空态及 `#/ops`「主力追踪同步」入口，
-  真正的读库/上游异常才走错误态。该口径与筛选页 `has_run` 一致：空库不等于业务结论
-  （「没有数据」不是「没有主力资金」）。
+  并提示可运行 `python -m finhub.cli sync track`；真正的读库/上游异常才走错误态。
+  该口径与筛选页 `has_run` 一致：空库不等于业务结论（「没有数据」不是「没有主力资金」）。
 - API 单位：为兼容旧 screener 契约，`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
 - 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。
