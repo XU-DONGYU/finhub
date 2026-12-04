@@ -40,3 +40,7 @@
 - [x] 修复 `finhub.cli sync` 子命令调用已失效函数导致的崩溃，补齐 CLI 同步测试（#75，PR #87）；
   证据：`tests/test_cli_sync.py::test_sync_screen_uses_live_bars_and_run_screen`、
   `tests/cli/test_cli_sync_contract.py::test_cli_sync_screen_exit_zero`
+
+## Sprint 5 (离线冷启动与空态真实性)
+- [ ] `weekly-notify` 空库下数据源状态区分「尚未同步」与「全部正常」（父单 #98，子单 #107）
+- [ ] 新增 `scripts/seed_offline_demo.py` 一键生成离线演示库，打通无外网三场景与并发复现（父单 #98，子单 #108）
