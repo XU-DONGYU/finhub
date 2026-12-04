@@ -35,6 +35,19 @@ def test_request_defaults_match_service_defaults():
         assert actual == expected
 
 
+def test_price_limit_defaults_to_instrument_auto():
+    """三个请求模型不传 price_limit_pct 时为 None，由 service 按标的推导。"""
+    for request_cls in (
+        router.RunRequest,
+        router.PlateauRequest,
+        router.OptimizeRequest,
+        router.ReportRequest,
+    ):
+        assert request_cls(code="300001").price_limit_pct is None
+        assert request_cls(code="300001", price_limit_pct=0).price_limit_pct == 0
+        assert request_cls(code="300001", price_limit_pct=19.9).price_limit_pct == 19.9
+
+
 def test_options_endpoint_lists_cached_codes(client):
     response = client.get("/api/v1/backtest5m/options")
     assert response.status_code == 200
@@ -57,6 +70,8 @@ def test_options_endpoint_lists_cached_codes(client):
         assert key in defaults
     assert defaults["min_bars_5m"] == 2000
     assert defaults["max_positions"] >= 1
+    assert defaults["price_limit_pct"] is None
+    assert defaults["plateau"]["price_limit_pct"] is None
     assert len(defaults["plateau"]["stop_losses"]) == 4
     assert defaults["plateau"]["primary_metric"] in {
         "total_return_pct", "sharpe", "calmar", "annual_pct",
@@ -96,6 +111,8 @@ def test_run_endpoint_returns_full_payload(client):
     result = payload["data"]
     assert set(result) == {"context", "config", "summary", "equity", "trades"}
     assert result["context"]["code"] == "sh.600000"
+    assert result["context"]["price_limit_pct"] == 9.9
+    assert result["config"]["price_limit_pct"] == 9.9
     assert result["context"]["lookahead_free"] is True
     assert result["summary"]["trade_count"] >= 1
     assert len(result["equity"]) == result["context"]["trading_days"]
@@ -147,6 +164,7 @@ def test_plateau_endpoint_returns_cells_and_locked(client):
     assert len(result["folds"]) == 6
     assert result["locked"]["blind"] is not None
     assert result["summary"]["lookahead_free"] is True
+    assert result["config"]["price_limit_pct"] == 9.9
     assert result["data_snapshot"]["source"] == "sqlite"
     cell = result["cells"][0]
     assert {"k", "stop_loss", "plateau_score", "metrics"} <= set(cell)
@@ -181,6 +199,7 @@ def test_optimize_endpoint_returns_search_and_oos(client):
     assert result["best"]["params"]["stop_loss"] in {0.0, 3.0}
     assert "oos_metrics" in result["best"]
     assert result["summary"]["lookahead_free"] is True
+    assert result["config"]["price_limit_pct"] == 9.9
     assert result["summary"]["in_sample_days"] + result["summary"]["oos_days"] == 60
 
 

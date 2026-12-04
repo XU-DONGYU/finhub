@@ -80,7 +80,9 @@ class _CommonRequest(BaseModel):
     # 百分比口径：0 表示关闭该规则，不是「必须有涨跌停/滑点」。
     slippage_pct: float = Field(0.05, ge=0.0, le=10.0)
     max_positions: int = Field(8, ge=0)
-    price_limit_pct: float = Field(9.9, ge=0.0, le=50.0)
+    # None = 按标的板块自动推导（主板 9.9% / 创业板、科创板、可转债 19.9% /
+    # 北交所 29.9%）；0 保留为「关闭涨跌停规则」的合法显式值。
+    price_limit_pct: float | None = Field(None, ge=0.0, le=50.0)
     stamp_tax_pct: float | None = Field(None, ge=0.0, le=1.0)
     transfer_fee_pct: float | None = Field(None, ge=0.0, le=1.0)
     lower: float | None = Field(None, ge=0.001)

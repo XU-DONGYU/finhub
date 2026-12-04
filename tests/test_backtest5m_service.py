@@ -316,12 +316,83 @@ def test_plateau_tpe_mode_is_sparse_and_speeds_up(tmp_path, monkeypatch):
         for cell in result["cells"]
     )
 
-def test_default_params_price_limit_and_plateau_sampler():
+def test_default_params_price_limit_is_auto_and_plateau_sampler():
     run_cfg = service.resolve_run_params({})
-    assert run_cfg["price_limit_pct"] == 9.9
+    assert run_cfg["price_limit_pct"] is None
     plateau_cfg = service.resolve_plateau_params({})
-    assert plateau_cfg["price_limit_pct"] == 9.9
+    assert plateau_cfg["price_limit_pct"] is None
     assert plateau_cfg["sampler"] == "tpe"
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("sh.600000", 9.9),
+        ("sz.000001", 9.9),
+        ("sh.510300", 9.9),
+        ("sz.300001", 19.9),
+        ("sh.688001", 19.9),
+        ("sh.588000", 19.9),
+        ("sh.113050", 19.9),
+        ("sh.118061", 19.9),
+    ],
+)
+def test_run_single_auto_price_limit_by_instrument(tmp_path, monkeypatch, code, expected):
+    """未指定 price_limit_pct 时按标的板块自动使用 default_limit_pct。"""
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3", code=code)
+    _use(monkeypatch, db)
+    result = service.run_single(code)
+    assert result["context"]["price_limit_pct"] == expected
+    assert result["config"]["price_limit_pct"] == expected
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("sh.600000", 9.9),
+        ("sz.000001", 9.9),
+        ("sh.510300", 9.9),
+        ("sz.300001", 19.9),
+        ("sh.688001", 19.9),
+        ("sh.588000", 19.9),
+        ("sh.113050", 19.9),
+        ("sh.118061", 19.9),
+        ("bj.430001", 29.9),
+        ("bj.830001", 29.9),
+        ("bj.920001", 29.9),
+    ],
+)
+def test_effective_trade_rules_use_instrument_limit_when_unspecified(code, expected):
+    """北交所等暂无 5m 缓存的标的也应能正确推导交易规则。"""
+    config = service.resolve_run_params({})
+    rules = service._effective_trade_rules(code, config)
+    assert rules["default_limit_pct"] == expected
+    assert rules["price_limit_pct"] == expected
+
+
+def test_effective_trade_rules_respect_explicit_override():
+    config = service.resolve_run_params({"price_limit_pct": 0})
+    assert service._effective_trade_rules("sz.300001", config)["price_limit_pct"] == 0.0
+
+    config = service.resolve_run_params({"price_limit_pct": 12.5})
+    assert service._effective_trade_rules("sz.300001", config)["price_limit_pct"] == 12.5
+
+
+def test_run_single_explicit_price_limit_overrides_instrument(tmp_path, monkeypatch):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3", code="sz.300001")
+    _use(monkeypatch, db)
+    result = service.run_single("sz.300001", {"price_limit_pct": 12.5})
+    assert result["context"]["price_limit_pct"] == 12.5
+    assert result["config"]["price_limit_pct"] == 12.5
+
+
+def test_run_single_zero_price_limit_stays_disabled(tmp_path, monkeypatch):
+    """显式 0 = 关闭涨跌停判断，不能被标的默认阈值覆盖。"""
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3", code="sz.300001")
+    _use(monkeypatch, db)
+    result = service.run_single("sz.300001", {"price_limit_pct": 0})
+    assert result["context"]["price_limit_pct"] == 0.0
+    assert result["config"]["price_limit_pct"] == 0.0
 
 
 def test_run_single_uses_quantstats_metrics_when_available(tmp_path, monkeypatch):

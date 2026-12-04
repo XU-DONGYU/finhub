@@ -218,7 +218,7 @@ def test_business_invalid_argument_keeps_detail(client):
     ("stop_loss_pct", 50.1, "破网止损比例"),
     ("slippage_pct", -0.1, "滑点比例"),
     ("slippage_pct", 10.1, "滑点比例"),
-    # price_limit_pct 是百分比（默认 9.9），不是 0~1 小数；0 表示关闭。
+    # price_limit_pct 是百分比（未传=None 按标的自动），不是 0~1 小数；0 表示关闭。
     ("price_limit_pct", -0.1, "涨跌停比例"),
     ("price_limit_pct", 50.1, "涨跌停比例"),
     ("stamp_tax_pct", -1, "印花税比例"),

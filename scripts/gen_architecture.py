@@ -208,7 +208,7 @@ def build() -> str:
     # ---------------------------------------------------------- 页脚
     s.text(40, 850, "依赖方向：web → api → services → core → 适配层 / 解析层 → 数据层；backtest5m 独立成包，只经 data.py 只读缓存。", size=11.5, fill=MUTED)
     s.text(40, 872, "青色 = 近期新增/增强能力（东方财富 provider、optuna TPE、quantstats 报告、规则自检）。", size=11.5, fill=MUTED)
-    s.text(40, 894, "口径：A 股 T+1；佣金最低 5 元；卖出印花税 0.05%；涨跌停按一字板（默认 9.9%）；summary 优先 quantstats（252 日），缺包回退 243 日。", size=11.5, fill=MUTED)
+    s.text(40, 894, "口径：A 股 T+1；佣金最低 5 元；卖出印花税 0.05%；涨跌停按一字板（未指定时按标的板块自动，主板 9.9%/创业板等 19.9%/北交所 29.9%）；summary 优先 quantstats（252 日），缺包回退 243 日。", size=11.5, fill=MUTED)
     return s.render()
 
 

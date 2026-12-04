@@ -38,7 +38,9 @@ DEFAULT_RUN_PARAMS: dict[str, Any] = {
     "stop_loss_pct": 5.0,
     "max_positions": 8,
     "slippage_pct": 0.05,
-    "price_limit_pct": 9.9,
+    # None 表示按标的代码自动推导（主板 9.9% / 创业板与科创板 19.9% /
+    # 北交所 29.9% / 可转债 19.9%）；显式传 0 表示关闭涨跌停判断。
+    "price_limit_pct": None,
 }
 
 DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
@@ -56,7 +58,7 @@ DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
     "primary_metric": "total_return_pct",
     "slippage_pct": 0.05,
     "max_positions": 8,
-    "price_limit_pct": 9.9,
+    "price_limit_pct": None,
     "sampler": "tpe",
     "n_trials": 24,
     "seed": 42,
@@ -225,9 +227,9 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
         "max_positions": _integer(
             params, "max_positions", default_max_pos, minimum=0
         ),
-        "price_limit_pct": _number(
-            params, "price_limit_pct", DEFAULT_RUN_PARAMS["price_limit_pct"],
-            minimum=0.0, maximum=50.0,
+        # None/空串 = 按标的代码自动推导；0 是关闭规则的合法显式值。
+        "price_limit_pct": _optional_number(
+            params, "price_limit_pct", minimum=0.0, maximum=50.0
         ),
         "stamp_tax_pct": _optional_number(params, "stamp_tax_pct", minimum=0.0, maximum=1.0),
         "transfer_fee_pct": _optional_number(params, "transfer_fee_pct", minimum=0.0, maximum=1.0),
@@ -494,12 +496,25 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
 
 
 def _effective_trade_rules(code: str, config: Mapping[str, Any]) -> dict[str, Any]:
+    """合并标的默认规则与用户显式覆盖，并解析最终涨跌停阈值。"""
     rules = _instrument_trade_rules(code)
     if config.get("stamp_tax_pct") is not None:
         rules["stamp_tax_rate"] = float(config["stamp_tax_pct"]) / 100.0
     if config.get("transfer_fee_pct") is not None:
         rules["transfer_fee_pct"] = float(config["transfer_fee_pct"])
+    configured_limit = config.get("price_limit_pct")
+    # 未指定（None）时按标的板块自动推导；显式 0 仍表示关闭，不能被默认值覆盖。
+    rules["price_limit_pct"] = float(
+        rules["default_limit_pct"] if configured_limit is None else configured_limit
+    )
     return rules
+
+
+def _apply_resolved_trade_rules(
+    config: dict[str, Any], trade_rules: Mapping[str, Any]
+) -> None:
+    """把按标的解析后的涨跌停阈值写回配置，供回测与响应复用。"""
+    config["price_limit_pct"] = float(trade_rules["price_limit_pct"])
 
 
 def _build_grid_for(
@@ -696,6 +711,7 @@ def run_single(
         )
 
     trade_rules = _effective_trade_rules(normalized, config)
+    _apply_resolved_trade_rules(config, trade_rules)
     grid_dict = _build_grid_for(
         daily_context,
         capital=config["capital"],
@@ -978,6 +994,7 @@ def run_plateau(
         code, start=config["start"], end=config["end"], path=path
     )
     trade_rules = _effective_trade_rules(normalized, config)
+    _apply_resolved_trade_rules(config, trade_rules)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
     total_days = len(days)
@@ -1464,6 +1481,7 @@ def run_optimize(
         code, start=config["start"], end=config["end"], path=path
     )
     trade_rules = _effective_trade_rules(normalized, config)
+    _apply_resolved_trade_rules(config, trade_rules)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
     total_days = len(days)
