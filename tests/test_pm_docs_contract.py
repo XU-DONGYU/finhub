@@ -60,6 +60,20 @@ def test_user_guide_transfer_fee_uses_per_side_wording():
     assert "单边按成交额的 0.001%" not in text
 
 
+def test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable():
+    """拆单口径必须留下可被 CI 机械核对的判据，避免只靠主观「范围收敛」。"""
+    text = _read(ROOT / ".agents" / "prompts" / "pm.md")
+
+    assert "1-2 个核心文件" not in text
+    assert "AC 上限 ≤ 5 条" in text
+    assert "tests/...::test_..." in text
+    assert "人工：" in text
+    assert "跨层必列测试清单" in text
+    assert "测试文件" in text
+    assert "回归影响面" in text
+    assert "不得打 `ready-for-dev`" in text
+
+
 def test_technical_docs_min_oos_and_transfer_fee_are_aligned():
     for name in (
         "backtest5m.md",
