@@ -1,4 +1,6 @@
-"""QA 要求：冲突解决后所有文件不得残留 Git 冲突标记。"""
+"""QA 要求：冲突解决后所有文件不得残留 Git 冲突标记。
+
+PR #82 保留该回归文件以复核 PR #73 的覆盖。"""
 from __future__ import annotations
 
 import pytest

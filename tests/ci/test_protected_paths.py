@@ -165,3 +165,10 @@ def test_unicode_paths_are_nfc_normalized() -> None:
     assert normalize_repo_path(nfd) == "src/café.py"
     assert is_protected_path(nfd) is False
     assert is_protected_path(unicodedata.normalize("NFD", "AGENTS.md")) is True
+
+
+def test_nfd_cafe_not_protected() -> None:
+    """QA P1-A：NFD 形式的普通路径不得被误判为受保护路径。"""
+    nfd = unicodedata.normalize("NFD", "src/café.py")
+    assert normalize_repo_path(nfd) == "src/café.py"
+    assert is_protected_path(nfd) is False

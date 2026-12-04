@@ -285,7 +285,7 @@ $ python -m compileall -q src tests
 (无输出，PASS)
 
 $ python -m pytest -q tests/ci
-129 passed
+131 passed
 
 $ python -m pytest -q
 全绿
@@ -301,3 +301,28 @@ $ python -m pytest -q
    完整 diff 或直接查看 `tests/ci/`。
 3. **dsh RC 版本**：`0.2.2-rc.5` 是当前 npm `latest`，生产接线前需复核是否已
    发布 stable 并同步更新常量、文档与测试。
+
+---
+
+## PR #82 — `fix(ci): address QA round 1 real findings`
+
+关联并关闭 Issue #81。本 PR 只处理 PR #73 QA 中可复现的真实问题，不修改
+`.github/`，也不为迁就 QA 输入截断而删减实现。
+
+| QA 项 | 修复 | 用例 |
+|---|---|---|
+| P0-A `**kwargs` 漏报 | `**kwargs` 不再视为覆盖必需参数，缺失必需参数仍报 `call-arity` | `test_kwargs_does_not_cover_required_positional` |
+| P0-B staticmethod 口径 | `_is_staticmethod` 显式识别 `@staticmethod`，按无 `self` 的普通函数检查参数数量 | `test_staticmethod_arity_is_checked` / `test_staticmethod_valid_call_passes` |
+| P1-A NFD 误判 | 补 `is_protected_path` 对 NFD `src/café.py` 的负向用例 | `test_nfd_cafe_not_protected` |
+| P1-2 反向用例 | 同名多签名全部不兼容时必须报错 | `test_multi_signature_all_incompatible_reports` |
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -q tests/ci
+131 passed
+
+$ python -m pytest -q
+全绿
+```

@@ -233,3 +233,17 @@ def test_resolution_accepts_async_and_method_calls() -> None:
         )
         == ()
     )
+
+
+def test_kwargs_does_not_cover_required_positional() -> None:
+    """QA P0-A：**kwargs 只能提供关键字参数，不能放行缺失的必需参数。"""
+    sources = {
+        "src/foo.py": (
+            "def foo(a, *, b):\n"
+            "    return a + b\n\n"
+            "foo(**{'b': 1})\n"
+        )
+    }
+    issues = find_call_arity_issues(sources)
+    assert [issue.code for issue in issues] == ["call-arity"]
+    assert "a" in issues[0].detail

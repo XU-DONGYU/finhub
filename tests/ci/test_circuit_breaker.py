@@ -1,4 +1,6 @@
-"""QA 要求：熔断计数用 label 持久化，评论删除/发送失败都不能重置计数。"""
+"""QA 要求：熔断计数用 label 持久化，评论删除/发送失败都不能重置计数。
+
+PR #82 保留该回归文件以复核 PR #73 的覆盖。"""
 from __future__ import annotations
 
 import pytest

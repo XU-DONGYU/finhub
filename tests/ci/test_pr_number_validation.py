@@ -1,4 +1,6 @@
-"""QA 要求：pr_number 只接受纯数字，拒绝命令注入/空串。"""
+"""QA 要求：pr_number 只接受纯数字，拒绝命令注入/空串。
+
+PR #82 保留该回归文件以复核 PR #73 的覆盖。"""
 from __future__ import annotations
 
 import pytest

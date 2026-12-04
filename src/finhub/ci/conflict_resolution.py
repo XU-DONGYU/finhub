@@ -216,8 +216,8 @@ def _signature_from_node(
     positional_nodes = list(args.posonlyargs) + list(args.args)
     if is_method:
         if _is_staticmethod(node):
-            # staticmethod 没有隐式 self/cls，按普通函数签名检查参数数量。
-            # 之前直接跳过会导致 ``A.bar(1, 2)`` 这类漏报。
+            # staticmethod 没有隐式 self/cls，按普通函数签名检查参数数量；
+            # 整体跳过会漏报 ``A.bar(1, 2)``（QA P1-1 / P0-B）。
             pass
         elif positional_nodes and positional_nodes[0].arg in ("self", "cls"):
             positional_nodes = positional_nodes[1:]
@@ -293,10 +293,6 @@ def _arity_issue(
     keyword_names = {
         keyword.arg for keyword in node.keywords if keyword.arg is not None
     }
-    has_double_star = any(keyword.arg is None for keyword in node.keywords)
-    if has_double_star:
-        # 实参集合无法静态确定，保守放行（_call_is_dynamic 通常已提前跳过）。
-        return None
     arg_count = len(node.args)
     failures: list[str] = []
     for signature in signatures:
@@ -306,6 +302,8 @@ def _arity_issue(
                 f"实际传入 {arg_count} 个"
             )
             continue
+        # ``**kwargs`` 只能提供关键字参数，且运行期键集合不可静态得知；
+        # 不能据此放行缺失的必需参数（QA P0-A，fail-closed）。
         covered = set(signature.positional[:arg_count]) | keyword_names
         missing = signature.required - covered
         if not missing:
@@ -336,9 +334,9 @@ def find_call_arity_issues(
 
     只检查同一源码集合内可见的 ``def``/``async def``；不做跨模块导入解析。
     同一函数名存在多个签名时，只要任一签名兼容即不报错，降低误报。带
-    ``*args`` / ``**kwargs`` 的调用跳过；``@staticmethod`` 按无 ``self`` 的
-    普通函数检查参数数量，无法判定隐式首参的方法（非常规命名的
-    ``classmethod`` 等）跳过以免误报。
+    ``*args`` 的调用跳过；``**kwargs`` 不视为覆盖必需参数（fail-closed）；
+    ``@staticmethod`` 按无 ``self`` 的普通函数检查参数数量；无法判定隐式
+    首参的方法（非常规命名的 ``classmethod`` 等）跳过以免误报。
     """
     normalized: dict[str, str] = {}
     for path, text in sources.items():
@@ -379,7 +377,7 @@ def find_call_arity_issues(
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            if _call_is_dynamic(node):
+            if any(isinstance(arg, ast.Starred) for arg in node.args):
                 continue
             resolved = _call_name(node)
             if resolved is None:

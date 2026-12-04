@@ -649,7 +649,8 @@ check_call_regressions=True) -> tuple[ResolutionIssue, ...]`：
 3. **语法**：`.py` 用 `compile()` 检查，报 `syntax-error`。
 4. **调用参数**：`find_call_arity_issues` 收集同文件 `def`/`async def` 签名，
    对 `Name` 调用匹配顶层函数、对 `Attribute` 调用匹配方法；缺少必需参数
-   报 `call-arity`。带 `*args` / `**kwargs` 的调用跳过；`@staticmethod`
+   报 `call-arity`。带 `*args` 的调用跳过；`**kwargs` 不视为覆盖必需参数；
+   `@staticmethod`
    按无 `self` 的普通函数检查（不再整体跳过），无法判定隐式首参的方法
    （非常规命名的 `classmethod`）才跳过。同名多签名只要**任一**签名兼容
    即放行，不会因另一个签名不兼容而误报。
