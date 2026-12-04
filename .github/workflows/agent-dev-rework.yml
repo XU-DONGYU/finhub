@@ -129,6 +129,26 @@ jobs:
           git config user.email "actions@users.noreply.github.com"
           git add -A
           git commit -m "fix(rework): address QA review on PR #${PR_NUM} (round ${NEXT_ROUND})"
-          git push origin "${HEAD_REF}"
+
+          # dsh 跑的这几分钟里，人或其他 workflow 可能又推过同一分支。
+          # 先变基再推；冲突则中止，不用 --force，避免盖掉远端新提交。
+          pushed=0
+          for attempt in 1 2; do
+            git fetch origin "${HEAD_REF}"
+            if ! git rebase "origin/${HEAD_REF}"; then
+              echo "::error::返工提交与远端 ${HEAD_REF} 冲突，已中止 rebase，未覆盖远端。"
+              git rebase --abort || true
+              exit 1
+            fi
+            if git push origin "HEAD:${HEAD_REF}"; then
+              pushed=1
+              break
+            fi
+            echo "[WARN] 第 ${attempt} 次推送被拒绝（fetch 之后远端又有新提交），准备重新变基。"
+          done
+          if [ "${pushed}" -ne 1 ]; then
+            echo "::error::两次变基后仍无法推送 ${HEAD_REF}。"
+            exit 1
+          fi
 
           gh pr comment "${PR_NUM}" --body "$(printf '<!-- [DEV-REWORK] -->\n🔧 **Dev 自动返工完成（第 %s/%s 轮）**：已根据最新 QA 审查意见修复并提交至 `%s`，本地 `pytest` 全绿，等待门禁与 QA 复审。' "${NEXT_ROUND}" "${MAX_FIX_ROUNDS}" "${HEAD_REF}")"
