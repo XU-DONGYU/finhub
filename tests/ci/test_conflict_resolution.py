@@ -160,3 +160,31 @@ def test_resolution_accepts_async_and_method_calls() -> None:
         )
         == ()
     )
+
+
+def test_same_name_multiple_signatures_any_compatible_passes() -> None:
+    """QA P1-2：同名多签名时任一兼容即放行，不能取第一个失败误报。"""
+    sources = {
+        "src/foo.py": (
+            "def foo(a):\n"
+            "    return a\n\n"
+            "def foo(a, b):\n"
+            "    return a + b\n\n"
+            "foo(1)\n"
+        )
+    }
+    assert find_call_arity_issues(sources) == ()
+
+
+def test_staticmethod_arity_not_checked() -> None:
+    """QA P1-1：staticmethod 无 self/cls，当前显式跳过（文档已注明）。"""
+    sources = {
+        "src/foo.py": (
+            "class A:\n"
+            "    @staticmethod\n"
+            "    def bar(x):\n"
+            "        return x\n\n"
+            "A.bar(1, 2)\n"
+        )
+    }
+    assert find_call_arity_issues(sources) == ()

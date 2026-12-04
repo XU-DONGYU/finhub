@@ -585,7 +585,7 @@ python3 scripts/rework_push.py
 
 ## 12. CI 辅助：Dev 冲突解决的可测核心
 
-实现：`src/finhub/ci/conflict_resolution.py`；测试：`tests/ci/`。
+实现：`src/finhub/ci/conflict_resolution.py`；测试：`tests/ci/`。本 PR 关联并关闭 Issue #72。
 
 **接线状态（PR #68 第 1/3 轮返工）**：生产工作流
 `.github/workflows/agent-dev-conflict.yml` 受 `.github/CODEOWNERS` 与仓库宪法
@@ -610,7 +610,8 @@ python3 scripts/rework_push.py
 allowed_paths=None, check_syntax=True, check_call_arity=True,
 check_call_regressions=True) -> tuple[ResolutionIssue, ...]`：
 
-1. **路径**：不可规范化、受保护、不在冲突文件白名单，分别报
+1. **路径**：先做 NFC 归一化（防 NFC/NFD 绕过），再拒绝绝对路径、盘符、
+   反斜杠、`.`/`..`；不可规范化、受保护、不在冲突文件白名单分别报
    `invalid-path` / `protected-path` / `out-of-scope`；重复路径报
    `duplicate-path`。
 2. **标记**：逐行匹配 7 个及以上 `<` / `=` / `>` / `|`，报
@@ -618,8 +619,9 @@ check_call_regressions=True) -> tuple[ResolutionIssue, ...]`：
 3. **语法**：`.py` 用 `compile()` 检查，报 `syntax-error`。
 4. **调用参数**：`find_call_arity_issues` 收集同文件 `def`/`async def` 签名，
    对 `Name` 调用匹配顶层函数、对 `Attribute` 调用匹配方法；缺少必需参数
-   报 `call-arity`。带 `*args` / `**kwargs` 的调用跳过，同名多签名任一兼容
-   即放行。
+   报 `call-arity`。带 `*args` / `**kwargs` 的调用跳过；同名多签名任一兼容
+   即放行。`@staticmethod` 或无 `self`/`cls` 的方法无法判定绑定参数，显式
+   跳过（已知漏报，见 QA P1-1）。
 5. **语义回退**：提供 `before_sources` 时，`find_call_argument_regressions`
    比较同文件同名调用参数个数；解决后变少报 `call-argument-regression`。
    这是启发式兜底：即使新签名给参数默认值、AST 参数检查通过，机械合并丢掉
@@ -669,7 +671,8 @@ git push --force-with-lease origin HEAD:<head_ref>
 
 ### 12.5 dsh 供应链与 diff 白名单
 
-- `DEFAULT_DSH_VERSION` 是精确版本；`dsh_command` 生成
+- `DEFAULT_DSH_VERSION` 是精确版本；npm 当前 `latest` 亦指向 `0.2.2-rc.5`，
+  生产接线前需复核是否已发布 stable。`dsh_command` 生成
   `npx --yes @deepseek-ai/dsh@<version> --profile headless --json`，拒绝
   `latest`、`^`/`~` 范围与非法包名。升级时必须同时改常量、本节与测试。
 - `build_dsh_prompt` 把冲突文件白名单、保护路径、双方有效修改要求写入

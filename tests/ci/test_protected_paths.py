@@ -1,6 +1,8 @@
 """QA 要求：受保护路径边界严格，且 agent diff 只能触及冲突文件白名单。"""
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 
 from finhub.ci.conflict_resolution import (
@@ -130,3 +132,11 @@ def test_read_text_sources_skips_binary_and_path_traversal(tmp_path) -> None:
         ["ok.txt", "bin.dat", "../outside-secret.txt"],
     )
     assert sources == {"ok.txt": "ok\n"}
+
+
+def test_unicode_paths_are_nfc_normalized() -> None:
+    """QA P1-3：NFC/NFD 不能造成保护路径判定漂移。"""
+    nfd = unicodedata.normalize("NFD", "src/café.py")
+    assert normalize_repo_path(nfd) == "src/café.py"
+    assert is_protected_path(nfd) is False
+    assert is_protected_path(unicodedata.normalize("NFD", "AGENTS.md")) is True
