@@ -6,6 +6,7 @@ import pytest
 from finhub.ci.close_linked_issues import (
     extract_candidates,
     is_not_found_error,
+    is_unsupported_json_field,
     parse_issue_view,
     sorted_candidates,
 )
@@ -83,6 +84,22 @@ def test_is_not_found_error_true(stderr: str) -> None:
 )
 def test_is_not_found_error_false(stderr: str) -> None:
     assert is_not_found_error(stderr) is False
+
+
+def test_pr_view_miss_is_not_found() -> None:
+    """旧版 gh 用 pr view 探测时，纯 Issue 的 GraphQL 文案不含 “not found”。"""
+    stderr = (
+        'GraphQL: Could not resolve to a PullRequest with the number of 55. '
+        "(repository.pullRequest)"
+    )
+    assert is_not_found_error(stderr) is True
+
+
+def test_unknown_json_field_is_not_a_missing_issue() -> None:
+    stderr = 'Unknown JSON field: "isPullRequest"'
+    assert is_unsupported_json_field(stderr) is True
+    assert is_not_found_error(stderr) is False
+    assert is_unsupported_json_field("API rate limit exceeded") is False
 
 
 def test_parse_issue_view() -> None:

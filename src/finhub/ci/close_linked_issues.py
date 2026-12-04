@@ -19,6 +19,9 @@
 对 ``gh`` 失败的处理：
 
 * ``not found`` 类错误视为“不是 Issue”，跳过；
+* ``Unknown JSON field``（当前 runner 的 ``gh`` 不认识 ``isPullRequest``）时，
+  去掉该字段重试，再用 ``gh pr view`` 判断编号是不是 Pull Request；
+  判断不了则 fail-closed，避免把 PR 当 Issue 关掉，也不要把 CLI 字段拒绝当成限流；
 * 限流、鉴权、网络等其它错误会让最终退出码为 1，避免静默漏关；
 * 单个 Issue 关闭失败不会中断后续 Issue，最后统一返回非零。
 
@@ -31,9 +34,10 @@
 * 授权元数据查询失败、缺少 ``GITHUB_REPOSITORY`` 等异常一律 fail-closed，
   不关闭任何 Issue；本地排障（未设置 ``CI``/``GITHUB_ACTOR``）保留显式放行并告警。
 
-已知限制：``gh issue view`` 的 ``isPullRequest`` 字段需要较新的 GitHub CLI；
-若字段缺失则按 ``false`` 处理，此时仍依赖 Issue 编号空间语义，建议在 CI 中
-固定 ``gh`` 版本或升级到支持该字段的版本。
+``isPullRequest`` 只在较新的 GitHub CLI 里是 ``gh issue view --json`` 的合法字段。
+GitHub-hosted runner 上的 ``gh`` 会直接返回
+``Unknown JSON field: "isPullRequest"`` 且退出码非零，字段根本不会出现在 JSON 里，
+因此不能只靠 ``dict.get("isPullRequest", False)`` 兜底。
 """
 from __future__ import annotations
 
@@ -65,14 +69,21 @@ _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 #: 非 owner 合入时唯一允许自动关闭的 PR 标签（显式 opt-in，便于审计）。
 AUTO_CLOSE_LABEL = "auto-close"
 
-# ``gh`` 在 Issue 不存在时的常见输出。全部转小写后做包含匹配。
+# ``gh`` 在 Issue / Pull Request 不存在时的常见输出。全部转小写后做包含匹配。
+# ``could not resolve to a pullrequest`` 是 ``gh pr view`` 打到纯 Issue 时的 GraphQL 文案，
+# 不含 “not found”，必须单独识别，否则兼容路径会把正常 Issue 当成查询失败。
 _NOT_FOUND_MARKERS = (
     "not found",
     "could not resolve to an issue",
+    "could not resolve to a pullrequest",
     "no issue with number",
     "http 404",
     "http: 404",
 )
+
+# 新版 gh 能区分 PR；旧版会拒绝整个 --json 请求。先问新字段，被拒绝再降级。
+_ISSUE_VIEW_FIELDS = "number,state,title,isPullRequest"
+_ISSUE_VIEW_FIELDS_COMPAT = "number,state,title"
 
 _OUTPUT = Callable[[str], None]
 _Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -311,9 +322,18 @@ def sorted_candidates(candidates: Iterable[str]) -> list[str]:
 
 
 def is_not_found_error(stderr: str) -> bool:
-    """判断 ``gh`` 失败是否属于“Issue 不存在”，而不是限流/鉴权/网络故障。"""
+    """判断 ``gh`` 失败是否属于“Issue 或 Pull Request 不存在”，而不是限流/鉴权/网络故障。"""
     text = (stderr or "").lower()
     return any(marker in text for marker in _NOT_FOUND_MARKERS)
+
+
+def is_unsupported_json_field(stderr: str) -> bool:
+    """``gh --json`` 请求了当前 CLI 不认识的字段。
+
+    GitHub-hosted runner 对 ``isPullRequest`` 返回
+    ``Unknown JSON field: "isPullRequest"``。这不是限流、鉴权或网络故障。
+    """
+    return "unknown json field" in (stderr or "").lower()
 
 
 def parse_issue_view(stdout: str) -> IssueView:
@@ -375,19 +395,29 @@ def close_linked_issues(
         try:
             viewed = _invoke(
                 run,
-                [
-                    "gh",
-                    "issue",
-                    "view",
-                    number,
-                    "--json",
-                    "number,state,title,isPullRequest",
-                ],
+                ["gh", "issue", "view", number, "--json", _ISSUE_VIEW_FIELDS],
             )
         except OSError as exc:
             out(f"[ERROR] 无法执行 gh issue view #{number}：{exc}")
             failures.append(number)
             continue
+
+        compat_mode = False
+        if viewed.returncode != 0 and is_unsupported_json_field(viewed.stderr):
+            compat_mode = True
+            out(
+                f"[WARN] 当前 gh 不支持 isPullRequest（{_stderr_excerpt(viewed.stderr)}），"
+                "改用 number,state,title，并用 gh pr view 判断是否为 Pull Request。"
+            )
+            try:
+                viewed = _invoke(
+                    run,
+                    ["gh", "issue", "view", number, "--json", _ISSUE_VIEW_FIELDS_COMPAT],
+                )
+            except OSError as exc:
+                out(f"[ERROR] 无法执行 gh issue view #{number}：{exc}")
+                failures.append(number)
+                continue
 
         if viewed.returncode != 0:
             if is_not_found_error(viewed.stderr):
@@ -406,6 +436,31 @@ def close_linked_issues(
             out(f"[ERROR] 解析 Issue #{number} 失败：{exc}")
             failures.append(number)
             continue
+
+        if compat_mode and not info.is_pull_request:
+            try:
+                pr_view = _invoke(
+                    run,
+                    ["gh", "pr", "view", number, "--json", "number"],
+                )
+            except OSError as exc:
+                out(f"[ERROR] 无法判断 #{number} 是不是 Pull Request：{exc}")
+                failures.append(number)
+                continue
+            if pr_view.returncode == 0:
+                info = IssueView(
+                    number=info.number,
+                    state=info.state,
+                    title=info.title,
+                    is_pull_request=True,
+                )
+            elif not is_not_found_error(pr_view.stderr):
+                out(
+                    f"[ERROR] 无法判断 #{number} 是不是 Pull Request："
+                    f"{_stderr_excerpt(pr_view.stderr)}；请检查 token、权限或 API 限流。"
+                )
+                failures.append(number)
+                continue
 
         if info.is_pull_request:
             out(f"[SKIP] #{number} 是 Pull Request，不是 Issue，拒绝关闭。")

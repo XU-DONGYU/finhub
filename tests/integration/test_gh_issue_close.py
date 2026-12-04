@@ -101,6 +101,84 @@ def test_view_not_found_is_skipped() -> None:
     assert any("[SKIP]" in line for line in out)
 
 
+_UNKNOWN_FIELD = 'Unknown JSON field: "isPullRequest"'
+_PR_NOT_FOUND = (
+    "GraphQL: Could not resolve to a PullRequest with the number of 42. "
+    "(repository.pullRequest)"
+)
+
+
+def test_unsupported_is_pull_request_field_retries_and_closes_issue() -> None:
+    """runner 上的 gh 拒绝 isPullRequest 时，不能把整次关闭打成失败。"""
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "issue", "view"]:
+            if "isPullRequest" in command[5]:
+                return completed(returncode=1, stderr=_UNKNOWN_FIELD)
+            return completed(stdout=issue_json(command[3]))
+        if command[:3] == ["gh", "pr", "view"]:
+            return completed(returncode=1, stderr=_PR_NOT_FOUND)
+        return completed()
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 0
+    assert [cmd[5] for cmd in calls if cmd[:3] == ["gh", "issue", "view"]] == [
+        "number,state,title,isPullRequest",
+        "number,state,title",
+    ]
+    assert [cmd[3] for cmd in _subcommand(calls, "close")] == ["42"]
+    assert any("不支持 isPullRequest" in line for line in out)
+
+
+def test_unsupported_field_still_skips_pull_request() -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "issue", "view"]:
+            if "isPullRequest" in command[5]:
+                return completed(returncode=1, stderr=_UNKNOWN_FIELD)
+            return completed(stdout=issue_json(command[3]))
+        if command[:3] == ["gh", "pr", "view"]:
+            return completed(stdout=json.dumps({"number": int(command[3])}))
+        return completed()
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("", "", "Closes #38", "38", out=out.append)
+
+    assert rc == 0
+    assert _subcommand(calls, "close") == []
+    assert any("Pull Request" in line for line in out)
+
+
+def test_unsupported_field_pr_probe_failure_does_not_close() -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "issue", "view"]:
+            if "isPullRequest" in command[5]:
+                return completed(returncode=1, stderr=_UNKNOWN_FIELD)
+            return completed(stdout=issue_json(command[3]))
+        if command[:3] == ["gh", "pr", "view"]:
+            return completed(returncode=1, stderr="HTTP 401: Bad credentials")
+        return completed()
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 1
+    assert _subcommand(calls, "close") == []
+    assert any("无法判断" in line for line in out)
+
+
 def test_view_rate_limit_fails_loudly() -> None:
     """P1-1：限流不能被当成“不是 Issue”静默跳过。"""
     calls: list[list[str]] = []
