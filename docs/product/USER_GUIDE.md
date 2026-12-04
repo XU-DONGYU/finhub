@@ -187,10 +187,12 @@ exit "${failed}"
 
 429 是入口限流，不是回测失败。建议：
 
-- 只对 `429`、`502`、`503`、`504` 和网络超时重试；`400`（参数/缓存不足）、`403`、`404`、`409`（已有重任务）不要立刻重试。`409` 应等当前任务结束后再发。
-- 有 `Retry-After` 响应头时按它等待（秒）；nginx 默认的 429 可能没有该头，则用指数退避：第 1 次 1s、第 2 次 2s、第 3 次 4s、第 4 次 8s……上限 30s，并加 0~0.5s 随机抖动，最多 5 次。
+- 只对 `429`、`5xx` 和网络超时重试；`400`（参数/缓存不足）、`403`、`404`、`409`（已有重任务）不要立刻重试。`409` 应等当前任务结束后再发。
+- 有 `Retry-After` 响应头时等待 `min(30, Retry-After) + 0~0.5s 抖动`；nginx 默认的 429 可能没有该头，则用指数退避：第 1 次 1s、第 2 次 2s、第 3 次 4s、第 4 次 8s……单次上限 30s，并加 0~0.5s 随机抖动，最多 5 次。
 - 退避期间不要新开并发；重试请求同样占用 `10r/s` 和 20 个连接配额，重试风暴会让 429 持续更久。
 - 批量预热只串行；批量单次回测用 4~8 路，单路失败只重试该路。
+
+仓库已把同一口径实现为 `finhub/utils/retry.py::post_with_backoff`，离线脚本可直接复用；下面是等价的独立示例（不依赖 finhub 包）：
 
 ```python
 import random
@@ -201,14 +203,20 @@ import requests
 
 def post_with_backoff(url, payload, attempts=5):
     for i in range(attempts):
-        resp = requests.post(url, json=payload, timeout=600)
-        if resp.status_code != 429 and resp.status_code < 500:
-            return resp
-        if i == attempts - 1:
-            return resp
-        retry_after = resp.headers.get("Retry-After")
-        delay = float(retry_after) if retry_after else min(30, 2 ** i)
-        time.sleep(delay + random.uniform(0, 0.5))
+        try:
+            resp = requests.post(url, json=payload, timeout=600)
+        except requests.Timeout:
+            if i == attempts - 1:
+                raise
+            retry_after = None
+        else:
+            if resp.status_code != 429 and resp.status_code < 500:
+                return resp
+            if i == attempts - 1:
+                return resp
+            retry_after = resp.headers.get("Retry-After")
+        base = min(30.0, float(retry_after)) if retry_after else min(30.0, 2 ** i)
+        time.sleep(base + random.uniform(0, 0.5))
 ```
 
 ### 第四步：底部「④ 网格方案总结看板」

@@ -62,6 +62,8 @@
 > 依赖方向只允许向下：`web → api → services → core → parsing/sources → db`。
 > `backtest5m` 是独立包，只经 `data.py` 只读 `intraday.sqlite3`，其 router 由 `api` 挂载；
 > 它不出现在主依赖链里，这也是图中把它放在右列且单独画斜线的原因。
+> `finhub/utils/` 是链外叶子工具包（当前只有客户端退避 `retry.py`），只依赖标准库与
+> `requests`，不 import 任何 `finhub.*`，也不被运行时各层引用。
 
 ### 1.2 请求数据流（运行时视角）
 
@@ -318,6 +320,13 @@ flowchart LR
 
 `backtest5m/options` 在缓存缺失/不足时返回 `codes=[]` 且 HTTP 200；`/run`、`/plateau`、`/optimize`
 在未缓存标的上直接 400 并列出已缓存代码，不触发下载。`/ensure` 只是显式运维入口。
+
+进程内锁：`/ensure` 重复请求返回 400（`已有回测数据补数任务在运行，请稍后重试`）；
+`/plateau` 与 `/optimize` 共用重任务锁，重复请求返回 409
+（`已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成`）。锁只在单 uvicorn 进程有效。
+客户端遇到 429/5xx/超时按 `finhub/utils/retry.py::post_with_backoff` 退避：有
+`Retry-After` 时 `min(30, Retry-After) + 0~0.5s` 抖动，否则 1/2/4/8s 指数退避、
+单次上限 30s、最多 5 次；400/403/404/409 不重试。
 
 完整字段见 [API_SPEC.md](API_SPEC.md) 与 [backtest5m.md](backtest5m.md)。
 

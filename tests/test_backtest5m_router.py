@@ -55,6 +55,8 @@ def test_options_endpoint_lists_cached_codes(client):
     assert payload["ok"] is True
     data_payload = payload["data"]
     assert data_payload["cache_available"] is True
+    assert Path(data_payload["cache_path"]).name == "cache.sqlite3"
+    assert data_payload["message"] is None
     codes = data_payload["codes"]
     assert len(codes) == 1
     item = codes[0]
@@ -117,6 +119,34 @@ def test_run_endpoint_returns_full_payload(client):
     assert result["summary"]["trade_count"] >= 1
     assert len(result["equity"]) == result["context"]["trading_days"]
     assert result["trades"]
+
+
+def test_options_excludes_short_history_and_run_lists_cached_codes(
+    tmp_path, monkeypatch
+):
+    long_daily = daily_series(53)
+    long_bars = intraday_series(long_daily)
+    short_daily = daily_series(7, start_index=53, code="sz.000001")
+    short_bars = intraday_series(short_daily, code="sz.000001")
+    db = write_cache(
+        tmp_path / "mixed.sqlite3",
+        daily_bars=long_daily,
+        bars_5m=long_bars + short_bars,
+    )
+    monkeypatch.setenv(data.ENV_CACHE, str(db))
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    client = TestClient(app)
+
+    options = client.get("/api/v1/backtest5m/options").json()["data"]
+    assert [item["code"] for item in options["codes"]] == ["sh.600000"]
+
+    response = client.post("/api/v1/backtest5m/run", json={"code": "000001"})
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "5 分钟历史仅" in detail
+    assert "sh.600000" in detail, "错误信息必须列出达到 2000 根的已缓存代码"
+    assert "sz.000001" not in detail.split("当前缓存中达到")[-1]
 
 
 def test_run_endpoint_returns_400_for_short_history(tmp_path, monkeypatch):
