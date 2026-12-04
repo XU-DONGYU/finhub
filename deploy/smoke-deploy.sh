@@ -20,8 +20,12 @@ assert d["ok"], d
 codes = [c["code"] for c in d["data"]["codes"]]
 assert codes, "缓存没有可用标的"
 print("codes", len(codes), "first", codes[:3])
-assert d["data"]["defaults"]["price_limit_pct"] == 9.9, d["data"]["defaults"]
-assert d["data"]["defaults"]["plateau"]["sampler"] == "tpe", d["data"]["defaults"]["plateau"]
+# None = 按标的板块自动推导（主板 9.9 / 创业板科创板 19.9 / 北交所 29.9）。
+# 不能再断言固定 9.9，否则每次发版都会冒烟失败并回滚。
+defaults = d["data"]["defaults"]
+assert defaults["price_limit_pct"] is None, defaults
+assert defaults["plateau"]["price_limit_pct"] is None, defaults["plateau"]
+assert defaults["plateau"]["sampler"] == "tpe", defaults["plateau"]
 PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
