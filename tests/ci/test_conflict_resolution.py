@@ -5,6 +5,7 @@ import pytest
 
 from finhub.ci.conflict_resolution import (
     DEFAULT_DSH_VERSION,
+    CallArityIssue,
     ResolutionRejected,
     assert_resolution_clean,
     build_dsh_prompt,
@@ -263,7 +264,7 @@ def test_staticmethod_call_forms_and_varargs_pass() -> None:
             "A.bar(1)\n"
             "A.bar(1, 2)\n"
             "A.bar(x=1, y=2)\n"
-            "A().bar(1)\n"
+            "A().bar(1)\n"  # 回归点：实例访问 staticmethod 也不得剥离首参
             "A.baz(1, 2, 3)\n"
         )
     }
@@ -300,17 +301,24 @@ def test_conventional_classmethod_arity_is_checked() -> None:
 
 
 @pytest.mark.parametrize(
-    ("call", "fragment"),
+    ("call", "expected_missing", "expected_max", "expected_actual"),
     [
-        ("foo()", "缺少必需参数 a"),
-        ("foo(1, 2, 3, 4, 5)", "最多接受 3 个位置参数"),
+        # 两个签名都缺参；取第一个签名的结构化结果。
+        ("foo()", ("a", "b", "c"), 3, 0),
+        # 两个签名都超参；第一个签名最多 3 个位置参数。
+        ("foo(1, 2, 3, 4, 5)", (), 3, 5),
     ],
 )
 def test_same_name_multiple_signatures_missing_and_excess_both_report(
     call: str,
-    fragment: str,
+    expected_missing: tuple[str, ...],
+    expected_max: int,
+    expected_actual: int,
 ) -> None:
-    """同名多签名全部不兼容时，缺少实参与参数过多都必须报 call-arity。"""
+    """同名多签名全部不兼容时，缺少实参与参数过多都必须报 call-arity。
+
+    断言结构化字段而不是中文文案，避免实现措辞微调导致测试误红（QA B5）。
+    """
     sources = {
         "src/foo.py": (
             "def foo(a, b, c):\n"
@@ -322,4 +330,8 @@ def test_same_name_multiple_signatures_missing_and_excess_both_report(
     }
     issues = find_call_arity_issues(sources)
     assert [issue.code for issue in issues] == ["call-arity"]
-    assert fragment in issues[0].detail
+    issue = issues[0]
+    assert isinstance(issue, CallArityIssue)
+    assert issue.missing_arguments == expected_missing
+    assert issue.max_positional == expected_max
+    assert issue.actual_positional == expected_actual

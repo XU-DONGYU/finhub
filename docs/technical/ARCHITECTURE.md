@@ -395,7 +395,14 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 停牌 bar 阻断止损清仓，复牌后才清仓 | `tests/test_backtest5m_rules.py::test_zero_volume_bar_blocks_stop_liquidation` |
 | `volume` 字段缺失时兼容历史调用方 | `tests/test_backtest5m_rules.py::test_missing_volume_field_keeps_legacy_matching` |
 | 一字板 / 滑点 / 止损 | `tests/test_backtest5m_rules.py`（PRD 逐条映射见 `API_SPEC.md`） |
+| `#/track` 空库结构化空态（`has_sync=false`，与 `has_run=false` 同口径） | `tests/test_track_empty_state.py::test_main_force_payload_empty_db_returns_structured_empty_state`、`::test_main_force_api_empty_db_returns_200_empty_contract` |
+| `finhub.cli sync` 与 `services/sync.py` 签名对齐 | `tests/test_cli_sync.py::test_sync_all_delegates_to_sync_all_with_current_signature`、`::test_sync_help_lists_targets_and_drops_legacy_db_options` |
 | §9.1 自身每条锚点都可解析到真实测试函数 | `tests/test_docs_evidence.py::test_architecture_evidence_ids_exist` |
+
+PRD §3.1（T+1、一字板、停牌、429 退避、`ensure` 串行锁）与 §3.2（`#/track`
+空态、`cli sync` 签名）均由上表用例在 **main** 上覆盖。`tests/ci/` 下的 PR #95
+只针对 CI 工具链（受保护路径、调用 arity、冲突标记），**不涉及**这些产品
+验收，也不替代上面的产品回归；PR #95 的 Issue ↔ 测试映射见 §12.8。
 
 ROADMAP 的「已完成」项、`BACKLOG.md` 的「已合入项」都必须引用本节；
 只有文档、没有可复跑证据的条目不得勾选完成。
@@ -712,7 +719,10 @@ check_call_arity=True, check_call_regressions=True)
    `@staticmethod`
    按无 `self` 的普通函数检查（不再整体跳过），无法判定隐式首参的方法
    （非常规命名的 `classmethod`）才跳过。同名多签名只要**任一**签名兼容
-   即放行，不会因另一个签名不兼容而误报。
+   即放行，不会因另一个签名不兼容而误报。报错返回 `CallArityIssue`
+   （`ResolutionIssue` 子类），除人类可读 `detail` 外暴露
+   `max_positional` / `actual_positional` / `missing_arguments` 结构化字段，
+   调用方与测试不依赖中文文案措辞。
    传入 `context_sources`（仓库其余 Python 源码）时，额外调用
    `find_cross_module_call_arity_issues`：沿 `from pkg.mod import foo` /
    `import pkg.mod as m` / `from pkg import mod` 解析调用目标，即使函数定义
@@ -821,20 +831,42 @@ git push --force-with-lease origin HEAD:<head_ref>
 | 文件 | 覆盖 |
 |---|---|
 | `test_conflict_marker_absent.py` | 四类标记、行号、CRLF、字符串内标记、干净文件放行 |
-| `test_protected_paths.py` | `.github`/`.github/`/`AGENTS.md` 与 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 边界；NFC/NFD 归一化、全角兼容字符与全角路径分隔符；NFKC 后的边界路径不得误判；非法路径 fail-closed；agent diff 白名单/删除/越界 |
+| `test_protected_paths.py` | `.github`/`.github/`/`AGENTS.md` 与 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 边界；NFC/NFD 归一化、全角兼容字符与全角路径分隔符；NFKC 后的 `.githubx`/`.bak` 边界；`docs/AGENTS.md` 的路径层级边界单列（不归因于 NFKC）；非法路径 fail-closed；agent diff 白名单/删除/越界 |
 | `test_circuit_breaker.py` | label 计数、评论删除、评论失败、写 label 失败、旧 label 清理、熔断评论 |
 | `test_push_lease_failure.py` | stale/拒绝/未知分类、lease 命令、失败评论、评论失败仍退出 1、非法输入不执行 git |
 | `test_pr_number_validation.py` | 纯数字/注入/空串/前导零、触发门禁、bot 排除、`main()` 计划输出 |
-| `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、同名多签名“任一兼容即放行”与“全部不兼容仍报错”、`@staticmethod` 参数检查（含显式 `self`、关键字、实例调用、`*args`）、常规/非常规 `classmethod`、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
+| `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、同名多签名“任一兼容即放行”与“全部不兼容仍报错”、`@staticmethod` 参数检查（含显式 `self`、关键字、实例调用、`*args`）、常规/非常规 `classmethod`、`CallArityIssue` 结构化字段、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
 | `test_cross_module_call_contract.py` | main 改签名/分支改调用点的跨文件 import 解析；clean/本地同名/装饰器跳过；`validate_resolution(context_sources=...)` 接线 |
+
+**Issue #85 范围**：这是 CI 工具链（`agent-dev-conflict` 冲突解决校验）的
+回归加固，**不涉及 PRD §2/§3 产品验收**；产品侧已有锚点见 §9.1。Issue #85
+的代码实现已由 main 上的 PR #86 合入（`git log origin/main --oneline --
+src/finhub/ci/conflict_resolution.py` 可见 `9e34f32` 等提交），本 PR 保留该
+实现，只补 #86 未覆盖的边界：
+
+| 回归主题 | main 实现（PR #86） | 本 PR 新增用例 |
+|---|---|---|
+| `@staticmethod` 无隐式首参 | `_is_staticmethod` + `_signature_from_node` | `test_staticmethod_call_forms_and_varargs_pass`、`test_staticmethod_explicit_self_is_not_stripped` |
+| 常规 `classmethod(cls, ...)` arity | 首参 `self`/`cls` 剥离，非常规命名跳过 | `test_conventional_classmethod_arity_is_checked` |
+| 同名多签名全部不兼容 | `_arity_issue` 收集失败 | `test_same_name_multiple_signatures_missing_and_excess_both_report`（断言 `CallArityIssue` 字段） |
+| NFKC + casefold 保护 | `is_protected_path` | `test_nfkc_fullwidth_solidus_and_casefold_are_protected` |
+| NFKC 兼容边界 / 路径层级 | 严格匹配 `.github` 与根 `AGENTS.md` | `test_nfkc_compatibility_boundaries_stay_unprotected`、`test_fullwidth_nested_agents_md_is_unprotected_by_path_hierarchy` |
 
 ```bash
 python -m compileall -q src tests
-python -m pytest -q tests/ci
-python -m pytest -q
+python -m pytest -q tests/ci          # 149 passed
+python -m pytest -q                   # 1116 passed, 1 skipped
+
+# 覆盖率（pytest-cov 仅本地验证，不是运行期依赖）
+pip install pytest-cov
+python -m pytest --cov=finhub.ci.conflict_resolution --cov-report=term-missing -q tests/ci
+# PR #95：700 statements / 86 missed / 88%
+# origin/main 基线：692 statements / 86 missed / 88%
+# 新增 8 条语句全部被覆盖，漏测语句数不变（未下降）
 ```
 
-> **Issue #85 后续回归加固**：#86 已合入 AC1～AC3 的实现；本分支 rebase 后保留该实现，
-> 并补充上述边界回归（`staticmethod` 显式 `self`、常规 `classmethod`、全角路径分隔符、
-> NFKC 后的 `.githubx` / `AGENTS.md.bak` / `docs/AGENTS.md`）。这些用例只加强
-> 回归覆盖，不改变 §12.2 的判定语义。
+> **不改变生产行为**：生产 `.github/workflows/agent-dev-conflict.yml` 仍未
+> 接线，需维护者按 §12.7 审批接入；本 PR 的代码改动只涉及 `src/finhub/ci/`
+> 的可测核心与 `tests/ci/`，并同步本节文档；不修改 `.github/`、`AGENTS.md`
+> 或覆盖率阈值。`CallArityIssue` 只是给既有 `call-arity` 判定附加结构化字段，
+> §12.2 的判定语义不变。

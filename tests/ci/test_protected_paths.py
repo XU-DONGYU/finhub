@@ -194,11 +194,24 @@ def test_nfkc_fullwidth_solidus_and_casefold_are_protected() -> None:
         # ＡＧＥＮＴＳ．ｍｄ．ｂａｋ -> AGENTS.md.bak
         "\uff21\uff27\uff25\uff2e\uff34\uff33\uff0e\uff4d\uff44"
         "\uff0e\uff42\uff41\uff4b",
-        # ｄｏｃｓ／ＡＧＥＮＴＳ．ｍｄ -> docs/AGENTS.md
-        "\uff44\uff4f\uff43\uff53\uff0f"
-        "\uff21\uff27\uff25\uff2e\uff34\uff33\uff0e\uff4d\uff44",
     ],
 )
 def test_nfkc_compatibility_boundaries_stay_unprotected(path: str) -> None:
-    """NFKC 不能把边界路径（.githubx / *.bak / docs/AGENTS.md）误判为受保护。"""
+    """NFKC 后仍是 `.githubx` / `AGENTS.md.bak`，不得误判为受保护。"""
+    assert is_protected_path(path) is False
+
+
+def test_fullwidth_nested_agents_md_is_unprotected_by_path_hierarchy() -> None:
+    """ｄｏｃｓ／ＡＧＥＮＴＳ．ｍｄ 不受保护的原因是「子目录」而非 NFKC 失败。
+
+    NFKC 会正确折叠为 ``docs/AGENTS.md``；保护范围只含根目录 ``AGENTS.md``，
+    因此这是路径层级边界（见 ``is_protected_path`` 文档），与 Unicode 归一化
+    无关。单独成例，避免未来维护者误以为 NFKC 处理有 bug（QA B3）。
+    """
+    path = (
+        "\uff44\uff4f\uff43\uff53\uff0f"
+        "\uff21\uff27\uff25\uff2e\uff34\uff33\uff0e\uff4d\uff44"
+    )
+    assert unicodedata.normalize("NFKC", path) == "docs/AGENTS.md"
+    assert is_protected_path("docs/AGENTS.md") is False
     assert is_protected_path(path) is False

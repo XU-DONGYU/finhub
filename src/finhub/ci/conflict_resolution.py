@@ -91,6 +91,25 @@ class ResolutionIssue:
         return f"[{self.code}] {location}: {self.detail}"
 
 
+@dataclass(frozen=True)
+class CallArityIssue(ResolutionIssue):
+    """调用参数数量问题。
+
+    ``detail`` 仍是给人看的中文文案；下面三个字段是稳定的结构化口径，供
+    调用方/测试做程序化断言，避免把测试绑在文案措辞上（QA B5）。
+
+    - ``max_positional``：该签名最多接受的位置参数个数；``*args`` 签名为
+      ``None``（不设上限）。
+    - ``actual_positional``：调用点实际传入的位置参数个数（``*args`` 展开的
+      调用不会产生本类问题）。
+    - ``missing_arguments``：缺失的必需参数名（按字母序）；参数过多时为空元组。
+    """
+
+    max_positional: int | None = None
+    actual_positional: int = 0
+    missing_arguments: tuple[str, ...] = ()
+
+
 class ResolutionRejected(RuntimeError):
     """解决结果未通过校验；``issues`` 供 CLI/测试逐条断言。"""
 
@@ -287,19 +306,26 @@ def _arity_issue(
     signatures: Sequence[_Signature],
     *,
     path: str,
-) -> ResolutionIssue | None:
+) -> CallArityIssue | None:
     if node.args and any(isinstance(arg, ast.Starred) for arg in node.args):
         return None
     keyword_names = {
         keyword.arg for keyword in node.keywords if keyword.arg is not None
     }
     arg_count = len(node.args)
-    failures: list[str] = []
+    failures: list[tuple[str, int | None, tuple[str, ...]]] = []
     for signature in signatures:
+        max_positional = (
+            None if signature.has_vararg else len(signature.positional)
+        )
         if arg_count > len(signature.positional) and not signature.has_vararg:
             failures.append(
-                f"调用 {name} 最多接受 {len(signature.positional)} 个位置参数，"
-                f"实际传入 {arg_count} 个"
+                (
+                    f"调用 {name} 最多接受 {len(signature.positional)} 个位置参数，"
+                    f"实际传入 {arg_count} 个",
+                    max_positional,
+                    (),
+                )
             )
             continue
         # ``**kwargs`` 只能提供关键字参数，且运行期键集合不可静态得知；
@@ -311,17 +337,26 @@ def _arity_issue(
             # 不能收集“某个签名失败”就报错，否则 ``foo(a)`` 与 ``foo(a, b)``
             # 并存时合法的 ``foo(1)`` 会被误报。
             return None
+        missing_arguments = tuple(sorted(missing))
         failures.append(
-            f"调用 {name} 缺少必需参数 {', '.join(sorted(missing))}"
-            f"（实际传入 {arg_count} 个位置参数）"
+            (
+                f"调用 {name} 缺少必需参数 {', '.join(missing_arguments)}"
+                f"（实际传入 {arg_count} 个位置参数）",
+                max_positional,
+                missing_arguments,
+            )
         )
     if not failures:
         return None
-    return ResolutionIssue(
+    detail, max_positional, missing_arguments = failures[0]
+    return CallArityIssue(
         code="call-arity",
         path=path,
-        detail=failures[0],
+        detail=detail,
         line=getattr(node, "lineno", 0),
+        max_positional=max_positional,
+        actual_positional=arg_count,
+        missing_arguments=missing_arguments,
     )
 
 

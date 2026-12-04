@@ -383,23 +383,50 @@ $ python -m pytest -q
 
 ---
 
-## `feat/issue-85` — Issue #85 后续回归加固
+## `feat/issue-85` — Issue #85 后续回归加固（PR #95 第 2 轮）
 
-**结论**：Issue #85 已由合并的 PR #86（`ci/agent-dev-conflict`）关闭；本分支在
-`git fetch origin main && git rebase origin/main` 后保留 #86 的实现，不重复改代码，
-只补充 #86 未覆盖的边界回归，避免为“抢 Issue”而回退 main 上已有的
-`**kwargs` fail-closed 修复。
+**范围声明**：本 PR 只改 CI 工具链（`src/finhub/ci/conflict_resolution.py` 与
+`tests/ci/`），**不涉及 PRD §2/§3 产品验收**，也不替代产品回归。Issue #85 是
+CI 基础设施单，不是产品功能单；产品侧已有覆盖如下（均在 main 上，不属本 PR
+新增）：
 
-### 新增回归
+| QA 复现项 | main 上已有用例 |
+|---|---|
+| R1 一字板涨停当日买入拒单 | `tests/test_backtest5m_rules.py::test_limit_locked_bar_is_not_matched` |
+| R2 T+1 当日买当日卖拒单 | `tests/test_backtest5m_rules.py::test_same_day_buy_cannot_be_sold` |
+| R3 停牌标的跳过并记录 | `tests/test_backtest5m_rules.py::test_zero_volume_suspended_bar_does_not_trade`、`::test_zero_volume_bar_blocks_stop_liquidation` |
+| R4 429 + Retry-After | `tests/unit/test_backoff.py::test_retry_after_is_capped_and_jittered` |
+| R5 400/403/404/409 不重试 | `tests/unit/test_backoff.py::test_retry_matrix` |
+| R6 `ensure` 并发单任务锁 | `tests/integration/test_backtest5m_locks.py::test_ensure_mutex_returns_400_with_chinese_message`、`::test_plateau_and_optimize_share_lock_and_return_409` |
+| R7 `#/track` 空库结构化空态 | `tests/test_track_empty_state.py::test_main_force_api_empty_db_returns_200_empty_contract`、`::test_main_force_payload_empty_db_returns_structured_empty_state` |
+| R8 `cli sync` 签名对齐 | `tests/test_cli_sync.py::test_sync_all_delegates_to_sync_all_with_current_signature`、`::test_sync_help_lists_targets_and_drops_legacy_db_options` |
+
+映射同步写入 `docs/technical/ARCHITECTURE.md` §9.1（产品验收锚点）与 §12.8
+（Issue #85 的 CI 范围/回归映射）。
+
+### 对 QA 阻断项的处理
+
+| 项 | 处理 |
+|---|---|
+| B1 与 PRD 无映射 | 如实声明本 PR 为 CI 工具链，不涉及 PRD §2/§3；上表把 QA 的 R1～R8 逐项映射到 main 上**已存在**的产品用例，避免重复造测试。 |
+| B2 实现存在性未证 | `git log origin/main --oneline -- src/finhub/ci/conflict_resolution.py` 可见 #86 的 `4d11cf9` / `9e34f32` 等提交；rebase 后 `src/` 仅新增 `CallArityIssue` 结构化字段（纯附加元数据），staticmethod / classmethod / NFKC 判定逻辑与 origin/main 逐行一致。`git diff origin/main -- src/finhub/ci/conflict_resolution.py` 可直接复核。 |
+| B3 `docs/AGENTS.md` 语义误导 | 已拆成独立用例 `test_fullwidth_nested_agents_md_is_unprotected_by_path_hierarchy`，并断言 NFKC 结果为 `docs/AGENTS.md`；说明不受保护的原因是**根目录限定**的路径层级，不是 NFKC 失败。原 NFKC 负向用例只保留 `.githubx` 与 `AGENTS.md.bak`。 |
+| B4 覆盖率缺失 | `python -m pytest --cov=finhub.ci.conflict_resolution --cov-report=term-missing tests/ci`：PR #95 为 700 statements / 86 missed / 88%；origin/main 基线为 692 / 86 / 88%。新增 8 条语句全部覆盖，漏测数未增加。 |
+| B5 文案断言脆弱 | 新增 `CallArityIssue(ResolutionIssue)`，暴露 `max_positional` / `actual_positional` / `missing_arguments`；用例改为断言这些字段与 `code`，不再依赖中文文案子串。检测逻辑不变。 |
+| N1 staticmethod 实例调用 | `test_staticmethod_call_forms_and_varargs_pass` 已加注释，标明 `A().bar(1)` 是“实例访问 staticmethod 不得剥离首参”的回归防护点。 |
+| N2 生产行为 | 生产 workflow 仍未接线；本 PR 不修改 `.github/`，不改变生产行为。 |
+
+### 新增/调整回归
 
 | 用例 | 断言要点 |
 |---|---|
 | `test_staticmethod_call_forms_and_varargs_pass` | staticmethod 的默认值、关键字、实例调用与 `*args` 均不误报 |
 | `test_staticmethod_explicit_self_is_not_stripped` | staticmethod 显式首参即使名为 `self` 也不得按绑定参数剥离 |
 | `test_conventional_classmethod_arity_is_checked` | 常规 `classmethod(cls, x)` 缺参仍报 `call-arity`；仅非常规首参跳过 |
-| `test_same_name_multiple_signatures_missing_and_excess_both_report` | 同名多签名全部不兼容时，缺少实参与参数过多都报错 |
+| `test_same_name_multiple_signatures_missing_and_excess_both_report` | 同名多签名全部不兼容时，缺少实参与参数过多都报错；断言 `CallArityIssue` 的 `missing_arguments` / `max_positional` / `actual_positional` |
 | `test_nfkc_fullwidth_solidus_and_casefold_are_protected` | 全角路径分隔符 `／` 与全角小写 `ａｇｅｎｔｓ．ｍｄ` 经 NFKC + casefold 后受保护 |
-| `test_nfkc_compatibility_boundaries_stay_unprotected` | NFKC 后的 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 不得误判为受保护 |
+| `test_nfkc_compatibility_boundaries_stay_unprotected` | NFKC 后的 `.githubx`、`AGENTS.md.bak` 不得误判为受保护 |
+| `test_fullwidth_nested_agents_md_is_unprotected_by_path_hierarchy` | NFKC 正确折叠为 `docs/AGENTS.md`，但根目录限定使其不受保护；与 NFKC 解耦 |
 
 ### 验证结果
 
@@ -411,7 +438,11 @@ $ python -m pytest tests/ci
 149 passed
 
 $ python -m pytest
-1086 passed, 1 skipped
+1116 passed, 1 skipped
+
+$ python -m pytest --cov=finhub.ci.conflict_resolution --cov-report=term-missing tests/ci
+700 statements, 86 missed, 88%
+# origin/main 基线：692 statements, 86 missed, 88%
 ```
 
 ### 边界
@@ -419,3 +450,4 @@ $ python -m pytest
 - 不修改 `.github/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
 - 生产 `.github/workflows/agent-dev-conflict.yml` 仍未接线；需维护者按
   `docs/technical/ARCHITECTURE.md` §12.7 接入后能力才在生产路径生效。
+- `CallArityIssue` 只增加结构化元数据，不改变 §12.2 的 `call-arity` 判定语义。
