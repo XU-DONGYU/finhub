@@ -1,6 +1,9 @@
 """锁定金融真实性相关的配置默认值，防止手册与代码再次漂移。"""
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from finhub.backtest5m import router, service
 
 
@@ -30,3 +33,20 @@ def test_router_defaults_match_service_constants():
         router.OptimizeRequest(code="sh.600000").min_oos_days
         == service.DEFAULT_OPTIMIZE_PARAMS["min_oos_days"]
     )
+
+def test_min_oos_days_zero_disables_minimum_and_invalid_values_rejected():
+    """0 表示不设最低样本外覆盖；负数/超上限由 API 契约拒绝。"""
+    assert service.resolve_plateau_params({"min_oos_days": 0})["min_oos_days"] == 0
+    assert service.resolve_optimize_params({"min_oos_days": 0})["min_oos_days"] == 0
+
+    for request in (router.PlateauRequest, router.OptimizeRequest):
+        with pytest.raises(ValidationError):
+            request(code="sh.600000", min_oos_days=-1)
+        with pytest.raises(ValidationError):
+            request(code="sh.600000", min_oos_days=100_001)
+
+
+def test_min_oos_days_service_rejects_negative():
+    """绕过 API 直接调用 service 时仍保留运行时校验。"""
+    with pytest.raises(service.BacktestError):
+        service.resolve_plateau_params({"min_oos_days": -1})

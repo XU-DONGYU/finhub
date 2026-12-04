@@ -42,6 +42,37 @@ def _run(bars: list[dict], **kwargs) -> dict:
     return engine.run_backtest(bars, dict(GRID), 0.025, 5.0, **kwargs)
 
 
+def _assert_t_plus_one(trades: list[dict]) -> None:
+    """逐笔校验 T+1：每笔卖出的交易日必须晚于同档位最近一次买入日。
+
+    不能只比较 ``min(buy_days)``：若 day1、day2 都有买入，day3 卖出时
+    ``day3 > min(day1, day2)`` 恒成立，会掩盖「day2 买入当日卖出」的违规。
+    引擎同一档位最多持有一格，因此按 ``level_index`` 找到卖出前最近一次
+    同档位买入，即可定位该笔卖出对应的持仓批次。
+    """
+    buys_by_level: dict[int, list[dict]] = {}
+    for trade in trades:
+        if trade["side"] == "buy":
+            buys_by_level.setdefault(trade["level_index"], []).append(trade)
+
+    for sell in (trade for trade in trades if trade["side"] == "sell"):
+        prior_buys = [
+            buy
+            for buy in buys_by_level.get(sell["level_index"], [])
+            if buy["timestamp"] < sell["timestamp"]
+        ]
+        assert prior_buys, (
+            f"卖出缺少同档位买入记录：level={sell['level_index']} "
+            f"day={sell['trading_day']}"
+        )
+        latest_buy = max(prior_buys, key=lambda buy: buy["timestamp"])
+        assert sell["trading_day"] > latest_buy["trading_day"], (
+            "T+1 被破坏："
+            f"level={sell['level_index']} 于 {latest_buy['trading_day']} 买入，"
+            f"却在 {sell['trading_day']} 卖出"
+        )
+
+
 # ---------------------------------------------------------------- T+1
 
 def test_same_day_buy_cannot_be_sold():
@@ -55,6 +86,7 @@ def test_same_day_buy_cannot_be_sold():
         _bar("2024-01-03", "09:35", 108.0, 110.0, 107.0, 109.0),
     ]
     result = _run(bars, stop_loss_pct=0.0)
+    buys = [trade for trade in result["trades"] if trade["side"] == "buy"]
     day1_sells = [
         trade
         for trade in result["trades"]
@@ -67,7 +99,29 @@ def test_same_day_buy_cannot_be_sold():
         if trade["side"] == "sell" and trade["trading_day"] == "2024-01-03"
     ]
     assert day2_sells, "次日应该可以卖出"
+    assert buys, "应先买入再验证 T+1"
+    _assert_t_plus_one(result["trades"])
     assert all(trade["price"] >= 100.0 for trade in day2_sells)
+
+
+def test_t_plus_one_checker_rejects_same_day_buy_sell():
+    """自检逐笔配对逻辑：同日同档位买卖必须被识别为 T+1 违规。"""
+    trades = [
+        {
+            "side": "buy",
+            "level_index": 0,
+            "trading_day": "2024-01-02",
+            "timestamp": "2024-01-02 09:35:00",
+        },
+        {
+            "side": "sell",
+            "level_index": 0,
+            "trading_day": "2024-01-02",
+            "timestamp": "2024-01-02 10:00:00",
+        },
+    ]
+    with pytest.raises(AssertionError, match=r"T\+1 被破坏"):
+        _assert_t_plus_one(trades)
 
 
 # ---------------------------------------------------------------- 费用
@@ -231,12 +285,48 @@ def test_transfer_fee_is_charged_per_side_at_0_001_pct():
         transfer_fee_pct=0.001,
     )
     trades = result["trades"]
-    assert any(t["side"] == "buy" for t in trades)
-    assert any(t["side"] == "sell" for t in trades)
-    for trade in trades:
-        expected = round(trade["amount"] * 0.001 / 100.0, 4)
-        assert trade["transfer_fee"] == expected
-        assert trade["transfer_fee"] > 0.0
+    rate = 0.001 / 100.0
+
+    # 引擎内部：xfer = fill * shares * rate，成交明细再 round(xfer, 4)；
+    # 明细 price 已按 4 位取整，测试数据无滑点，因此可以精确复算到 4 位。
+    # 这里必须用精确相等（而不是 abs=1e-4 的宽近似），否则「按 amount 计费」
+    # 与「按 price×shares 计费」两种口径都会被放过。
+    for side in ("buy", "sell"):
+        side_trades = [trade for trade in trades if trade["side"] == side]
+        assert side_trades, f"应存在 {side} 侧成交"
+        for trade in side_trades:
+            expected = round(trade["price"] * trade["shares"] * rate, 4)
+            assert trade["transfer_fee"] == expected
+            assert trade["transfer_fee"] > 0.0, f"{side} 侧应按成交额计过户费"
+
+    # 直接复现 QA 的 33333.33 元舍入场景：引擎按未取整 fill 计费后再保留 4 位，
+    # 因此 33333.33×0.001% = 0.3333333 → 0.3333，不能被明细里 2 位金额带偏。
+    fractional_grid = {
+        "capital": 100_000.0,
+        "shares_per_grid": 100,
+        "levels": [300.0, 333.3333, 366.6666, 400.0],
+        "gap_pct": 10.0,
+    }
+    fractional_res = engine.run_backtest(
+        [
+            _bar("2024-01-02", "09:35", 333.3333, 333.3333, 300.0, 300.0),
+            _bar("2024-01-03", "09:35", 400.0, 400.0, 390.0, 395.0),
+        ],
+        fractional_grid,
+        0.025,
+        5.0,
+        stop_loss_pct=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_pct=0.001,
+    )
+    fractional_buy = next(
+        trade
+        for trade in fractional_res["trades"]
+        if trade["side"] == "buy" and abs(trade["level_price"] - 333.3333) < 1e-6
+    )
+    assert fractional_buy["amount"] == pytest.approx(33_333.33, abs=0.01)
+    # 33333.33 × 0.001% = 0.3333333 → 0.3333；精确断言到 4 位，避免 1e-4 宽近似。
+    assert fractional_buy["transfer_fee"] == pytest.approx(0.3333, abs=1e-9)
 
     # 佣金 25×2 + 过户费 1×2 = 52 元 / 10 万 = 0.052%（不含印花税）。
     round_trip = engine.round_trip_cost_pct(
@@ -244,18 +334,33 @@ def test_transfer_fee_is_charged_per_side_at_0_001_pct():
     )
     assert round_trip == pytest.approx(0.052)
 
+    # 最低佣金分支：1 万元 × 0.025% = 2.5 元 < 5 元最低，佣金取 5×2=10 元；
+    # 过户费 1 万 × 0.001% × 2 = 0.2 元；合计 10.2 / 1 万 = 0.102%。
+    assert engine.commission(10_000.0, 0.025, 5.0) == pytest.approx(5.0)
+    min_fee_round_trip = engine.round_trip_cost_pct(
+        10_000.0, 0.025, 5.0, stamp_tax_rate=0.0, transfer_fee_pct=0.001
+    )
+    assert min_fee_round_trip == pytest.approx(0.102)
+
 
 def test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar():
-    """ST 由调用方显式传 5%：-5% 一字板被锁死；主板默认 9.9% 则不锁。"""
+    """ST 由调用方显式传 5%：-5% 一字板被锁死且不成交；主板默认 9.9% 则不锁。"""
     bars = [
         _bar("2024-01-02", "09:35", 100.0, 100.0, 100.0, 100.0),
         _bar("2024-01-03", "09:35", 95.0, 95.0, 95.0, 95.0),
     ]
     st_res = _run(bars, stop_loss_pct=0.0, price_limit_pct=5.0)
     assert "2024-01-03" in st_res["limit_locked_days"]
+    assert not any(
+        trade["trading_day"] == "2024-01-03" for trade in st_res["trades"]
+    ), "ST 一字跌停日不应产生任何成交"
 
+    # 正反对照：同样 -5% 的一字板在主板 9.9% 阈值下不锁死，应正常击穿 100/95 档买入。
     board_res = _run(bars, stop_loss_pct=0.0, price_limit_pct=9.9)
     assert "2024-01-03" not in board_res["limit_locked_days"]
+    assert any(
+        trade["trading_day"] == "2024-01-03" for trade in board_res["trades"]
+    ), "9.9% 阈值下 -5% 一字板不应被锁死"
 
 
 def test_limit_down_blocks_open_stop_liquidation():

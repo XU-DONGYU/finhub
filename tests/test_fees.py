@@ -10,6 +10,11 @@ import pytest
 from finhub.backtest5m import engine, service
 
 
+def test_stamp_tax_rate_is_0_0005():
+    """锁定本文件数值断言依赖的印花税前提（2023-08-28 后卖出单边 0.05%）。"""
+    assert engine.STAMP_TAX == 0.0005
+
+
 def test_transfer_fee_single_side():
     """10 万元、单边 0.001% = 1 元；往返计两次 = 2 元 = 0.002%。"""
     cost = engine.round_trip_cost_pct(
@@ -40,6 +45,26 @@ def test_transfer_fee_is_not_charged_on_stamp_tax():
     """
     assert engine.STAMP_TAX == 0.0005, "印花税口径已变更：请同步更新本用例与 docs/technical"
     amount = 100_000.0
+
+    # 先把两个科目拆开断言，避免只验「合并成本 0.102%」时互相掩盖：
+    # 过户费每边 0.001% → 往返 0.002%；印花税卖出单边 0.05%。
+    transfer_only = engine.round_trip_cost_pct(
+        amount,
+        fee_pct=0.0,
+        min_fee=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_pct=0.001,
+    )
+    stamp_only = engine.round_trip_cost_pct(
+        amount,
+        fee_pct=0.0,
+        min_fee=0.0,
+        stamp_tax_rate=engine.STAMP_TAX,
+        transfer_fee_pct=0.0,
+    )
+    assert transfer_only == pytest.approx(0.002)
+    assert stamp_only == pytest.approx(0.05)
+
     cost = engine.round_trip_cost_pct(
         amount,
         fee_pct=0.025,

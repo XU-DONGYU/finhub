@@ -21,6 +21,8 @@ def test_backlog_uses_live_recheck_command_and_timestamp():
     text = _read(PRODUCT / "BACKLOG.md")
     assert "gh issue list --state open" in text
     assert "ready-for-dev" in text
+    # 只校验时间戳格式与「禁止写死 open=0」约束，不校验新鲜度：
+    # BACKLOG 每次复核都会更新时间，校验时效会让 CI 因时间漂移 flaky。
     assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", text)
     assert "open Issues：**0**" not in text
     assert "禁止写死 `open=0`" in text
@@ -84,8 +86,9 @@ def test_technical_docs_min_oos_and_transfer_fee_are_aligned():
     ):
         text = _read(TECHNICAL / name)
         if "过户费" in text:
-            assert "0.001%" in text, name
-            assert "每边" in text or "单边" in text, name
+            # 容忍「0.001%」与等价的「万 0.1」两种写法，避免字面表述差异误报。
+            assert re.search(r"0\.001%|万\s*0\.1", text), name
+            assert re.search(r"每边|单边", text), name
         for stale in ("当前未单列", "未单独计费", "深市股票、ETF 与可转债 `0.0%`"):
             assert stale not in text, (name, stale)
 
@@ -93,10 +96,39 @@ def test_technical_docs_min_oos_and_transfer_fee_are_aligned():
     plateau_doc = _read(TECHNICAL / "backtest5m.md")
     for text in (api_spec, plateau_doc):
         assert not re.search(r'"min_oos_days"\s*:\s*(?:252|126)', text)
-    assert "| `min_oos_days` | 30 |" in plateau_doc
+    # 容忍 markdown 表格对齐空格，避免列宽调整导致契约测试误报。
+    assert re.search(r"\|\s*`min_oos_days`\s*\|\s*30\s*\|", plateau_doc)
     if "min_oos_days=252" in plateau_doc:
         assert "历史实测参数" in plateau_doc and "当前默认 `30`" in plateau_doc
 
-    # 新增的引擎级用例必须出现在可复跑验收表中，避免「有测试但文档不引用」。
-    assert "test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar" in plateau_doc
-    assert "test_transfer_fee_is_charged_per_side_at_0_001_pct" in plateau_doc
+    # 新增的引擎级用例必须出现在 §9.1 唯一证据表中，避免「有测试但文档不引用」。
+    architecture = _read(TECHNICAL / "ARCHITECTURE.md")
+    for case in (
+        "test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar",
+        "test_transfer_fee_is_charged_per_side_at_0_001_pct",
+    ):
+        assert case in architecture
+
+
+def test_architecture_acceptance_table_covers_t1_and_suspension():
+    """PRD 边界口径必须在 §9.1 唯一证据表有具体锚点，而不是只写泛化引用。"""
+    text = _read(TECHNICAL / "ARCHITECTURE.md")
+    section = text.split("### 9.1", 1)[1].split("## 10.", 1)[0]
+    for case in (
+        "test_same_day_buy_cannot_be_sold",  # T+1：当日买入不可当日卖出
+        "test_zero_volume_suspended_bar_does_not_trade",  # 停牌 bar 不撮合
+        "test_zero_volume_bar_blocks_stop_liquidation",  # 停牌阻断止损清仓
+        "test_missing_volume_field_keeps_legacy_matching",  # volume 缺省兼容
+    ):
+        assert case in section, f"ARCHITECTURE §9.1 缺少 {case}"
+
+
+def test_backtest_js_transfer_fee_label_is_single_side():
+    """前端字段标签必须与引擎「单边过户费率」口径一致。
+
+    main 的 ``backtest.js`` 已经是「单边过户费率（买卖各收一次）」，
+    本 PR 无需改前端；用例用于锁定文案，防止后续回退成「双边」。
+    """
+    js = _read(ROOT / "src" / "finhub" / "web" / "static" / "js" / "pages" / "backtest.js")
+    assert "单边过户费率" in js
+    assert "双边过户费率" not in js

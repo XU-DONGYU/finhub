@@ -34,7 +34,12 @@ def round_trip_cost_pct(
     stamp_tax_rate: float = STAMP_TAX,
     transfer_fee_pct: float = 0.0,
 ) -> float:
-    """每格往返成本率（%）= (买入佣金 + 卖出佣金 + 卖出印花税 + 双边过户费) / 金额 × 100。"""
+    """每格往返成本率（%）= (买入佣金 + 卖出佣金 + 卖出印花税 + 双边过户费) / 金额 × 100。
+
+    ``transfer_fee_pct`` 是**单边（每边）费率**（%）；本函数按买入、卖出各一次
+    计费，因此往返合计为 ``transfer_fee_pct × 2``。旧调用方若按「双边总费率」
+    传参，需要将费率减半。
+    """
     if amount <= 0:
         return 0.0
     buy = commission(amount, fee_pct, min_fee)

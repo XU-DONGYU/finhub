@@ -71,3 +71,22 @@ def test_technical_docs_cover_retry_helper_and_cache_fields():
         assert "post_with_backoff" in text, name
         assert "cache_path" in text and "cache_available" in text, name
         assert "min(30, Retry-After)" in text, name
+
+
+def test_prd_has_single_section_3_2():
+    """#70 的 PRD 章节不能重复，避免两个 Agent 读到不一致口径。"""
+    text = _read(PRODUCT / "PRD.md")
+    assert text.count("### 3.2 ") == 1, "PRD §3.2 重复或缺失"
+
+
+def test_user_guide_contains_concurrent_run_script():
+    """ROADMAP #70 的「4~8 路并发验证脚本」必须有可复制证据。"""
+    text = _read(PRODUCT / "USER_GUIDE.md")
+    for token in (
+        "ThreadPoolExecutor",
+        "post_with_backoff",
+        "backtest5m/ensure",
+        "max_workers=4",
+        "4~8",
+    ):
+        assert token in text, f"USER_GUIDE.md 缺少并发验证脚本要素：{token}"

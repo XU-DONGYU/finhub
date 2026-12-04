@@ -146,6 +146,9 @@ def run_backtest(
     - ``transfer_fee_pct``：每边过户费率（%），买入、卖出各计一次；A 股股票 0.001，
       ETF/可转债传 0.0；
     - 返回字段与 ``finhub/core/backtest.py`` 保持一致，并新增 ``trades`` 明细。
+
+    .. versionchanged:: 参数语义明确为「单边（每边）费率」。旧调用方若按
+       「双边总费率」传参，需要将费率减半，否则会重复计费一倍。
     """
     out = _empty_backtest()
     if not klines:
