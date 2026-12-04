@@ -186,12 +186,41 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
   冒烟会在"前端资源 token"处失败。部署脚本会在重启前预检该路径，缺 `index.html` 时直接判失败并回滚。
 - 备份改为整仓快照，不再写死源码目录名，后续再调整目录结构也不会因为 `tar` 找不到目录而放弃部署。
 
+预检与单元同步的失败语义（与 `tests/deploy/` 回归测试一一对应）：
+
+| 场景 | 行为 |
+|---|---|
+| `FINHUB_WEB_ROOT` 指向旧路径 / 缺 `index.html` | `FAILED=1`，不执行前向重启，直接回滚 |
+| `/etc/finhub/finhub.env` 语法错误 | `FAILED=1`，不执行前向重启；不会因 `|| true` 静默跳过 |
+| `.venv/bin/python` 存在但 `Settings.from_env()` 抛异常 | `FAILED=1`，不执行前向重启 |
+| `.venv/bin/python` 不存在 | 记 `warn: ... 跳过 web root 预检` 后继续（保持旧行为） |
+| 单元安装或 `daemon-reload` 失败 | `FAILED=1`，跳过前向重启并回滚，避免用未生效的单元重启 |
+| 回滚时 `git reset --hard` 失败 | 只记录人工介入；**不同步单元、不重启**，避免"半新半旧"工作树 |
+| `pull-deploy.sh` / `deploy-remote.ps1` 重启失败 | 用覆盖前的单元备份恢复 + `daemon-reload`，再重启旧代码 |
+
 - **成功**：清除失败记录，清理旧备份。
 - **失败**（重启 / 健康检查 / 冒烟任一不过）：自动 `git reset --hard` 回滚到部署前的提交并重启，
   把失败提交写入 `autodeploy.state`；**同一个提交不会每分钟重试**，等下一个新提交或手动 `--retry`。
 - **跳过的情况**：存在 `data/autodeploy.hold`；服务器工作区有未提交修改（例如用
   `deploy-remote.ps1` 手动推过代码）；`finhub-screen/track/dragon/backup` 正在运行
   （避免打断同步任务），下一分钟再部署。
+
+### 部署脚本回归测试
+
+部署脚本的故障模式用离线 pytest 覆盖，不需要 root、网络或真实 `/etc/systemd/system`：
+每个用例在临时目录建 git 仓库（本地 bare remote），用 `PATH` 前置的 fake
+`systemctl`/`curl`/`sleep`/`git` 记录调用，并通过 `FINHUB_REPO`、`FINHUB_SYSTEMD_DIR`、
+`FINHUB_ENV_FILE`、`FINHUB_AUTODEPLOY_LOCK` 指向临时路径。
+
+```bash
+bash tests/deploy/run-all.sh          # 等价于 python -m pytest -q tests/deploy
+```
+
+覆盖：整仓备份排除规则、单元缺失/相同/不同/无单元/`daemon-reload` 失败、
+web root 预检的旧路径/env 语法错误/Python 执行失败/Python 缺失、回滚 `git reset` 失败、
+`pull-deploy.sh` 与 `deploy-remote.ps1` 远端模板的单元回滚、安装清单与 glob 一致性、
+`deploy-remote.ps1` 的 UTF-8 BOM。新增 systemd 单元时无需改测试：安装与同步共用
+`deploy/*.service|*.timer` glob，清单一致性用例会自动断言"仓库单元 == 已安装单元"。
 
 常用命令：
 

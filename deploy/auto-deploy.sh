@@ -23,8 +23,11 @@ LOG_DIR="$REPO/data/logs"
 LOG="$LOG_DIR/autodeploy.log"
 STATE="$REPO/data/autodeploy.state"
 HOLD="$REPO/data/autodeploy.hold"
-LOCK="/run/finhub-autodeploy.lock"
+LOCK="${FINHUB_AUTODEPLOY_LOCK:-/run/finhub-autodeploy.lock}"
 HEALTH_URL="${FINHUB_HEALTH_URL:-http://127.0.0.1:8200/api/v1/health}"
+# 可在测试/非标准部署中用环境变量覆盖；生产默认值保持不变。
+SYSTEMD_DIR="${FINHUB_SYSTEMD_DIR:-/etc/systemd/system}"
+ENV_FILE="${FINHUB_ENV_FILE:-/etc/finhub/finhub.env}"
 KEEP_BACKUPS=10
 TS="$(date +%Y%m%d-%H%M%S)"
 
@@ -80,22 +83,33 @@ cleanup_backups() {
   )
 }
 
-# 把仓库里的 systemd 单元同步到 /etc/systemd/system。
+# 把仓库里的 systemd 单元同步到 SYSTEMD_DIR。
 # 代码目录结构变化（如 finhub/ → src/finhub/）时，单元的 PYTHONPATH 等路径也要跟着变，
 # 否则重启后 import 失败；前向部署和回滚都调用它，保证单元与工作树版本一致。
+# 返回非 0 表示同步失败（安装失败或 daemon-reload 失败），调用方必须放弃重启。
 sync_units() {
-  local unit name synced=""
+  local unit name synced="" failed=0
   for unit in "$REPO"/deploy/*.service "$REPO"/deploy/*.timer; do
     [ -f "$unit" ] || continue
     name="$(basename "$unit")"
-    if ! cmp -s "$unit" "/etc/systemd/system/$name"; then
-      install -m 0644 "$unit" "/etc/systemd/system/$name" && synced="$synced $name"
+    if ! cmp -s "$unit" "$SYSTEMD_DIR/$name"; then
+      if install -m 0644 "$unit" "$SYSTEMD_DIR/$name"; then
+        synced="$synced $name"
+      else
+        log "ERROR: 安装 systemd 单元 $name 失败"
+        failed=1
+      fi
     fi
   done
   if [ -n "$synced" ]; then
-    systemctl daemon-reload || log "warn: systemctl daemon-reload 失败"
-    log "units synced:$synced"
+    if systemctl daemon-reload; then
+      log "units synced:${synced# }"
+    else
+      log "ERROR: systemctl daemon-reload 失败，新单元未生效"
+      failed=1
+    fi
   fi
+  return "$failed"
 }
 
 print_status() {
@@ -202,20 +216,50 @@ else
 fi
 
 # 单元里的 PYTHONPATH 指向源码目录，目录结构变化后必须同步，否则重启即 import 失败
-sync_units
+FAILED=0
+if ! sync_units; then
+  FAILED=1
+fi
 
 # ---- 5. 重启 + 健康检查 + 冒烟 ----
-FAILED=0
+if [ "$FAILED" != 0 ]; then
+  log "ERROR: systemd 单元同步失败，跳过重启与冒烟，直接回滚"
+fi
 
 # 5.1 环境变量与代码布局一致性：FINHUB_WEB_ROOT 仍指向迁移前路径时，
 #     静态资源会 404（health 仍是 ok），表现为冒烟里前端 token 全部缺失。
-if [ -x "$REPO/.venv/bin/python" ]; then
-  WEB_ROOT="$(set -a; . /etc/finhub/finhub.env 2>/dev/null; set +a; \
-    PYTHONPATH="$REPO/src" "$REPO/.venv/bin/python" \
-    -c 'from finhub.config import Settings; print(Settings.from_env().web_root)' 2>/dev/null || true)"
-  if [ -n "$WEB_ROOT" ] && [ ! -f "$WEB_ROOT/index.html" ]; then
-    log "ERROR: FINHUB_WEB_ROOT=$WEB_ROOT 下没有 index.html（/etc/finhub/finhub.env 与代码目录不匹配）"
-    FAILED=1
+#     这里的预检必须区分：
+#       - python 不存在：无法预检，记 warn 后跳过（保持旧行为，不阻塞部署）；
+#       - python 存在但加载 env / 读取配置失败：必须判失败，不能被 `|| true` 吞掉。
+PY="$REPO/.venv/bin/python"
+if [ "$FAILED" = 0 ]; then
+  if [ ! -x "$PY" ]; then
+    log "warn: 未找到 $PY，跳过 web root 预检"
+  else
+    if [ -f "$ENV_FILE" ]; then
+      set -a
+      if ! . "$ENV_FILE"; then
+        log "ERROR: 无法加载 $ENV_FILE（语法错误或不可读），web root 预检失败"
+        FAILED=1
+      fi
+      set +a
+    fi
+    if [ "$FAILED" = 0 ]; then
+      if WEB_ROOT="$(PYTHONPATH="$REPO/src" "$PY" \
+            -c 'from finhub.config import Settings; print(Settings.from_env().web_root)' \
+            2>>"$LOG")"; then
+        if [ -z "$WEB_ROOT" ]; then
+          log "ERROR: FINHUB_WEB_ROOT 为空（配置加载异常），web root 预检失败"
+          FAILED=1
+        elif [ ! -f "$WEB_ROOT/index.html" ]; then
+          log "ERROR: FINHUB_WEB_ROOT=$WEB_ROOT 下没有 index.html（$ENV_FILE 与代码目录不匹配），web root 预检失败"
+          FAILED=1
+        fi
+      else
+        log "ERROR: 读取 FINHUB_WEB_ROOT 失败（$ENV_FILE 或 finhub.config 异常），web root 预检失败"
+        FAILED=1
+      fi
+    fi
   fi
 fi
 
@@ -252,15 +296,20 @@ if [ "$CUR" = "$REM" ]; then
   log "没有可回滚的旧提交（部署前已是最新），保持当前代码，仅重启"
 else
   log "!! 回滚到 $(short "$CUR") $(git log -1 --format=%s "$CUR")"
+  # 只有代码确实回滚成功，才能同步旧单元并重启；reset 失败时工作树是半新半旧，
+  # 此时同步单元/重启可能把线上带进"新单元 + 旧代码"的 import 失败态。
   if ! git reset --hard "$CUR" >>"$LOG" 2>&1; then
-    log "ERROR: 回滚 git reset 失败，需要人工介入（备份：$BK）"
-  fi
-  sync_units
-  systemctl restart finhub >>"$LOG" 2>&1 || log "ERROR: 回滚后重启 finhub 失败"
-  if wait_health; then
-    log "rollback ok, health=ok, HEAD=$(short "$(head_sha)")"
+    log "ERROR: 回滚 git reset 失败，需要人工介入（备份：$BK）；跳过单元同步与重启"
   else
-    log "ERROR: 回滚后健康检查仍失败，需要人工介入（备份：$BK）"
+    if ! sync_units; then
+      log "ERROR: 回滚时同步 systemd 单元失败，仍尝试重启旧代码"
+    fi
+    systemctl restart finhub >>"$LOG" 2>&1 || log "ERROR: 回滚后重启 finhub 失败"
+    if wait_health; then
+      log "rollback ok, health=ok, HEAD=$(short "$(head_sha)")"
+    else
+      log "ERROR: 回滚后健康检查仍失败，需要人工介入（备份：$BK）"
+    fi
   fi
 fi
 

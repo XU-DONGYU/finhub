@@ -8,7 +8,7 @@
 set -euo pipefail
 
 REPO="${FINHUB_REPO:-/srv/finhub}"
-SYSD="/etc/systemd/system"
+SYSD="${FINHUB_SYSTEMD_DIR:-/etc/systemd/system}"
 cd "$REPO"
 
 if [ "${1:-}" = "--disable" ]; then
@@ -23,23 +23,20 @@ fi
 
 # 一并安装服务与任务类单元：代码目录结构（如 finhub/ → src/finhub/）变化时，
 # 单元的 PYTHONPATH / ExecStart 路径必须与代码同步，否则重启即 import 失败。
-for unit in finhub.service \
-            finhub-autodeploy.service finhub-autodeploy.timer \
-            finhub-screen.service finhub-screen.timer \
-            finhub-track.service finhub-track.timer \
-            finhub-dragon.service finhub-dragon.timer \
-            finhub-backup.service finhub-backup.timer; do
-  [ -f "deploy/$unit" ] || { echo "缺少 deploy/$unit" >&2; exit 1; }
+# 清单用 glob 与 auto-deploy.sh 的 sync_units 保持一致，避免新增单元后漏装。
+UNITS=()
+for unit in deploy/*.service deploy/*.timer; do
+  [ -f "$unit" ] || continue
+  UNITS+=("$unit")
+done
+[ "${#UNITS[@]}" -gt 0 ] || { echo "deploy/ 下没有 *.service/*.timer" >&2; exit 1; }
+for required in finhub.service finhub-autodeploy.service finhub-autodeploy.timer; do
+  [ -f "deploy/$required" ] || { echo "缺少 deploy/$required" >&2; exit 1; }
 done
 
 chmod 0755 deploy/auto-deploy.sh
-for unit in finhub.service \
-            finhub-autodeploy.service finhub-autodeploy.timer \
-            finhub-screen.service finhub-screen.timer \
-            finhub-track.service finhub-track.timer \
-            finhub-dragon.service finhub-dragon.timer \
-            finhub-backup.service finhub-backup.timer; do
-  install -m 0644 "deploy/$unit" "$SYSD/$unit"
+for unit in "${UNITS[@]}"; do
+  install -m 0644 "$unit" "$SYSD/$(basename "$unit")"
 done
 systemctl daemon-reload
 systemctl enable --now finhub-autodeploy.timer
