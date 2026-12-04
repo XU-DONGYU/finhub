@@ -422,36 +422,45 @@ $ python -m pytest
 
 ---
 
-## PR #101 — `docs(pm): 补齐拆单口径的可机械校验判据（PR #99 QA 返工）`
+## PR #106 — `feat(pm): 将拆单判据落成可机械校验的 issue_lint（PR #101 QA 返工）`
 
-**结论**：第 1/3 轮 QA 打回意见已处理。原先
-`test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` 只断言提示词
-文本里“出现过”判据，无法拦截 6 条 AC 或未映射 AC 的 Issue；本轮把判据落成
-标准库纯函数 `finhub.pm.issue_lint::lint_issue_body`，并新增行为级单测。
-提示词存在性断言保留，用于防止 `pm.md` 回退。
+**结论**：第 1/3 轮 QA 打回意见已处理。本轮保留远端返工中已有的 CLI、
+`ac_count`、围栏示例过滤、复选框旧模板兼容与 `tests/test_pm_issue_lint.py`
+行为测试，并在其上修复跨层判定误伤、测试清单窗口串味与 `max_ac` 文案不一致。
+`qa-summary.md` 只记录本 PR 的真实测试证据。
 
-### QA 意见与修复映射
+### 本轮 QA 意见与修复映射
 
 | QA 项 | 修复 | 行为级证据 |
 |---|---|---|
-| P1 仅字符串存在性断言 | 新增 `src/finhub/pm/issue_lint.py`；`lint_issue_body` 返回 `ok/reason/violations/codes`，一次返回全部不合格项 | `test_issue_lint_rejects_six_acs_and_requires_small_steps`、`test_issue_lint_rejects_acs_without_test_or_manual_mapping`、`test_issue_lint_reports_all_violations_in_one_pass` |
-| P1 边界：恰好 5 条 / 6 条 / 无映射 | AC 解析支持 `-`、`1.`、`AC1:` 与缩进续行；只计最外层 AC | `test_issue_lint_accepts_exactly_five_mapped_acs`、`test_issue_lint_does_not_count_nested_mapping_as_extra_ac` |
-| P1 「回归影响面」判据 | 小节缺失/为空/只写「无」均拒绝；`无（理由）` 通过 | `test_issue_lint_requires_regression_section_to_be_present_and_non_empty`、`test_issue_lint_requires_reason_when_regression_is_none` |
-| P2 脆弱的旧文案否定断言 | 改为正则 `1\s*[-~到至]\s*2\s*个核心文件`，语义不变不再误判 | `test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` |
-| P2 跨层测试清单 | 两个及以上 `src/finhub/{core,services,api,web}/` 路径或「涉及层」声明视为跨层；要求每层用例 + 新增用例落点 | `test_issue_lint_requires_test_list_for_cross_layer_changes`、`test_issue_lint_rejects_cross_layer_without_new_test_location`、`test_issue_lint_accepts_cross_layer_with_per_layer_and_new_test` |
-| 大需求拆小步 | 超限 `ac-limit` 的 `reason` 明确要求拆成小步迭代 | `test_issue_lint_rejects_six_acs_and_requires_small_steps` |
-| 文档同步 | `ARCHITECTURE.md` §13 记录 API、错误码、解析口径、CI 接线状态与测试锚点；`pm.md` 第 3 条写明可解析格式 | `test_technical_docs_document_pm_issue_lint_contract` |
+| P1 `_detect_layers` 把「回归影响面」里的层名误判为跨层 | 跨层判定先去掉「回归影响面」整节（含子标题）再扫描；回归面提到其它层不再触发测试清单 | `tests/test_pm_issue_lint.py::test_issue_lint_does_not_treat_regression_section_as_cross_layer` |
+| P2 每层用例窗口取「当前行 + 后两行」造成跨层串味 | 收紧为**同一行**：层名必须是行首标签（`- core: tests/...::test_...`），且该行含测试引用；`tests/test_api.py` 文件名不再被误认为 api 层标签 | `::test_issue_lint_does_not_borrow_test_ref_from_next_layer` |
+| P2 `ac-limit` 的 `reason` 硬编码「≤5」 | 统一使用生效的 `max_ac`；`max_ac=3` 时文案为「AC 上限 ≤ 3 条」 | `::test_issue_lint_reason_uses_effective_max_ac` |
+| P2 `qa-summary.md` 标题与验证结果错位 | 小节改为 `PR #106`，补实际测试清单与真实 `pytest` 输出 | 本文件 |
+| 保留远端返工 | CLI 退出码 0/1/2、`ac_count`、围栏示例过滤、旧复选框模板兼容、`tests/test_pm_issue_lint.py` 全部保留 | `::test_fenced_example_acs_do_not_count`、`::test_cli_outputs_json_and_uses_exit_code`、`::test_cli_missing_file_returns_2` |
+| 文档同步 | `ARCHITECTURE.md` §13 与 `.agents/prompts/pm.md` 同步「只看改动声明」「同行行首标签」「CLI 自检」口径 | `tests/test_pm_docs_contract.py::test_technical_docs_document_pm_issue_lint_contract` |
 
-### 覆盖率（判据维度）
+### 测试文件清单
+
+| 文件 | 类型 | 覆盖点 |
+|---|---|---|
+| `tests/test_pm_issue_lint.py` | 行为级单测 + CLI | 5/6 条 AC、无映射、人工步骤、跨层缺清单、回归影响面缺失/空/裸「无」、围栏示例不计入、跨层误判与窗口串味回归、`max_ac` 文案、CLI 0/1/2 |
+| `tests/test_pm_docs_contract.py` | 文档契约 | 提示词判据语义正则、正向锚点、旧文件数口径否定、ARCHITECTURE §13 锚点 |
+| `docs/technical/ARCHITECTURE.md` | 技术文档 | `pm/` 依赖边界、API/`ac_count`、错误码、解析口径、CLI 退出码、测试锚点 |
+| `.agents/prompts/pm.md` | Agent 提示词 | 可解析 Issue 格式、跨层口径与自检 CLI 引用 |
+
+### 判据覆盖（本轮新增后）
 
 | 判据 | 行为级覆盖 |
 |---|---|
 | AC ≤ 5 | ✅ 5 条通过 / 6 条拒绝 / 嵌套映射不重复计数 |
 | 每条 AC 映射测试或人工步骤 | ✅ 无映射拒绝 / `人工：` 通过 |
-| 跨层必列测试清单 | ✅ 缺清单拒绝 / 缺层拒绝（由逐层检查覆盖）/ 缺新增落点拒绝 / 完整通过 |
+| 跨层必列测试清单 | ✅ 缺清单拒绝 / 缺层拒绝 / 缺新增落点拒绝 / 完整通过 |
 | 回归影响面存在且非空 | ✅ 缺失、空、仅「无」、`无（理由）` 四种边界 |
-| 大需求拆小步 | ✅ 超限原因含「AC 上限」与「拆小步」 |
-| 旧「1-2 个核心文件」移除 | ✅ 正则防回退，不依赖精确旧措辞 |
+| 回归面提及其它层不误判跨层 | ✅ 只改 core + 回归面写 services → 通过 |
+| 用例不得跨层借用 | ✅ `api:` 空行后接「新增用例」→ 拒绝并点名 api |
+| `max_ac` 文案一致 | ✅ `max_ac=3` 不再出现「≤5 条」 |
+| CLI 契约 | ✅ 0/1/2 退出码与 JSON 输出 |
 
 ### 验证结果
 
@@ -459,17 +468,20 @@ $ python -m pytest
 $ python -m compileall -q src tests
 (无输出，PASS)
 
-$ python -m pytest -q tests/test_pm_docs_contract.py
-25 passed
+$ python -m pytest -o addopts="" -q tests/test_pm_issue_lint.py tests/test_pm_docs_contract.py
+41 passed in 0.03s
 
 $ python -m pytest -q
-1134 tests collected，1 skipped，无 failed
+(退出码 0；仓库 addopts 已含 -q，双重静默不打印汇总)
+
+$ python -m pytest -o addopts="" -q
+1156 passed, 1 skipped, 1 warning in 10.76s
 ```
 
 ### 边界与未接线项
 
 - 本 PR 不修改 `.github/workflows/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
 - linter 已是可被 CI 调用的纯函数，但尚未接入生产 workflow；接线前由
-  `tests/test_pm_docs_contract.py` 作为离线门禁，不宣称生产 Issue 已被强制拦截。
-  接线方式见 `docs/technical/ARCHITECTURE.md` §13.4。
+  `tests/test_pm_issue_lint.py` 与 `tests/test_pm_docs_contract.py` 作为离线门禁，
+  不宣称生产 Issue 已被强制拦截。接线方式见 `docs/technical/ARCHITECTURE.md` §13.4。
 - `docs/product/USER_GUIDE.md` 无需更新：无用户可见 CLI/API/前端行为变更。

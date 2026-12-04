@@ -46,8 +46,8 @@ Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
 只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services`
 引用。它只解析 Issue 正文（纯字符串），不读写数据库、不访问网络。PM 提示词
 `.agents/prompts/pm.md` 是判据的文字来源，`finhub/pm/issue_lint.py` 是可执行的
-契约；两者由 `tests/test_pm_docs_contract.py` 同时锁定，避免“提示词写了、实际
-Issue 仍可超限”的漂移。详见 §13。
+契约；两者由 `tests/test_pm_issue_lint.py` 与 `tests/test_pm_docs_contract.py`
+同时锁定，避免“提示词写了、实际 Issue 仍可超限”的漂移。详见 §13。
 
 ## 2. 设计模式
 
@@ -852,10 +852,11 @@ python -m pytest -q
 
 ## 13. 工程辅助：PM Issue 拆单的机械校验
 
-实现：`src/finhub/pm/issue_lint.py`；测试：`tests/test_pm_docs_contract.py`。
-本模块承接 PR #99 的 QA 返工：原实现只断言 PM 提示词里“出现过”判据字样，
-无法拦截一个写了 8 条 AC 的 Issue；现在把判据落成纯函数，测试针对函数行为，
-而不是提示词文本。
+实现：`src/finhub/pm/issue_lint.py`（纯标准库，不 import 运行时模块）；
+行为级测试：`tests/test_pm_issue_lint.py`；文档契约：
+`tests/test_pm_docs_contract.py`。本模块承接 PR #99/#101 的 QA 返工：原实现只
+断言 PM 提示词里“出现过”判据字样，无法拦截一个写了 8 条 AC 的 Issue；现在把
+判据落成纯函数，测试针对函数行为，而不是提示词文本。
 
 `pm/` 与 `ci/` 一样属于工程基建：只依赖 Python 标准库，不在
 `api -> services -> core -> parsing/sources -> db` 运行时依赖链上，不读写
@@ -869,8 +870,16 @@ from finhub.pm.issue_lint import lint_issue_body
 result = lint_issue_body(issue_body)   # issue_body: str
 result.ok          # bool
 result.reason      # "OK" 或全部不合格原因的拼接（含判据关键词）
+result.ac_count    # 解析到的 AC 数量，便于 PM 自检与 CLI 输出
 result.violations  # tuple[LintViolation, ...]，每项有 code / message
 result.codes       # tuple[str, ...]，便于 CI 做稳定断言
+```
+
+CLI：
+
+```bash
+python -m finhub.pm.issue_lint --body-file /tmp/issue.md
+# ok=true → 退出 0；判据不满足 → 退出 1；文件读取失败 → 退出 2
 ```
 
 `lint_issue_body(body, *, max_ac=5)` 只接受 `str`；`max_ac` 必须在 `1..5`，
@@ -882,11 +891,11 @@ result.codes       # tuple[str, ...]，便于 CI 做稳定断言
 | 判据 | 错误码 | `reason` 关键词 / 语义 |
 |---|---|---|
 | 必须有非空「验收标准 (AC)」小节 | `ac-missing` / `ac-empty` | 「验收标准」；无列表项时判空 |
-| AC 不超过 5 条 | `ac-limit` | 「AC 上限」「拆小步」；超限即视为未拆小步 |
+| AC 不超过 5 条 | `ac-limit` | 「AC 上限」「拆小步」；`reason` 使用生效的 `max_ac`；超限即视为未拆小步 |
 | 每条 AC 映射到用例或人工步骤 | `ac-unmapped` | 「无法映射」；逐条列出缺映射的 AC 序号 |
 | 跨层必须有测试清单 | `cross-layer-tests` | 「跨层必列测试清单」「测试文件」「新增用例落点」 |
 | 每个被改层至少一条回归用例 | `cross-layer-layer-missing` | 列出缺用例的层 |
-| 写明新增用例落点 | `cross-layer-new-test-missing` | 必须有「新增」+ `tests/...::test_...` |
+| 写明新增用例落点 | `cross-layer-new-test-missing` | 必须有「新增」+ `tests/...::test_...`（兼容只给 `tests/...py`） |
 | 必须有「回归影响面」小节 | `regression-missing` / `regression-empty` | 「回归影响面」；空小节同样拒绝 |
 | 写「无」必须附理由 | `regression-no-reason` | 仅 `无` / `无影响` 不通过；`无（仅改提示词与测试）` 通过 |
 
@@ -898,28 +907,35 @@ result.codes       # tuple[str, ...]，便于 CI 做稳定断言
 - 标题按 Markdown `#`～`######` 切分；「验收标准」/「AC」标题下的**最外层**
   列表项计为 AC，支持 `-` / `*` / `+` / `1.` / `1、` / `AC1:`，以及
   `- [ ]` 复选框；缩进续行并入所属 AC，因此映射可写在下一行。
+- 围栏代码块（``` / ~~~）中的模板示例不计入 AC；没有显式 AC 标题时，兼容只用
+  复选框列验收项的旧模板。
 - 测试映射识别 `tests/<path>::test_<name>`（含参数化 `[...]`）；人工映射识别
-  `人工：` / `人工:`。嵌套的验证子项不会被误算成额外 AC。
-- 跨层判定：正文出现两个及以上 `src/finhub/{core,services,api,web}/` 路径，
-  或「涉及层 / 改动层 / 影响范围：」行声明多个层。`web` 对外展示为「前端」。
-- 跨层测试清单标题识别「测试清单 / 受影响测试 / 测试文件 / 回归测试 /
-  新增用例」；每个层名与测试引用需出现在同一行或其后的两行内，避免只写
-  「已有测试覆盖」。
+  `人工：` / `人工:` 且冒号后必须有内容。嵌套的验证子项不会被误算成额外 AC。
+- 跨层判定**只看改动声明**：先去掉「回归影响面」整节（含其子标题），再看
+  两个及以上 `src/finhub/{core,services,api,web}/` 路径，或「涉及层 / 改动层 /
+  影响范围：」行声明多个层。仅在「回归影响面」提到其它层（例如只改 core、
+  回归面写 services 的调用方）**不算**跨层，不触发测试清单。`web` 对外展示为
+  「前端」。
+- 跨层测试清单标题识别「测试清单 / 受影响测试 / 测试影响 / 测试文件 /
+  回归测试 / 新增用例」；测试清单一旦标层，每个层名必须作为**同一行的行首标签**
+  （如 `- core: tests/...::test_...`，允许加粗/反引号），且该行必须含
+  测试引用。不接受「层名在当前行、用例在下一行」的续行归属，也避免把
+  `tests/test_api.py::test_...` 里的文件名误当成 api 层标签；完全未标层的旧
+  清单保持兼容，但仍须写「新增」落点。
 - 「回归影响面」会去掉标题、HTML 注释、列表符号与加粗后再判空；只写
   `无` / `无影响`（含句末标点）视为缺理由。
 
 ### 13.4 与提示词、CI 的关系
 
-`.agents/prompts/pm.md` 第 3 条是判据的文字来源；本模块是其可执行版本，
-`tests/test_pm_docs_contract.py` 同时断言提示词包含判据、且 `lint_issue_body`
-在边界输入上的行为正确（恰好 5 条通过、6 条拒绝、无映射拒绝、跨层缺清单
-拒绝、回归影响面为「无」+理由通过）。
+`.agents/prompts/pm.md` 第 3 条是判据的文字来源；本模块是其可执行版本。
+`tests/test_pm_issue_lint.py` 覆盖 `lint_issue_body` 与 CLI 的行为边界，
+`tests/test_pm_docs_contract.py` 断言提示词与本文档没有回退。
 
 当前 PR **不修改** `.github/workflows/`（受保护），因此 linter 已可被 CI
 调用但尚未接入生产 workflow；接线时应在 Issue 打 `ready-for-dev` 标签前调用
 `lint_issue_body`，`ok=False` 时直接拒绝并打印 `reason`。在该接线完成前，
-`tests/test_pm_docs_contract.py` 是防止判据回退的离线门禁，并不宣称生产
-Issue 已被强制拦截。
+`tests/test_pm_issue_lint.py` 与 `tests/test_pm_docs_contract.py` 是防止判据
+回退的离线门禁，并不宣称生产 Issue 已被强制拦截。
 
 ### 13.5 测试锚点
 
@@ -937,5 +953,11 @@ Issue 已被强制拦截。
 | `test_issue_lint_supports_numbered_and_checkbox_ac_items` | `1. [ ]` / `2. [x]` 与 `人工：` 均可解析 |
 | `test_issue_lint_accepts_cross_layer_with_per_layer_and_new_test` | 四个层各有回归用例 + 新增落点 → 通过 |
 | `test_issue_lint_reports_all_violations_in_one_pass` | 一次返回 AC 超限、无映射、无理由三类问题 |
-| `test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` | 提示词仍保留判据；旧「1-2 个核心文件」用正则防回退 |
+| `test_issue_lint_does_not_treat_regression_section_as_cross_layer` | 只改 core 时回归面提到 services 不算跨层，`ok=True` |
+| `test_issue_lint_does_not_borrow_test_ref_from_next_layer` | api 层行无用例时不得借用下一行「新增用例」的引用，拒绝并点名 api |
+| `test_issue_lint_reason_uses_effective_max_ac` | `max_ac=3` 时 `reason` 写「AC 上限 ≤ 3 条」，不再硬编码「≤5 条」 |
+| `tests/test_pm_issue_lint.py::test_exactly_five_acs_passes` | 恰好 5 条且全部映射 → 通过，`ac_count=5` |
+| `::test_fenced_example_acs_do_not_count` | 围栏中的示例 AC 不计入 |
+| `::test_cli_outputs_json_and_uses_exit_code` / `::test_cli_missing_file_returns_2` | CLI 退出码 0/1/2 与 JSON 契约 |
+| `test_pm_prompt_declares_issue_sizing_criteria` | 提示词仍保留判据；旧「1-2 个核心文件」用正则防回退 |
 

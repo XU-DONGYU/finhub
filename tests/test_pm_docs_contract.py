@@ -66,19 +66,21 @@ def test_user_guide_transfer_fee_uses_per_side_wording():
     assert "单边按成交额的 0.001%" not in text
 
 
-def test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable():
-    """拆单口径必须留下可被 CI 机械核对的判据，避免只靠主观「范围收敛」。"""
+def test_pm_prompt_declares_issue_sizing_criteria():
+    """提示词必须保留硬判据；行为级校验由 tests/test_pm_issue_lint.py 覆盖。"""
     text = _read(ROOT / ".agents" / "prompts" / "pm.md")
 
-    assert re.search(r"1\s*[-~到至]\s*2\s*个核心文件", text) is None
-    assert "AC 上限 ≤ 5 条" in text
+    assert re.search(r"AC 上限\s*≤\s*5\s*条", text)
+    assert "不硬性限制修改文件数" in text
+    assert not re.search(r"1\s*[-~到]\s*2\s*个核心文件", text)
     assert "tests/...::test_..." in text
     assert "人工：" in text
     assert "跨层必列测试清单" in text
     assert "测试文件" in text
     assert "回归影响面" in text
+    assert "确认无影响时写「无」并说明理由" in text
     assert "不得打 `ready-for-dev`" in text
-    assert "lint_issue_body" in text
+    assert "finhub.pm.issue_lint.lint_issue_body" in text
 
 
 def _make_issue(
@@ -293,12 +295,20 @@ def test_technical_docs_document_pm_issue_lint_contract():
     text = _read(TECHNICAL / "ARCHITECTURE.md")
 
     assert "src/finhub/pm/issue_lint.py" in text
+    assert "tests/test_pm_issue_lint.py" in text
     assert "lint_issue_body" in text
     assert "ac-limit" in text
     assert "回归影响面" in text
+    assert "ac_count" in text
+    assert "--body-file" in text
     assert (
         "test_issue_lint_rejects_six_acs_and_requires_small_steps" in text
     )
+    assert "test_issue_lint_does_not_treat_regression_section_as_cross_layer" in text
+    assert "test_issue_lint_does_not_borrow_test_ref_from_next_layer" in text
+    assert "test_issue_lint_reason_uses_effective_max_ac" in text
+    assert "只看改动声明" in text
+    assert "同一行的行首标签" in text
 
 
 def test_technical_docs_min_oos_and_transfer_fee_are_aligned():
