@@ -99,13 +99,16 @@ class CloseAuthorization:
 
 
 def repository_owner(repository: str | None) -> str:
-    """从 ``owner/repo`` 提取 owner；非法/缺失输入返回空串。"""
+    """从严格的 ``owner/repo`` 提取 owner；非法/缺失输入返回空串。"""
     if not repository:
         return ""
-    owner, separator, name = repository.partition("/")
-    if not separator or not owner.strip() or not name.strip():
+    parts = repository.split("/")
+    if len(parts) != 2:
         return ""
-    return owner.strip()
+    owner, name = parts[0].strip(), parts[1].strip()
+    if not owner or not name:
+        return ""
+    return owner
 
 
 def _same_login(left: str | None, right: str | None) -> bool:

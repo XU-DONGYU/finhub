@@ -378,8 +378,13 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
 
 这样即使 `close-linked-issues.yml` 的 `if` 只校验同仓库分支（不再校验
 `github.actor == repo_owner`），脚本侧仍保留等价护栏：协作者在 PR 正文写
-`closes #123` 不会关闭他人负责的 Issue。本地排障（未设置 `CI`、`GITHUB_ACTOR`、
-`GITHUB_REPOSITORY`）会放行并打印告警，便于复现 `gh` 调用。
+`closes #123` 不会关闭他人负责的 Issue。
+
+本地排障仅在**未设置 `CI` 且缺少 `GITHUB_ACTOR`/`GITHUB_REPOSITORY`** 时放行并
+打印“本地运行”告警；若 `CI=true` 但身份变量缺失，仍按 fail-closed 返回 1，
+避免 CI 误配置时静默越权。该行为由
+`test_local_troubleshooting_is_allowed_with_warning` 与
+`test_ci_without_identity_fails_closed` 锁定。
 
 ### 10.5 `GH_PAT` 策略（`auto-merge.yml`）
 

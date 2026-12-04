@@ -65,7 +65,7 @@ workflow 注释受 `.github/` 保护，需维护者落地（策略已归档，�
 | P0-1 脚本缺失 | `scripts/close_linked_issues.py` 自 #38（`fa978c7`）起已在 main；本 PR 补齐授权 API 导出，并用脚本存在性 + 真实子进程测试锁定 |
 | P0-3 越权关闭 | 新增 `authorize_close`：owner / `mergedBy == owner` / PR 带 `auto-close` 标签才允许；否则跳过，元数据读取失败 fail-closed |
 | P0-2 GH_PAT | `.github/` 受保护，开发 Agent 不修改；`docs/technical/ARCHITECTURE.md` §10.5 记录 PAT 原因、最小 scope、回退与可直接粘贴的 workflow 注释 |
-| P1-1 测试 | 新增 `tests/scripts/test_close_linked_issues.py`，36 个用例 |
+| P1-1 测试 | 新增 `tests/scripts/test_close_linked_issues.py`，45 个用例 |
 | P1-2 checkout | 保留并说明：workflow 执行仓库内脚本，脚本通过 `Path(__file__)` 导入 `src/finhub/ci/...`，不 checkout 时文件不存在 |
 | P1-3 权限 | 静态断言 `issues: write`、`pull-requests: read`、`contents: read`，以及 auto-merge 的 `contents: write` + `pull-requests: write` |
 | P1-4 importlib | `--import-mode=importlib` 仅为解决 `tests/unit` 与 `tests/scripts` 同名文件；收集数对比见下 |
@@ -74,7 +74,7 @@ workflow 注释受 `.github/` 保护，需维护者落地（策略已归档，�
 
 | 文件 | 类型 | 覆盖点 |
 |---|---|---|
-| `tests/scripts/test_close_linked_issues.py` | 脚本契约（mock + 真实子进程） | QA 7 场景、owner/`auto-close`/`mergedBy`/fail-closed 授权、metadata 边界、workflow 权限与 checkout 一致性 |
+| `tests/scripts/test_close_linked_issues.py` | 脚本契约（mock `gh pr view` + 真实子进程） | QA 7 场景、owner/`auto-close`/`mergedBy`/fail-closed 授权（真实 `_load_pr_metadata` 路径）、metadata 边界、workflow 权限与 checkout 一致性 |
 | `tests/unit/test_close_linked_issues.py` | 单元 | 候选解析、not-found 分类、JSON 解析（沿用 #38） |
 | `tests/integration/test_gh_issue_close.py` | 集成 | `isPullRequest`/已关闭/限流/部分失败/包装 re-export（沿用 #38，main 用例补 owner 身份） |
 | `tests/frontend/test_workflow_yaml.py` | 静态 | 同仓库 head 门禁、checkout + 脚本接线、最小权限 |
@@ -95,24 +95,43 @@ workflow 注释受 `.github/` 保护，需维护者落地（策略已归档，�
 
 ```text
 src/finhub/ci/__init__.py                 3 stmts,  0 miss,  0 branch, 100%
-src/finhub/ci/close_linked_issues.py    217 stmts,  3 miss, 74 branch,  98%
-  missing: 107 (repository_owner 非法分隔符), 150 (mergedBy 字符串分支),
-           329 (_stderr_excerpt 空 stderr 兜底)
-TOTAL                                   220 stmts,  3 miss, 74 branch,  98%
+src/finhub/ci/close_linked_issues.py    220 stmts,  0 miss, 76 branch, 100%
+  line:   220/220 = 100%
+  branch:  76/76  = 100% (0 partial)
+  missing: none
+TOTAL                                   223 stmts,  0 miss, 76 branch, 100%
 ```
 
-新增脚本 line/branch 均 ≥ 90%/80% 门槛。
+新增脚本 line/branch 均为 100%，高于 90%/80% 门槛。
 
 ### 收集数与回归验证
 
 ```text
 origin/main（改动前）: 644 tests collected
-本分支（改动后）:     682 tests collected
-增量: 36 (tests/scripts) + 2 (tests/frontend 静态) = 38，无测试被静默丢弃
+本分支（改动后）:     691 tests collected
+增量: 45 (tests/scripts) + 2 (tests/frontend 静态) = 47，无测试被静默丢弃
+```
+
+同名文件收集证据（importlib 模式下两个文件都实际收集）：
+
+```text
+$ pytest --collect-only -q -o addopts="--import-mode=importlib" \
+    | grep "test_close_linked_issues.py::" | cut -d: -f1 | sort | uniq -c
+     45 tests/scripts/test_close_linked_issues.py
+     39 tests/unit/test_close_linked_issues.py
+```
+
+workflow 当前内容证据（#47 合入后 actor 门禁为空）：
+
+```text
+$ grep -n "github.actor" .github/workflows/close-linked-issues.yml
+(无输出)
+$ git show -s --format='%H %s' e3839a2
+e3839a2f83197b239313cbc7fc5e30739fe63905 Merge pull request #47 from XU-DONGYU/fix/close-linked-issues-wiring
 ```
 
 - `python -m compileall -q src tests`：PASS
-- `python -m pytest -q`：682 collected / 681 passed / 1 skipped
+- `python -m pytest -q`：691 collected / 690 passed / 1 skipped
 - CI：Build & QA Coverage、Docs-as-Code Sync Gate、Security SAST (CodeQL)、
   QA Async PR Review 全部 PASS
 

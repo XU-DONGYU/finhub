@@ -30,6 +30,7 @@ from finhub.ci.close_linked_issues import (
     extract_candidates,
     main,
     parse_pr_metadata,
+    repository_owner,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,6 +87,7 @@ def fake_runner(
     view_rc: int = 0,
     pr_view_rc: int = 0,
     pr_view_stdout: str | None = None,
+    pr_view_stderr: str = "HTTP 403: Resource not accessible",
 ):
     """模拟 ``gh``，同时记录调用顺序；默认 Issue 为 OPEN 且合入者是 owner。"""
 
@@ -101,7 +103,7 @@ def fake_runner(
             if pr_view_stdout is not None:
                 return completed(stdout=pr_view_stdout)
             if pr_view_rc != 0:
-                return completed(returncode=pr_view_rc, stderr="HTTP 403: Resource not accessible")
+                return completed(returncode=pr_view_rc, stderr=pr_view_stderr)
             return completed(stdout=pr_json(labels=labels, merged_by=merged_by))
         if command[:2] == ["gh", "issue"] and command[2] in {"edit", "close"}:
             return completed()
@@ -110,10 +112,15 @@ def fake_runner(
     return run
 
 
-def run_main(env, *, runner_calls=None, out=None, **runner_kwargs):
+def run_main(env, *, runner_calls=None, out=None, **gh_kwargs):
+    """只通过环境变量驱动 ``main()``；``gh_kwargs`` 仅配置 fake ``gh`` 输出。
+
+    注意：``labels`` / ``merged_by`` 不会注入 ``main()``，而是作为 fake
+    ``gh pr view`` 的返回值，确保测试覆盖真实的 ``_load_pr_metadata`` 路径。
+    """
     calls: list[list[str]] = runner_calls if runner_calls is not None else []
     logs: list[str] = out if out is not None else []
-    with patch("subprocess.run", side_effect=fake_runner(calls, **runner_kwargs)):
+    with patch("subprocess.run", side_effect=fake_runner(calls, **gh_kwargs)):
         rc = main([], environ=env, out=logs.append)
     return rc, calls, logs
 
@@ -271,13 +278,15 @@ def test_non_owner_without_label_cannot_close_issue() -> None:
 
 
 def test_non_owner_with_auto_close_label_can_close() -> None:
+    """真实 ``gh pr view`` 路径：标签由 fake gh 返回，不向 ``main()`` 注入。"""
     rc, calls, logs = run_main(
         {**COLLABORATOR_ENV, "PR_BODY": "closes #123"},
         labels=[AUTO_CLOSE_LABEL],
-        merged_by="bob",
+        merged_by="",  # mergedBy 为 null，只能靠标签授权
     )
 
     assert rc == 0
+    assert pr_viewed(calls)
     assert closed(calls) == ["123"]
     assert any("允许自动关闭" in line for line in logs)
 
@@ -338,6 +347,44 @@ def test_local_troubleshooting_is_allowed_with_warning() -> None:
     assert any("本地运行" in line for line in logs)
 
 
+def test_ci_without_identity_fails_closed() -> None:
+    """``CI=true`` 时即使本地导出也 fail-closed，避免 CI 误配置下越权。"""
+    env = {"PR_NUM": "47", "HEAD_REF": "fix/issue-123", "CI": "true"}
+
+    rc, calls, logs = run_main(env)
+
+    assert rc == 1
+    assert closed(calls) == []
+    assert any("缺少 GITHUB_REPOSITORY" in line for line in logs)
+
+
+def test_pr_view_failure_without_stderr_uses_fallback() -> None:
+    rc, calls, logs = run_main(
+        {**COLLABORATOR_ENV, "PR_BODY": "closes #123"},
+        pr_view_rc=1,
+        pr_view_stderr="",
+    )
+
+    assert rc == 1
+    assert closed(calls) == []
+    assert any("无 stderr" in line for line in logs)
+
+
+@pytest.mark.parametrize(
+    ("repository", "expected"),
+    [
+        ("alice/finhub", "alice"),
+        ("alice/", ""),
+        ("/finhub", ""),
+        ("a/b/c", ""),
+        ("alice", ""),
+        ("", ""),
+    ],
+)
+def test_repository_owner_edges(repository: str, expected: str) -> None:
+    assert repository_owner(repository) == expected
+
+
 def test_authorization_is_pure_and_case_insensitive() -> None:
     allowed = authorize_close(
         actor="ALICE", repository="alice/finhub", labels=()
@@ -352,6 +399,14 @@ def test_parse_pr_metadata_accepts_labels_and_merged_by() -> None:
     labels, merged_by = parse_pr_metadata(pr_json(labels=["auto-close"], merged_by="alice"))
 
     assert labels == frozenset({"auto-close"})
+    assert merged_by == "alice"
+
+
+def test_parse_pr_metadata_accepts_string_merged_by() -> None:
+    """兼容部分 gh/API 版本把 mergedBy 序列化为登录名字符串。"""
+    labels, merged_by = parse_pr_metadata('{"labels": [], "mergedBy": "alice"}')
+
+    assert labels == frozenset()
     assert merged_by == "alice"
 
 
