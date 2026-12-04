@@ -418,9 +418,16 @@ def _index_returns_by_date(closes: dict[str, dict[str, float]]) -> dict[str, dic
     return out
 
 
-def _source_flags(flow_dates: list[str], dt_dates: list[str]) -> dict[str, bool]:
-    """单源同步状态：``has_sync`` 表达「是否同步过任一数据源」，sources 区分来源。"""
-    return {"etf": bool(flow_dates), "dragon": bool(dt_dates)}
+def _source_flags(
+    flow_dates: list[str] | None,
+    dt_dates: list[str] | None,
+) -> dict[str, bool]:
+    """单源同步状态：``has_sync`` 表达「是否同步过任一数据源」，sources 区分来源。
+
+    仓储层异常降级时可能返回 ``None``，此处防御性归一为空列表，避免把
+    「读库失败」误算成有数据，也避免直接对 ``None`` 做集合运算。
+    """
+    return {"etf": bool(flow_dates or []), "dragon": bool(dt_dates or [])}
 
 
 def _empty_main_force_payload() -> dict[str, Any]:
@@ -453,8 +460,9 @@ def _empty_main_force_payload() -> dict[str, Any]:
 
 
 def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> dict:
-    flow_dates = repos.track.flow_dates(260)
-    dt_dates = repos.track.dragon_tiger_dates()
+    # 仓储层可能返回 None 表示该来源暂不可读：统一归一为空列表，保持空态契约。
+    flow_dates = repos.track.flow_dates(260) or []
+    dt_dates = repos.track.dragon_tiger_dates() or []
     sources = _source_flags(flow_dates, dt_dates)
     all_dates = sorted(set(flow_dates) | set(dt_dates), reverse=True)
     if not all_dates:

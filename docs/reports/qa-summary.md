@@ -419,3 +419,52 @@ $ python -m pytest
 - 不修改 `.github/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
 - 生产 `.github/workflows/agent-dev-conflict.yml` 仍未接线；需维护者按
   `docs/technical/ARCHITECTURE.md` §12.7 接入后能力才在生产路径生效。
+
+---
+
+## PR #100 — `fix(track): complete empty/single-source states and real failure handling (#76)`
+
+**结论**：第 1/3 轮返工已闭环 QA 的 B1、B2 与 S1~S3。空态/单源/真实故障三态
+均有后端契约测试与前端静态断言锁定；未修改 `.github/`、`AGENTS.md` 或覆盖率门禁。
+
+### 修复对照
+
+| 项 | 处理 | 回归测试 |
+|---|---|---|
+| B1 `has_data` 别名 | 锁定单源缺失时 `has_sync`/`has_data` 同为 `true`，仅两源均空为 `false` | `test_has_data_alias_equals_has_sync_on_single_source` |
+| B2 前端旧响应/缺失卡片 | `sources` 缺失时 `sourceFlags()` 返回 `null` 不误报；显式 `etf:false` 时国家队/银行险资卡片走 `MISSING` | `tests/test_track_frontend_static.py` 4 条静态断言 |
+| S1 仓储返回 `None` | `_source_flags` 用 `or []` 防御归一；`main_force_payload` 同步归一，避免集合运算崩溃 | `test_source_flags_handles_none_without_raising`、`test_main_force_payload_treats_none_repo_dates_as_empty_state` |
+| S2 真实异常响应 | 503 + `DATA_UNAVAILABLE`，且错误响应不含 `has_sync`/`sources` 空态字段 | `test_main_force_api_real_failure_still_returns_503` |
+| S3 深拷贝 | 断言返回定义与常量非同一对象，并用嵌套可变对象验证深拷贝隔离 | `test_main_force_definitions_are_deep_copied_in_empty_and_data_paths` |
+| 3.1 单源矩阵 | 仅 ETF / 仅龙虎榜 / 两源齐全 / 空库 / 空库→同步四条路径 | `tests/test_track_empty_state.py` |
+
+### 覆盖率（本次 PR 增量）
+
+```text
+$ python -m pytest -q --cov=finhub.services.tracking --cov=finhub.core.main_force
+...
+Name                              Stmts   Miss  Cover
+src/finhub/core/main_force.py        93      6    94%
+src/finhub/services/tracking.py     355     97    73%
+TOTAL                               448    103    77%
+```
+
+上表为**目标模块历史整体覆盖率**。QA 要求的是本 PR 新增 `_source_flags` /
+`force_definitions` 分支的行覆盖；按 `git diff origin/main` 取新增可执行语句：
+
+```text
+src/finhub/services/tracking.py  新增可执行语句 9/9  覆盖 100%
+src/finhub/core/main_force.py    新增可执行语句 3/3  覆盖 100%
+```
+
+本次新增代码 12/12 行全部被测试命中，满足 ≥95% 门槛；目标模块其余未覆盖函数
+为本 PR 之前已存在的历史基线，本次未降低覆盖率阈值。
+
+### 验证命令
+
+```text
+$ python -m compileall -q src tests          # PASS
+$ python -m pytest -q                        # PASS（1 skipped）
+$ node --check src/finhub/web/static/js/pages/track.js  # PASS
+```
+

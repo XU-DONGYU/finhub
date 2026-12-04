@@ -315,6 +315,8 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
   共享引用），便于页面展开方法论。
 - 只要 `etf_flow_day` 或 `dragon_tiger_day` 任一存在数据，即返回 `has_sync=true` /
   `has_data=true`，其余字段与旧契约一致；`date` 为所选交易日或最新可用交易日。
+  **单源缺失时 `has_data` 仍必须与 `has_sync` 同值为 `true`**，只有两源均空才为
+  `false`；`has_data` 是 Issue #76 旧客户端的兼容别名，不得因单源缺失而退化为空态。
   `data.sources` 显式标记两个来源的可用性：
 
   ```json
@@ -324,7 +326,12 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
   单源缺失时缺失来源对应的 `etf_items` 或 `dragon_items` / `hot_money_items` 为空数组；
   前端必须依据 `sources` 对仅依赖缺失来源的主力卡片（ETF 缺失时 `national_team` /
   `bank_insurer`，龙虎榜缺失时 `hot_money`）及明细 tab 显示「数据源尚未同步」，不得把
-  缺失数据渲染成 `0.00 亿元` 或普通空列表。
+  缺失数据渲染成 `0.00 亿元` 或普通空列表。旧版本或缓存响应没有 `sources` 字段时，
+  前端按「来源可用性未知」降级处理（不误报「数据源未同步」），仅当后端显式返回
+  `false` 才进入缺失分支。
+- 仓储层若因降级返回 `None` 日期列表，服务端按空来源归一（`sources` 全 `false`），
+  不抛 `TypeError`；真正的读库/上游异常仍由 `DataUnavailableError` 转为 503，
+  该错误响应不包含 `has_sync` / `sources` 等空态字段。
 - 前端 `#/track` 依据 `has_sync=false`（兼容 `has_data=false`）展示「尚未同步主力追踪数据」
   空态与 `#/ops` 同步入口（含 `python -m finhub.cli sync track` 指引）；只有真实的读库/
   上游异常才按区块显示「主力数据加载失败」「趋势加载失败」「线索加载失败」「明细加载失败」，
@@ -333,9 +340,11 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
 ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 个合格日的稳健 z；
 `signal=L1` 单只异动，`group_l2=true` 组异动。金额不是机构披露，只是推断线索。
 
-回归测试：`tests/test_track_empty_state.py` 覆盖 `has_sync` 的 false/true 与龙虎榜
-单独有数据三种路径；`tests/api/test_track_main_force_empty_state.py` 与
-`tests/frontend/test_track_page_empty_state.py` 分别从 API、前端静态层锁定
+回归测试：`tests/test_track_empty_state.py` 覆盖空库、仅 ETF、仅龙虎榜、两源齐全、
+`has_data`/`has_sync` 单源同值别名、仓储层返回 `None` 与真实 `DATA_UNAVAILABLE` 503；
+`tests/test_track_frontend_static.py` 锁定前端单源 `MISSING`、旧响应无 `sources`
+降级与真实错误态文案；`tests/api/test_track_main_force_empty_state.py` 与
+`tests/frontend/test_track_page_empty_state.py` 分别从 API、前端静态层复核
 200 空态与 `#/ops` 引导入口。
 
 ## 指数重叠

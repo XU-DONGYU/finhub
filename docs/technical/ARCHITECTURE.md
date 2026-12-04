@@ -168,12 +168,17 @@ finhub/
   `sources={etf:false,dragon:false}`、`date=null`、`dates/forces/clues/etf_items/dragon_items`
   为空数组、`series` 保持空数组与四个主力的空序列，静态 `definitions` 仍保留。任一数据存在时
   返回 `has_sync=true` 与原有驾驶舱内容。
-  `has_data` 为同源同值的兼容别名（Issue #76 契约），两字段同时返回，避免客户端二选一。
+  `has_data` 为同源同值的兼容别名（Issue #76 契约），两字段同时返回，避免客户端二选一；
+  单源缺失时二者仍同为 `true`，只有两源均空才同为 `false`。服务端用
+  `_source_flags(flow_dates, dt_dates)` 生成 `sources`，对仓储降级返回的 `None` 做
+  `or []` 防御归一，避免把 `None` 直接送入集合运算或误判为已同步。
   单源缺失时 `sources` 对应项为 false，前端对依赖该来源的主力卡片（ETF 缺失时国家队/
-  银行险资，龙虎榜缺失时活跃游资）与明细显示「数据源尚未同步」，不把缺失数据误读为 0。
+  银行险资，龙虎榜缺失时活跃游资）与明细显示「数据源尚未同步」，不把缺失数据误读为 0；
+  旧响应没有 `sources` 时前端按未知来源降级，不误报缺失。
   `definitions` 通过 `core.main_force.force_definitions()` 深拷贝返回，避免下游修改污染
   模块级常量。前端 `#/track` 据此渲染「尚未同步主力追踪数据」空态及 `#/ops`「主力追踪同步」
-  入口，并提示可运行 `python -m finhub.cli sync track`；真正的读库/上游异常才走错误态。
+  入口，并提示可运行 `python -m finhub.cli sync track`；真正的读库/上游异常才走错误态
+  （`DATA_UNAVAILABLE` 503），且异常响应不混入 `has_sync` / `sources` 空态字段。
   该口径与筛选页 `has_run` 一致：空库不等于业务结论（「没有数据」不是「没有主力资金」）。
 - API 单位：为兼容旧 screener 契约，`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
