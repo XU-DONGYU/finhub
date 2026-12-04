@@ -358,6 +358,10 @@ export function mount(root, ctx) {
       el.innerHTML = sectionCard({ title: '主力异动线索流', body: stateLoading('正在整理异动线索…', 'list') });
       return;
     }
+    if (state.error && !state.data) {
+      el.innerHTML = sectionCard({ title: '主力异动线索流', body: stateError(state.error, 'main-force', '线索加载失败') });
+      return;
+    }
     const allClues = arr(state.data && state.data.clues);
     const filtered = state.selectedForce === 'all'
       ? allClues
@@ -404,6 +408,10 @@ export function mount(root, ctx) {
     }
     if (state.loading && !state.data) {
       el.innerHTML = sectionCard({ title: '标的明细下钻', body: stateLoading('正在加载明细…', 'table') });
+      return;
+    }
+    if (state.error && !state.data) {
+      el.innerHTML = sectionCard({ title: '标的明细下钻', body: stateError(state.error, 'main-force', '明细加载失败') });
       return;
     }
     if (!state.data) {

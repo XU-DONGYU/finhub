@@ -200,6 +200,23 @@ def test_main_force_definitions_are_deep_copied_in_empty_and_data_paths(client):
     assert FORCE_DEFINITIONS[0]["name"] == original
 
 
+def test_main_force_api_real_failure_still_returns_503(client, monkeypatch):
+    http, _repos = client
+    from finhub.errors import DataUnavailableError
+    from finhub.services import tracking
+
+    def boom(*_args, **_kwargs):
+        raise DataUnavailableError("数据库读取失败")
+
+    monkeypatch.setattr(tracking, "main_force_payload", boom)
+    response = http.get("/api/v1/track/main-force?days=20")
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "DATA_UNAVAILABLE"
+
+
 def test_track_page_renders_not_synced_empty_state():
     js = TRACK_JS.read_text(encoding="utf-8")
 
@@ -212,9 +229,11 @@ def test_track_page_renders_not_synced_empty_state():
     assert "location.hash = '#/ops'" in js
     # 四个区块都复用同一空态引导，而非各自渲染错误态。
     assert js.count("syncEmptyState()") >= 5
-    # 真正的接口异常仍保留原有错误提示。
+    # 真正的接口异常仍保留原有错误提示，线索/明细区块不再伪装成空列表。
     assert "主力数据加载失败" in js
     assert "趋势加载失败" in js
+    assert "线索加载失败" in js
+    assert "明细加载失败" in js
 
 
 def test_track_js_empty_state_branch_priority():

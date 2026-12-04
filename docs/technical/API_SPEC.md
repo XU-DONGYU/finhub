@@ -323,7 +323,8 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
   缺失数据渲染成 `0.00 亿元` 或普通空列表。
 - 前端 `#/track` 依据 `has_sync=false`（兼容 `has_data=false`）展示「尚未同步主力追踪数据」
   空态与 `#/ops` 同步入口（含 `python -m finhub.cli sync track` 指引）；只有真实的读库/
-  上游异常才显示「主力数据加载失败」「趋势加载失败」。
+  上游异常才按区块显示「主力数据加载失败」「趋势加载失败」「线索加载失败」「明细加载失败」，
+  不会把故障误写成「当前筛选下暂无异动线索」。
 
 ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 个合格日的稳健 z；
 `signal=L1` 单只异动，`group_l2=true` 组异动。金额不是机构披露，只是推断线索。
