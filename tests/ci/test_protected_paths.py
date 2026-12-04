@@ -172,3 +172,33 @@ def test_nfd_cafe_not_protected() -> None:
     nfd = unicodedata.normalize("NFD", "src/café.py")
     assert normalize_repo_path(nfd) == "src/café.py"
     assert is_protected_path(nfd) is False
+
+
+def test_nfkc_fullwidth_solidus_and_casefold_are_protected() -> None:
+    """全角路径分隔符与大小写变体在 NFKC + casefold 后仍受保护。"""
+    fullwidth_workflow = (
+        "\uff0e\uff47\uff49\uff54\uff48\uff55\uff42"  # ．ｇｉｔｈｕｂ
+        "\uff0f\uff57\uff4f\uff52\uff4b\uff46\uff4c\uff4f\uff57\uff53"  # ／ｗｏｒｋｆｌｏｗｓ
+        "\uff0f\uff41\uff0e\uff59\uff4d\uff4c"  # ／ａ．ｙｍｌ
+    )
+    lowercase_file = "\uff41\uff47\uff45\uff4e\uff54\uff53\uff0e\uff4d\uff44"
+    assert is_protected_path(fullwidth_workflow) is True
+    assert is_protected_path(lowercase_file) is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # ．ｇｉｔｈｕｂｘ -> .githubx
+        "\uff0e\uff47\uff49\uff54\uff48\uff55\uff42x",
+        # ＡＧＥＮＴＳ．ｍｄ．ｂａｋ -> AGENTS.md.bak
+        "\uff21\uff27\uff25\uff2e\uff34\uff33\uff0e\uff4d\uff44"
+        "\uff0e\uff42\uff41\uff4b",
+        # ｄｏｃｓ／ＡＧＥＮＴＳ．ｍｄ -> docs/AGENTS.md
+        "\uff44\uff4f\uff43\uff53\uff0f"
+        "\uff21\uff27\uff25\uff2e\uff34\uff33\uff0e\uff4d\uff44",
+    ],
+)
+def test_nfkc_compatibility_boundaries_stay_unprotected(path: str) -> None:
+    """NFKC 不能把边界路径（.githubx / *.bak / docs/AGENTS.md）误判为受保护。"""
+    assert is_protected_path(path) is False

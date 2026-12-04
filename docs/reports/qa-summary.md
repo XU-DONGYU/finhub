@@ -380,3 +380,42 @@ $ python -m pytest -q
 1. `#/track` 空库结构化空态（`has_sync=false`）由 PR #83 / Issue #74 实现，本 PR 补充 API 与前端静态回归。
 2. `finhub.cli sync` 与 `services/sync.py` 签名对齐由 PR #87 / Issue #75 实现，本 PR 补充最小 CLI 契约。
 3. `#74` / `#75` 均已闭环，`#70` 可在本手册 PR 合入后关闭；不再有预期失败用例。
+
+---
+
+## `feat/issue-85` — Issue #85 后续回归加固
+
+**结论**：Issue #85 已由合并的 PR #86（`ci/agent-dev-conflict`）关闭；本分支在
+`git fetch origin main && git rebase origin/main` 后保留 #86 的实现，不重复改代码，
+只补充 #86 未覆盖的边界回归，避免为“抢 Issue”而回退 main 上已有的
+`**kwargs` fail-closed 修复。
+
+### 新增回归
+
+| 用例 | 断言要点 |
+|---|---|
+| `test_staticmethod_call_forms_and_varargs_pass` | staticmethod 的默认值、关键字、实例调用与 `*args` 均不误报 |
+| `test_staticmethod_explicit_self_is_not_stripped` | staticmethod 显式首参即使名为 `self` 也不得按绑定参数剥离 |
+| `test_conventional_classmethod_arity_is_checked` | 常规 `classmethod(cls, x)` 缺参仍报 `call-arity`；仅非常规首参跳过 |
+| `test_same_name_multiple_signatures_missing_and_excess_both_report` | 同名多签名全部不兼容时，缺少实参与参数过多都报错 |
+| `test_nfkc_fullwidth_solidus_and_casefold_are_protected` | 全角路径分隔符 `／` 与全角小写 `ａｇｅｎｔｓ．ｍｄ` 经 NFKC + casefold 后受保护 |
+| `test_nfkc_compatibility_boundaries_stay_unprotected` | NFKC 后的 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 不得误判为受保护 |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest tests/ci
+149 passed
+
+$ python -m pytest
+1086 passed, 1 skipped
+```
+
+### 边界
+
+- 不修改 `.github/`、`.github/CODEOWNERS`、`AGENTS.md` 或覆盖率阈值。
+- 生产 `.github/workflows/agent-dev-conflict.yml` 仍未接线；需维护者按
+  `docs/technical/ARCHITECTURE.md` §12.7 接入后能力才在生产路径生效。

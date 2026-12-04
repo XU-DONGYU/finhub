@@ -247,3 +247,79 @@ def test_kwargs_does_not_cover_required_positional() -> None:
     issues = find_call_arity_issues(sources)
     assert [issue.code for issue in issues] == ["call-arity"]
     assert "a" in issues[0].detail
+
+
+def test_staticmethod_call_forms_and_varargs_pass() -> None:
+    """staticmethod 的默认值、关键字、实例调用与 *args 均不得误报。"""
+    sources = {
+        "src/foo.py": (
+            "class A:\n"
+            "    @staticmethod\n"
+            "    def bar(x, y=1):\n"
+            "        return x + y\n\n"
+            "    @staticmethod\n"
+            "    def baz(*args):\n"
+            "        return args\n\n"
+            "A.bar(1)\n"
+            "A.bar(1, 2)\n"
+            "A.bar(x=1, y=2)\n"
+            "A().bar(1)\n"
+            "A.baz(1, 2, 3)\n"
+        )
+    }
+    assert find_call_arity_issues(sources) == ()
+
+
+def test_staticmethod_explicit_self_is_not_stripped() -> None:
+    """staticmethod 的首参只是普通形参，即使叫 self 也不能当作绑定参数剥离。"""
+    sources = {
+        "src/foo.py": (
+            "class A:\n"
+            "    @staticmethod\n"
+            "    def bar(self, x):\n"
+            "        return self + x\n\n"
+            "A.bar(1, 2)\n"
+        )
+    }
+    assert find_call_arity_issues(sources) == ()
+
+
+def test_conventional_classmethod_arity_is_checked() -> None:
+    sources = {
+        "src/foo.py": (
+            "class A:\n"
+            "    @classmethod\n"
+            "    def build(cls, x):\n"
+            "        return cls, x\n\n"
+            "A.build()\n"
+        )
+    }
+    issues = find_call_arity_issues(sources)
+    assert [issue.code for issue in issues] == ["call-arity"]
+    assert "缺少必需参数 x" in issues[0].detail
+
+
+@pytest.mark.parametrize(
+    ("call", "fragment"),
+    [
+        ("foo()", "缺少必需参数 a"),
+        ("foo(1, 2, 3, 4, 5)", "最多接受 3 个位置参数"),
+    ],
+)
+def test_same_name_multiple_signatures_missing_and_excess_both_report(
+    call: str,
+    fragment: str,
+) -> None:
+    """同名多签名全部不兼容时，缺少实参与参数过多都必须报 call-arity。"""
+    sources = {
+        "src/foo.py": (
+            "def foo(a, b, c):\n"
+            "    return a + b + c\n\n"
+            "def foo(a, b, c, d):\n"
+            "    return a + b + c + d\n\n"
+            f"{call}\n"
+        )
+    }
+    issues = find_call_arity_issues(sources)
+    assert [issue.code for issue in issues] == ["call-arity"]
+    assert fragment in issues[0].detail
