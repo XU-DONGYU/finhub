@@ -554,6 +554,7 @@ flowchart LR
 | 部署、回滚、定时任务 | [OPERATIONS.md](OPERATIONS.md) |
 | A 股规则与 RQAlpha 对齐 | [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md) |
 | 指标口径审计 | [METRIC-SOURCES.md](METRIC-SOURCES.md) |
+| 自动 SemVer 发布工作流 | [RELEASE-VERSIONING.md](RELEASE-VERSIONING.md) |
 | 架构图生成 | `python scripts/gen_architecture.py` |
 | 规则自检 | `python scripts/crosscheck_rules.py` |
 | RQAlpha 对账 | `python scripts/crosscheck_rqalpha_daily.py [--limit-check]` |

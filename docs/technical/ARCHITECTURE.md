@@ -37,10 +37,12 @@ Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
 > `backtest5m/` 是独立包，不在主依赖链上，在图中右列中部单独绘制。
 `core` 不导入 FastAPI、requests、sqlite3；`api` 不写 SQL；`web` 不复制业务公式。
 
-`ci/` 是**工程基建辅助包**（当前为 PR 合并后关闭关联 Issue 的解析与 `gh` 编排），
-只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services` 引用；
-它不操作数据库、不读取业务配置。GitHub Actions 的 YAML 仍由维护者维护，开发 Agent
-按仓库宪法不得修改 `.github/workflows/`。
+`ci/` 是**工程基建辅助包**（PR 合并后关闭关联 Issue、Dev 返工分支 rebase/push、
+合入 main 后的 SemVer 版本计算），只依赖 Python 标准库，不在上述运行时依赖链上，
+也不被 `web` / `api` / `services` 引用；它不操作数据库、不读取业务配置。
+GitHub Actions 的 YAML 仍由维护者维护，开发 Agent 按仓库宪法不得修改
+`.github/workflows/`；因此 `ci/` 模块提供可测实现与 CLI 入口，生产接线由维护者
+按 `docs/technical/RELEASE-VERSIONING.md`、`ARCHITECTURE.md` §10/§11 完成。
 
 ## 2. 设计模式
 
@@ -67,6 +69,7 @@ finhub/
 │  ├─ config.py            # 环境变量、路径、阈值、数据源开关
 │  ├─ ci/
 │  │  ├─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
+│  │  ├─ release_version.py   # 合入 main 的 SemVer 判定、文件改写、tag 冲突检查
 │  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
@@ -128,6 +131,7 @@ finhub/
 │  └─ web/                 # index.html + static/{css,js}
 ├─ scripts/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
+│  ├─ compute_next_version.py # CI 入口：SemVer → finhub.ci.release_version
 │  ├─ rework_push.py       # CI 入口：HEAD_REF → finhub.ci.rework_push
 │  ├─ migrate_legacy.py    # 迁移旧 screener/ashare 数据
 │  ├─ sync.py              # CLI 同步入口
@@ -310,6 +314,10 @@ finhub/
   覆盖关联 Issue 解析、`gh` 失败分类与部分失败退出码；`tests/scripts/test_close_linked_issues.py`
   覆盖 workflow 接线、owner/标签授权护栏、授权退出码矩阵与 7 个端到端场景；`tests/frontend/test_workflow_yaml.py`
   静态校验工作流最小权限与同仓库 head 门禁。工作流文件本身受保护，需维护者审批后修改。
+- 发布版本：`tests/unit/test_release_version.py` 覆盖无 tag 基线、major/minor/patch、
+  标签优先级、非法 tag、多行提交、版本文件改写与 CLI 退出码；
+  `tests/unit/test_release_workflow_yaml.py` 静态校验 release workflow 的
+  触发/权限/防递归门禁，并以 xfail 记录待维护者接线的 B1/B3/B4/B5 目标形态。
 
 ## 10. CI 辅助：PR 合并后关闭关联 Issue
 
@@ -579,3 +587,31 @@ python3 scripts/rework_push.py
 接线后应保留原有的成功评论（`<!-- [DEV-REWORK] -->`）；脚本只负责推送与
 冲突评论。模块测试不能替代生产 step 的端到端验收：维护者接线后应至少用
 “远端前进”和“pre-receive hook 拒绝”两种场景跑一次真实 workflow。
+
+## 12. CI 辅助：合入 main 自动递增 SemVer
+
+实现：`src/finhub/ci/release_version.py`；CLI 包装：`scripts/compute_next_version.py`；
+详细规则、验收表与接线步骤见 [RELEASE-VERSIONING.md](RELEASE-VERSIONING.md)。
+
+**接线状态（PR #69 第 1/3 轮返工）**：工作流
+`.github/workflows/release-version.yml` 受 `.github/CODEOWNERS` 保护，开发 Agent
+不修改；本轮返工未修改 YAML。模块与测试已落地，但**不代表生产已修复**：旧内联脚本
+仍存在 B1（`gh pr list --search <sha>` 取不到 PR 标签）、B2（首发 `v1.0.1`）、
+B3（push main 失败被吞）、B4（重复 tag 冲突）、B5（依赖 GitHub 不识别
+`[skip ci]`），需维护者按 RELEASE-VERSIONING.md §8 接线后生效。本仓库的
+`v1.0.0` 基线 tag 由维护者在合并前手工创建，所以首轮 `v1.0.1` 属于正常
+patch；无历史 tag 的新仓库仍会命中 B2 的 off-by-one。
+
+判定语义（与模块/测试一致）：
+
+- 无 tag（`None`/空串）→ `1.0.0`，不 bump；
+- `major` / `breaking` 标签、`BREAKING CHANGE`、`type!:` → MAJOR；
+- `minor` / `enhancement` 标签、`feat:` / `feat(scope):` → MINOR；
+- 其余 → PATCH；任一 major 信号优先，`major` 标签不会被 `fix:` 提交降级；
+- 版本文件只改 `[project].version` 与 `__init__.__version__`；
+- 打 tag 前用 `git rev-parse -q --verify refs/tags/<tag>` 检查，push main
+  失败必须 `exit 1`，不得先打 tag；
+- 发布提交前缀 `chore(release):` 由 job 级 `if` 防递归，不再拼 `[skip ci]`。
+
+测试：`tests/unit/test_release_version.py`（70+ 用例，R1–R5/B1–B5 可测部分）与
+`tests/unit/test_release_workflow_yaml.py`（现有结构硬断言 + 待接线项 xfail）。

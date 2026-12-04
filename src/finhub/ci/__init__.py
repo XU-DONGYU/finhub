@@ -3,10 +3,13 @@
 包含：
 
 * ``close_linked_issues``：PR 合并后自动关闭关联 Issue；
+* ``release_version``：合入 main 后按 Conventional Commits / PR 标签计算 SemVer；
 * ``rework_push``：Dev 返工分支的安全 rebase + 非 force push 编排。
 
-两个子模块都只依赖 Python 标准库，不 import ``core`` / ``services`` /
-``sources`` / ``web``。
+三个子模块都只依赖 Python 标准库，不 import ``core`` / ``services`` /
+``sources`` / ``web``。``release_version`` 也可通过
+``python -m finhub.ci.release_version`` 调用；生产入口是
+``scripts/compute_next_version.py``。
 """
 from __future__ import annotations
 
