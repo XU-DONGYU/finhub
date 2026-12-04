@@ -326,3 +326,57 @@ $ python -m pytest -q tests/ci
 $ python -m pytest -q
 全绿
 ```
+
+---
+
+## PR #78 — `docs(product): 补齐空库冷启动路径、ensure 前置与 4~8 路并发验证脚本 (#70)`
+
+**结论**：第 1/3 轮返工已处理 QA 的 P0-1 / P0-2 / P0-3，并补 P1-1 / P1-2 / P1-3 的可测性锚点。
+本次为**文档 + 测试**返工；`#/track` 空态（#74，PR #83）与 `cli sync`（#75，PR #87）均已在 main 合入，
+所有新增契约改为硬断言，不再保留 xfail。
+
+### 修复点
+
+| 项 | 处理 |
+|---|---|
+| P0-1 PRD 3.2 重复 | 删除重复段落，仅保留一份；子单统一为 #74（track 空态）/ #75（cli sync） |
+| P0-1 场景路由 | 明确「5 分钟回测」落在 `#/grid`，旧 `#/backtest` 仅兼容重定向 |
+| P0-2 ROADMAP 状态矛盾 | #70 手册交付合并为一条 `[x]`；#74/#75 留在 Sprint 4 且均随 PR #83 / #87 置 `[x]`；删除 #76/#77 |
+| P0-3 缺少测试 | 新增文档一致性、CLI sync、track 空态、ensure schema、并发脚本离线测试 |
+| P1-1 `ensure` 字段 | 确认实现返回 `bars_5m` / `bars_daily`；新增 schema 契约测试并明确 `bars` 仅指 SQLite 表 |
+| P1-2 并发脚本 | 抽出 `scripts/verify_concurrency.py`，空缓存先 `ensure`、503 不进入并发阶段，均有离线单测 |
+| P1-3 track 前端 | 静态断言 `has_sync` / `has_data` 空态标志与 `#/ops` 引导（原生 ES Modules `track.js`，非 Vue）；#74/#76 已合入，硬断言 |
+
+### 测试文件清单
+
+| 文件 | 类型 | 覆盖点 |
+|---|---|---|
+| `tests/docs/test_prd_consistency.py` | 文档一致性 | 3.2 唯一、三文档 #74/#75 一致、无 #76/#77、ROADMAP 状态不冲突、路由口径 |
+| `tests/cli/test_cli_sync_contract.py` | 单元 + 静态 | `sync screen` 退出码 0（内存替身，硬断言）、CLI 只引用 `services/sync.py` 真实函数 |
+| `tests/api/test_track_main_force_empty_state.py` | API 契约 | 空库 `200` + `has_sync/has_data: false`（硬断言） |
+| `tests/api/test_backtest5m_ensure_contract.py` | API 契约 | `bars_5m`/`bars_daily` 字段、bar 不足 503、并发 400 |
+| `tests/scripts/test_verify_concurrency.py` | 离线脚本 | 空缓存先 `ensure`、已有缓存跳过、ensure 503 非 0 且不发 `/run`、部分失败退出 2 |
+| `tests/frontend/test_track_page_empty_state.py` | 前端静态 | `track.js` 使用 `has_sync` 与 `#/ops` 引导（硬断言） |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests scripts
+(无输出，PASS)
+
+$ python -m pytest -q tests/docs tests/cli tests/api/test_track_main_force_empty_state.py \
+    tests/api/test_backtest5m_ensure_contract.py tests/scripts/test_verify_concurrency.py \
+    tests/frontend/test_track_page_empty_state.py
+16 passed
+
+$ python -m pytest -q
+1069 tests collected，exit 0（全绿，无 xfail）
+```
+
+`#74` / `#75` 已闭环，本次新增契约全部为硬断言，不再有 `xfail`。
+
+### 已知限制 / 待维护者动作
+
+1. `#/track` 空库结构化空态（`has_sync=false`）由 PR #83 / Issue #74 实现，本 PR 补充 API 与前端静态回归。
+2. `finhub.cli sync` 与 `services/sync.py` 签名对齐由 PR #87 / Issue #75 实现，本 PR 补充最小 CLI 契约。
+3. `#74` / `#75` 均已闭环，`#70` 可在本手册 PR 合入后关闭；不再有预期失败用例。
