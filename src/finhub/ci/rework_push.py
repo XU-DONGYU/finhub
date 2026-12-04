@@ -40,11 +40,17 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Sequence
+
+if TYPE_CHECKING:  # pragma: no cover - 仅用于类型检查，避免运行时循环导入
+    from .conflict_resolution import ResolutionIssue
 
 #: 总推送尝试次数（含第一次），可用同名环境变量覆盖。
 MAX_PUSH_RETRIES_ENV = "MAX_PUSH_RETRIES"
 DEFAULT_MAX_PUSH_RETRIES = 2
+
+#: 跨模块签名解析时扫描的仓库源码根；只读不写。
+SOURCE_ROOTS = ("src", "tests", "scripts")
 
 #: 冲突评论标记，QA 侧可 grep 识别。
 CONFLICT_COMMENT_MARKER = "<!-- [DEV-REWORK-CONFLICT] -->"
@@ -84,6 +90,8 @@ _HEAD_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 Commenter = Callable[[str, str], int]
 Output = Callable[[str], None]
+#: 冲突解决器：接收仓库根与冲突文件列表，返回进程退出码；修复工作区文件。
+ConflictResolver = Callable[[Path, tuple[str, ...]], int]
 
 
 @dataclass(frozen=True)
@@ -282,6 +290,120 @@ def _post_conflict_comment(
         )
 
 
+def repo_python_sources(root: str | Path) -> tuple[str, ...]:
+    """列出参与跨模块签名解析的仓库 Python 文件（确定性顺序）。
+
+    只扫描 :data:`SOURCE_ROOTS`，避免把虚拟环境、构建产物或 ``.git`` 里的
+    文件读入内存。结果使用仓库相对的 ``/`` 路径，交给
+    ``read_text_sources`` 读取时仍会做越界与二进制过滤。
+    """
+    base = Path(root).resolve()
+    names: set[str] = set()
+    for subdir in SOURCE_ROOTS:
+        directory = base / subdir
+        if not directory.is_dir():
+            continue
+        for candidate in directory.rglob("*.py"):
+            try:
+                relative = candidate.resolve().relative_to(base)
+            except (OSError, ValueError):
+                continue
+            names.add(relative.as_posix())
+    return tuple(sorted(names))
+
+
+def validate_resolved_conflicts(
+    root: str | Path,
+    conflict_files: Iterable[object],
+    *,
+    before_sources: Mapping[str, str] | None = None,
+    allowed_paths: Iterable[object] | None = None,
+) -> tuple["ResolutionIssue", ...]:
+    """校验冲突解决结果，并把仓库其余源码作为 ``context_sources`` 传入。
+
+    这是 QA 阻断项 B1 的接线点：定义文件（例如 main 上已修改的 ``lib.py``）
+    通常不在冲突文件清单里，只有把全仓源码作为上下文，才能发现“签名已改、
+    调用点仍按旧参数调用”的运行期 ``TypeError``。
+
+    延迟导入 ``conflict_resolution`` 是为了避免其模块级
+    ``from .rework_push import is_valid_head_ref`` 造成循环导入。
+    """
+    from . import conflict_resolution
+
+    changed = tuple(
+        name
+        for name in (
+            conflict_resolution.normalize_repo_path(path)
+            for path in conflict_files
+        )
+        if name is not None
+    )
+    sources = conflict_resolution.read_text_sources(root, changed)
+    context_sources = conflict_resolution.read_text_sources(
+        root,
+        repo_python_sources(root),
+    )
+    return conflict_resolution.validate_resolution(
+        sources,
+        before_sources=before_sources,
+        changed_paths=changed,
+        allowed_paths=changed if allowed_paths is None else allowed_paths,
+        context_sources=context_sources,
+    )
+
+
+def _resolve_conflicts(
+    *,
+    root: Path,
+    conflict_files: Sequence[str],
+    resolver: ConflictResolver,
+    run: Runner,
+    cwd: str | Path | None,
+    out: Output,
+) -> str | None:
+    """调用解决器、校验结果并继续 rebase；返回 ``None`` 表示可以推送。
+
+    任何失败都返回人类可读的原因，由调用方统一 ``rebase --abort`` 并回写
+    冲突评论，保证解决器崩溃/残留标记/跨模块签名不匹配都不会被推送。
+    """
+    from . import conflict_resolution
+
+    before_sources = conflict_resolution.read_text_sources(root, conflict_files)
+    try:
+        code = resolver(root, tuple(conflict_files))
+    except OSError as exc:
+        return f"冲突解决器执行失败：{exc}"
+    if code != 0:
+        return f"冲突解决器退出码 {code}"
+
+    issues = validate_resolved_conflicts(
+        root,
+        conflict_files,
+        before_sources=before_sources,
+    )
+    if issues:
+        return "\n".join(str(issue) for issue in issues[:20])
+
+    staged = _invoke(run, ["git", "add", "--", *conflict_files], cwd=cwd)
+    if staged.returncode != 0:
+        return f"git add 失败：{_first_nonempty_line(staged.stderr)}"
+    continued = _invoke(
+        run,
+        ["git", "-c", "core.editor=true", "rebase", "--continue"],
+        cwd=cwd,
+    )
+    if continued.returncode != 0:
+        return (
+            "git rebase --continue 失败："
+            f"{_first_nonempty_line(continued.stderr)}"
+        )
+    out(
+        "[OK] 冲突已解决并通过全仓签名校验："
+        f"{', '.join(conflict_files)}"
+    )
+    return None
+
+
 def rebase_and_push(
     head_ref: str,
     *,
@@ -289,6 +411,7 @@ def rebase_and_push(
     max_attempts: int = DEFAULT_MAX_PUSH_RETRIES,
     runner: Runner | None = None,
     commenter: Commenter | None = None,
+    resolver: ConflictResolver | None = None,
     cwd: str | Path | None = None,
     out: Output = print,
 ) -> int:
@@ -296,6 +419,10 @@ def rebase_and_push(
 
     ``runner`` 默认 ``subprocess.run``；测试可注入真实 git 的包装器或假执行器。
     ``commenter(pr_number, body) -> int`` 默认调用 ``gh pr comment``。
+    ``resolver(root, conflict_files) -> int`` 是可选冲突解决器（例如 dsh）；提供
+    时冲突分支会先解决、再用**全仓源码**做跨模块签名校验，校验通过才
+    ``git add`` + ``git rebase --continue``。未提供时保持原行为：收集冲突文件、
+    ``rebase --abort``、回写评论，绝不推送半解决状态。
     ``cwd`` 用于在临时仓库中做集成测试，生产环境保持 ``None``（当前目录）。
     """
     if not is_valid_head_ref(head_ref):
@@ -332,26 +459,41 @@ def rebase_and_push(
             return 1
         if rebased.returncode != 0:
             conflict_files = _conflict_files(run, cwd=cwd, out=out)
-            _abort_rebase(run, cwd=cwd, out=out)
-            detail = _first_nonempty_line(
-                f"{rebased.stderr}\n{rebased.stdout}"
-            )
-            files_text = ", ".join(conflict_files) or "无"
-            out(
-                f"[ERROR] 返工提交与 origin/{head_ref} 冲突，已中止 rebase 且未覆盖远端。"
-                f"冲突文件：{files_text}"
-            )
-            _post_conflict_comment(
-                pr_number=pr_number,
-                head_ref=head_ref,
-                conflict_files=conflict_files,
-                detail=detail,
-                commenter=commenter,
-                run=run,
-                cwd=cwd,
-                out=out,
-            )
-            return 1
+            root = Path(cwd) if cwd is not None else Path.cwd()
+            resolution_error: str | None = None
+            resolved = False
+            if resolver is not None and conflict_files:
+                out(f"[INFO] 调用冲突解决器处理 {len(conflict_files)} 个冲突文件。")
+                resolution_error = _resolve_conflicts(
+                    root=root,
+                    conflict_files=conflict_files,
+                    resolver=resolver,
+                    run=run,
+                    cwd=cwd,
+                    out=out,
+                )
+                resolved = resolution_error is None
+            if not resolved:
+                _abort_rebase(run, cwd=cwd, out=out)
+                detail = resolution_error or _first_nonempty_line(
+                    f"{rebased.stderr}\n{rebased.stdout}"
+                )
+                files_text = ", ".join(conflict_files) or "无"
+                out(
+                    f"[ERROR] 返工提交与 origin/{head_ref} 冲突，已中止 rebase 且未覆盖远端。"
+                    f"冲突文件：{files_text}"
+                )
+                _post_conflict_comment(
+                    pr_number=pr_number,
+                    head_ref=head_ref,
+                    conflict_files=conflict_files,
+                    detail=detail,
+                    commenter=commenter,
+                    run=run,
+                    cwd=cwd,
+                    out=out,
+                )
+                return 1
 
         # rebase 成功后工作区必须是干净的：冲突半解决、autostash 残留
         # 都不允许被 commit/push 掩盖。
@@ -411,6 +553,7 @@ def main(
     environ: Mapping[str, str] | None = None,
     runner: Runner | None = None,
     commenter: Commenter | None = None,
+    resolver: ConflictResolver | None = None,
     cwd: str | Path | None = None,
     out: Output = print,
 ) -> int:
@@ -433,6 +576,7 @@ def main(
         max_attempts=attempts,
         runner=runner,
         commenter=commenter,
+        resolver=resolver,
         cwd=cwd,
         out=out,
     )

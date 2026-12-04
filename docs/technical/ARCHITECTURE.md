@@ -673,7 +673,7 @@ python3 scripts/rework_push.py
 | QA 项 | 实现 | 测试 |
 |---|---|---|
 | 问题 1：PR 未关联 Issue | 流程门禁：PR 正文写 `Closes #72`，验收标准见 Issue #72（CI 基础设施 AC，不伪造 PRD §2 功能关联）；代码侧用 `validate_pr_number` 保证编号是纯数字。 | `test_pr_number_validation.py` |
-| 问题 2：只跑 compileall/pytest 不足 | `find_conflict_markers` 检查 `<<<<<<<` / `=======` / `>>>>>>>` / `|||||||`；`validate_resolution` 同时检查语法、调用点参数数量、调用参数回退；提供 `context_sources` 时 `find_cross_module_call_arity_issues` 沿 import 检查跨文件签名；`assert_resolution_clean` 抛 `ResolutionRejected`。 | `test_conflict_marker_absent.py`、`test_conflict_resolution.py`、`test_cross_module_call_contract.py` |
+| 问题 2：只跑 compileall/pytest 不足 | `find_conflict_markers` 检查 `<<<<<<<` / `=======` / `>>>>>>>` / `|||||||`；`validate_resolution` 同时检查语法、调用点参数数量、调用参数回退；提供 `context_sources` 时 `find_cross_module_call_arity_issues` 沿 import 检查跨文件签名；`validate_resolved_conflicts` 在 `rework_push` 主流程读取全仓上下文；`assert_resolution_clean` 抛 `ResolutionRejected`。 | `test_conflict_marker_absent.py`、`test_conflict_resolution.py`、`test_cross_module_call_contract.py`、`test_cross_module_call_contract_edges.py`、`test_rework_push_cross_module_wiring.py` |
 | 问题 3：评论计数漂移 | 轮次改用 `dev-conflict-round-N` label 持久化；`parse_conflict_round` 取最大 N，`reserve_conflict_round` 在尝试前先写 label，评论失败不影响计数。 | `test_circuit_breaker.py` |
 | 问题 4：lease push 失败静默 | `push_with_lease` 只在 `--force-with-lease` 下推送；`classify_lease_failure` 区分 `stale-lease` / `push-denied` / `unknown`，失败回写带 `<!-- [DEV-CONFLICT-PUSH] -->` 的人类可读评论并返回 1。 | `test_push_lease_failure.py` |
 | 问题 5：dsh 供应链/prompt injection | `dsh_command` 锁定 `@deepseek-ai/dsh@<精确版本>` 并拒绝 `latest`/范围版本；`validate_agent_diff` 在 dsh 前后做快照 diff，只允许冲突文件白名单，受保护路径直接拒绝。 | `test_conflict_resolution.py`、`test_protected_paths.py` |
@@ -706,7 +706,9 @@ check_call_arity=True, check_call_regressions=True)
    `find_cross_module_call_arity_issues`：沿 `from pkg.mod import foo` /
    `import pkg.mod as m` / `from pkg import mod` 解析调用目标，即使函数定义
    文件不在本次 diff 中也能发现 main 改签名、分支改调用点的参数不匹配。
-   同名本地函数、装饰器函数、动态参数和无法唯一解析的别名跳过。
+   同名本地函数、装饰器函数、动态参数和无法唯一解析的别名跳过。相对导入
+   按 PEP 328 解析（包内 `from .lib` 指向包自身），超过仓库根的 `level`
+   直接跳过，不会错误解析到顶层同名模块。
 5. **语义回退**：提供 `before_sources` 时，`find_call_argument_regressions`
    比较同文件同名调用参数个数；解决后变少报 `call-argument-regression`。
    这是启发式兜底：即使新签名给参数默认值、AST 参数检查通过，机械合并丢掉
@@ -716,6 +718,19 @@ check_call_arity=True, check_call_regressions=True)
 用于 dsh 执行前后快照：值可以是内容或摘要；新增/修改/删除中任何受保护路径、
 白名单外路径、整文件删除都会被拒绝。`read_text_sources` 负责从工作区读取
 白名单文本，跳过二进制、缺失与越界路径。
+
+**跨文件签名的真实接线（QA B1）**：`src/finhub/ci/rework_push.py` 新增
+`repo_python_sources(root)` 与 `validate_resolved_conflicts(root, conflict_files,
+*, before_sources=None, allowed_paths=None)`。后者读取冲突文件解决后的内容，
+再读取仓库 `src/`、`tests/`、`scripts/` 下的全部 Python 源码，调用
+`validate_resolution(..., context_sources=...)`。`rebase_and_push` 的可选
+`resolver(root, conflict_files) -> int` 参数就是主流程接线点：提供解决器时，
+冲突分支先执行解决器，再用全仓上下文校验；校验失败（含跨模块 `call-arity`）
+统一 `git rebase --abort` 并回写评论，绝不推送半解决状态；校验通过才
+`git add -- <conflict_files>` + `git rebase --continue`。未提供解决器时保持
+原有 fail-closed 行为（收集冲突文件 → abort → 评论）。该能力属于 Issue #72
+“冲突解决后不得留下编译通过但运行期 TypeError”的 CI 基础设施 AC，不新增
+PRD §2 功能关联。
 
 ### 12.3 熔断状态机
 
@@ -795,7 +810,9 @@ git push --force-with-lease origin HEAD:<head_ref>
 4. **dsh 前后快照**：`read_text_sources` 读取冲突文件；调用 `dsh_command`；
    用 `validate_agent_diff` 比较前后快照；用 `validate_resolution` 检查标记、
    语法、参数契约。跨文件签名检查传入 `context_sources=read_text_sources(...)`
-   读取的仓库源码（定义文件可以不在 diff 内）。
+   读取的仓库源码（定义文件可以不在 diff 内）。该接线已收敛到
+   `rework_push.validate_resolved_conflicts`：`rebase_and_push` 传入
+   `resolver=...` 时自动读取全仓上下文并在校验通过后继续 rebase。
 5. **验证**：`python -m compileall -q src tests` + `python -m pytest -q`。
 6. **推送**：`push_with_lease`；失败自动评论并退出 1，成功后再评论本轮结果。
 
@@ -816,6 +833,8 @@ git push --force-with-lease origin HEAD:<head_ref>
 | `test_pr_number_validation.py` | 纯数字/注入/空串/前导零、触发门禁、bot 排除、`main()` 计划输出 |
 | `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、同名多签名“任一兼容即放行”与“全部不兼容仍报错”、`@staticmethod` 参数检查（含显式 `self`、关键字、实例调用、`*args`）、常规/非常规 `classmethod`、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
 | `test_cross_module_call_contract.py` | main 改签名/分支改调用点的跨文件 import 解析；clean/本地同名/装饰器跳过；`validate_resolution(context_sources=...)` 接线 |
+| `test_cross_module_call_contract_edges.py` | 相对导入（同包/父包/包内 `__init__`/越界 level）、`report_paths` 过滤、`*args`/`**kwargs` 跳过、context 语法错误容错、`__init__.py` 映射、多签名全不兼容反例 |
+| `test_rework_push_cross_module_wiring.py` | `repo_python_sources`、`validate_resolved_conflicts` 端到端跨模块 `call-arity`、`rebase_and_push(resolver=...)` 必须把全仓源码作为 `context_sources` 传入；解决器失败不 push |
 
 ```bash
 python -m compileall -q src tests

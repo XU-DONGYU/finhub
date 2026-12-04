@@ -435,11 +435,29 @@ def _module_signature_index(
     return index
 
 
-def _absolute_import_module(node: ast.ImportFrom, current_module: str) -> str:
+def _absolute_import_module(
+    node: ast.ImportFrom,
+    current_module: str,
+    *,
+    is_package: bool = False,
+) -> str:
+    """把 ``from ... import`` 解析为绝对 dotted module；越界返回空串。
+
+    ``level`` 语义按 PEP 328：普通模块 ``a.b.c`` 的 ``level=1`` 指向
+    ``a.b``；包 ``a.b``（``__init__.py``）的 ``level=1`` 指向包自身
+    ``a.b``。超过仓库根（例如根目录 ``app.py`` 里的 ``from ...lib``）时返回
+    空串，让调用方跳过而不是错误解析到顶层 ``lib``。
+    """
     if node.level == 0:
         return node.module or ""
     parts = current_module.split(".") if current_module else []
-    drop = min(node.level, len(parts))
+    # 顶层模块没有包上下文，任何相对导入都是非法 Python；跳过以免把
+    # ``src/app.py`` 的 ``from .lib`` 误解析成顶层 ``lib``。
+    if not is_package and len(parts) <= 1:
+        return ""
+    drop = node.level - 1 if is_package else node.level
+    if drop < 0 or drop > len(parts):
+        return ""
     base = parts[: len(parts) - drop] if drop else parts
     if node.module:
         base += node.module.split(".")
@@ -449,12 +467,20 @@ def _absolute_import_module(node: ast.ImportFrom, current_module: str) -> str:
 def _import_bindings(
     tree: ast.AST,
     current_module: str,
+    *,
+    is_package: bool = False,
 ) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
     from_imports: dict[str, tuple[str, str]] = {}
     module_imports: dict[str, str] = {}
     for node in getattr(tree, "body", ()):
         if isinstance(node, ast.ImportFrom):
-            base = _absolute_import_module(node, current_module)
+            base = _absolute_import_module(
+                node,
+                current_module,
+                is_package=is_package,
+            )
+            if not base:
+                continue
             for alias in node.names:
                 if alias.name == "*":
                     continue
@@ -577,7 +603,11 @@ def find_cross_module_call_arity_issues(
             tree = ast.parse(text, filename=path)
         except SyntaxError:
             continue
-        from_imports, module_imports = _import_bindings(tree, current_module)
+        from_imports, module_imports = _import_bindings(
+            tree,
+            current_module,
+            is_package=path.endswith("/__init__.py"),
+        )
         local_names = {
             node.name
             for node in tree.body

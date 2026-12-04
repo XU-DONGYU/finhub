@@ -43,6 +43,7 @@ from .conflict_resolution import (
     find_call_argument_regressions,
     find_call_arity_issues,
     find_conflict_markers,
+    find_cross_module_call_arity_issues,
     is_bot_actor,
     is_protected_path,
     is_valid_dsh_version,
@@ -72,6 +73,8 @@ from .rework_push import (
     is_valid_head_ref,
     max_push_retries,
     rebase_and_push,
+    repo_python_sources,
+    validate_resolved_conflicts,
 )
 
 __all__ = [
@@ -105,6 +108,7 @@ __all__ = [
     "find_call_argument_regressions",
     "find_call_arity_issues",
     "find_conflict_markers",
+    "find_cross_module_call_arity_issues",
     "is_bot_actor",
     "is_not_found_error",
     "is_protected_path",
@@ -123,6 +127,7 @@ __all__ = [
     "push_with_lease",
     "rebase_and_push",
     "read_text_sources",
+    "repo_python_sources",
     "reserve_conflict_round",
     "resolve_target_pr",
     "should_run",
@@ -130,4 +135,5 @@ __all__ = [
     "validate_agent_diff",
     "validate_pr_number",
     "validate_resolution",
+    "validate_resolved_conflicts",
 ]

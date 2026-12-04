@@ -32,6 +32,8 @@ from finhub.ci.rework_push import (  # noqa: E402
     main,
     max_push_retries,
     rebase_and_push,
+    repo_python_sources,
+    validate_resolved_conflicts,
 )
 
 __all__ = [
@@ -45,6 +47,8 @@ __all__ = [
     "main",
     "max_push_retries",
     "rebase_and_push",
+    "repo_python_sources",
+    "validate_resolved_conflicts",
 ]
 
 if __name__ == "__main__":
