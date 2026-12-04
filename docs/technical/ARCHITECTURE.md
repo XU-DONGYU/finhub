@@ -140,6 +140,7 @@ finhub/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
 │  ├─ rework_push.py       # CI 入口：HEAD_REF → finhub.ci.rework_push
 │  ├─ migrate_legacy.py    # 迁移旧 screener/ashare 数据
+│  ├─ seed_offline_demo.py # 无外网生成最小演示库（finhub.db + intraday.sqlite3）
 │  ├─ sync.py              # CLI 同步入口
 │  └─ smoke_test.py        # 本地/线上冒烟
 ├─ tests/                  # 纯离线单测（fixtures）
@@ -370,6 +371,11 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、
   `initdb` 幂等、`weekly-notify --dry-run` 全表逐行无写库、真实 `serve` 健康探测与
   active run 读路径，以及 schema 缺失时 `initdb`/`weekly-notify`/`serve` 的负向失败。
+- 无外网沙箱：`python scripts/seed_offline_demo.py` 生成确定性 `finhub.db` +
+  `intraday.sqlite3`，可直接驱动筛选 / 5 分钟回测 / 主力追踪与
+  `scripts/verify_concurrency.py`；已有业务库未传 `--force` 时拒绝覆盖。
+  工具说明见 [TECHNICAL-MANUAL.md](TECHNICAL-MANUAL.md) §5.5，测试锚点为
+  `tests/scripts/test_seed_offline_demo.py`。
 - CI 辅助：`tests/unit/test_close_linked_issues_parsing.py`、`tests/integration/test_gh_issue_close.py`
   覆盖关联 Issue 解析、`gh` 失败分类与部分失败退出码；`tests/scripts/test_close_linked_issues.py`
   覆盖 workflow 接线、owner/标签授权护栏、授权退出码矩阵与 7 个端到端场景；`tests/frontend/test_workflow_yaml.py`

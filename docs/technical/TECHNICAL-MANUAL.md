@@ -122,6 +122,51 @@
   - 修复 `TrackRepository.overlap_pair` 在查询反向配对 `(b, a)` 时完整交换 `only_a/only_b`、`cov_a_b/cov_b_a`、`cw_a_b/cw_b_a`、`mv_a_b/mv_b_a` 与 `ind_dist`；
   - `overlap_indices` 补充返回 `dates` 快照日期列表，`overlap_pair` 补充按证券代码前缀统计的 `board_dist` 板块分布汇总，`overlap_members` 支持 `q` 关键词过滤。
 
+### 5.5 无外网离线演示库（`scripts/seed_offline_demo.py`）
+
+**定位**：工程/沙箱辅助脚本，不在 `web → api → services → core → parsing/sources → db` 运行时依赖链上。它只写本地 SQLite，不访问网络、不 import `finhub.sources`，也不修改 `src/finhub/` 的同步、`ensure`、`backtest5m` 或 `verify_concurrency.py` 逻辑；生产环境仍以 `sync` / `ensure` 为准。
+
+**CLI 契约**：
+
+```bash
+python scripts/seed_offline_demo.py [--data-dir DIR] [--intraday-cache FILE] [--force]
+```
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--data-dir` | `FINHUB_DATA_DIR`，否则 `data/` | 业务库目录；`finhub.db` 固定写入 `<data-dir>/finhub.db`。 |
+| `--intraday-cache` | `FINHUB_INTRADAY_CACHE`，否则 `<data-dir>/intraday.sqlite3` | 5 分钟缓存路径，与 `backtest5m.data.cache_path()` 的环境变量口径一致。 |
+| `--force` | 关闭 | 目标 `finhub.db` 已含业务数据时允许重建。 |
+
+**安全保护**：脚本先以只读方式检查目标 `finhub.db` 的 `instrument` / `screen_run` 是否非空；非空且未传 `--force` 时返回退出码 `1`，stdout/stderr 给出 `DATA_EXISTS` 结构化错误，不修改业务库或缓存。目标文件不是可读 SQLite 或读取失败时按“有数据”fail-closed 处理。`--force` 只删除目标 `finhub.db` 及其 `-wal`/`-shm`；5 分钟缓存只 `DELETE` 演示代码 `sh.600000`/`sh.510300` 的旧行，保留其它标的，避免误伤已有本地缓存。
+
+**写入内容（固定以 `2026-11-27` 为数据日，确定性生成）**：
+
+- 业务库：`instrument`（stock `600000`、ETF `510300`/`510050`）、150 根 `bar_daily`/只、`metric`、一条成功且已激活的 `screen_run` + `screen_result` + `screen_state`（stock/etf）、`etf_share`/`etf_flow_day`/`etf_flow_signal`（最后 6 个交易日）、`dragon_tiger_day`/`dragon_tiger_stock`、`index_weight`/`overlap_pair`/`overlap_matrix`、`source_status`，以及 `meta` 中的 `last_screen_run` / `last_track_sync` / `last_overlap`。
+- 5 分钟缓存：与 `backtest5m.data` 完全一致的 `bars` 表（主键 `(code, frequency, adjustflag, timestamp)`）；每只演示标的 2880 根 `frequency='5'` 与 150 根 `frequency='d'`，`adjustflag='2'`，满足 `MIN_BARS_5M=2000` 与前置日线上下文要求。若缓存已有 `coverage` 表，同时刷新演示代码的覆盖区间。
+
+**端到端复现**：
+
+```bash
+python scripts/seed_offline_demo.py --data-dir data
+export FINHUB_DATA_DIR="$PWD/data"
+export FINHUB_INTRADAY_CACHE="$PWD/data/intraday.sqlite3"
+python -m finhub.cli serve
+
+# 三个场景 + 并发验证（另开终端）
+curl -s http://127.0.0.1:8200/api/v1/health
+curl -s 'http://127.0.0.1:8200/api/v1/screener/items?asset=stock'
+curl -s http://127.0.0.1:8200/api/v1/track/main-force
+curl -s http://127.0.0.1:8200/api/v1/backtest5m/options
+curl -s -X POST http://127.0.0.1:8200/api/v1/backtest5m/run \
+  -H 'Content-Type: application/json' -d '{"code":"600000","k":0.7,"stop_loss_pct":5.0}'
+python scripts/verify_concurrency.py --workers 4 --tasks 6
+```
+
+`/backtest5m/options` 的 `codes` 已含 `sh.600000`/`sh.510300`，因此 `verify_concurrency.py` 走“已有缓存”分支，不会调用 `ensure`；stderr 输出「缓存标的 2 个」，退出码 `0`。这使空库冷启动的 503 路径与“离线演示库可直接跑通”的路径互不混淆。
+
+**测试锚点**：`tests/scripts/test_seed_offline_demo.py` 的 4 个用例分别锁定覆盖保护、`/health`+筛选+主力 API、`/backtest5m/options`+`/run`、以及 4 路并发 `verify_concurrency.py` 跳过 `ensure`；原有 `tests/scripts/test_verify_concurrency.py` 的空缓存/`ensure` 503/已有缓存契约保持不变。
+
 ---
 
 ## 6. 质量保障与测试
@@ -139,6 +184,7 @@ python -m pytest tests -q
 - `tests/unit/test_backoff.py`：429/5xx/超时退避矩阵、`Retry-After` 封顶、无 `Retry-After` 时 `0~0.5s` 抖动上界、最多 5 次、4xx 不重试；
 - `tests/test_docs_evidence.py`：校验 `ARCHITECTURE.md` §9.1 每条测试锚点可解析到真实测试函数，并校验 technical/product 文档与 PM prompt 中引用的测试文件、函数（含 `::test_...` 简写）均真实存在；
 - `tests/test_backtest5m_concurrent.py`：4~8 路并发 `/run` + 429 退避、真实 API 4/8 路并发，以及 `ensure` 串行锁拒绝并发补数/释放后可再次补数；
+- `tests/scripts/test_seed_offline_demo.py`：无外网演示库生成、已有业务库拒绝覆盖、`/health`/筛选/主力 API 非空、`/backtest5m/options`+`/run` 离线成功，以及 4 路 `verify_concurrency.py` 跳过 `ensure`；
 - `tests/test_screen_rules.py` & `tests/test_metrics_canonical.py`：硬过滤边界、250 日位置安全分、Tick 对齐、1 手门槛校验与跨模块指标口径一致；
 - `tests/test_grid_api.py`：股票与 ETF（`510300`/`159915`）接口与 `secid` 路由；
 - `tests/test_stability_notify.py`：BaoStock 全局 socket 超时恢复、周报 Webhook 推送，以及 `screen_has_run` 与 `/health.last_screen_run` 的交叉断言（空库/运行中/失败/成功任务/脏数据、旧摘要默认值与多资产独立渲染）；
