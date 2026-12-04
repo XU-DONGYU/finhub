@@ -53,6 +53,13 @@ def test_pm_prompt_requires_coverage_gap_and_test_evidence_before_auto_close():
     assert "缺测试证据" in close_line and "保留 `OPEN`" in close_line
 
 
+def test_user_guide_transfer_fee_uses_per_side_wording():
+    """USER_GUIDE 的过户费说明必须与代码/PRD 的「每边」口径一致。"""
+    text = _read(PRODUCT / "USER_GUIDE.md")
+    assert "每边按成交额的 0.001%" in text
+    assert "单边按成交额的 0.001%" not in text
+
+
 def test_technical_docs_min_oos_and_transfer_fee_are_aligned():
     for name in (
         "backtest5m.md",

@@ -174,7 +174,10 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 `in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days 0 ~ 100000`、
 `n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`。
 `/backtest5m/report` 的 `ReportRequest` 继承 `RunRequest`，因此 `k`、`stop_loss_pct` 等
-边界同样生效。
+边界同样生效。`PlateauRequest` / `OptimizeRequest` 的 `min_oos_days` 默认值直接引用
+`service.DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS`，不在 router 复制第二套
+数字；契约一致性由 `ARCHITECTURE.md` §9.1 的
+`test_router_defaults_match_service_constants` 守卫。
 
 T+1、一字板涨跌停、停牌（`volume<=0`）不是请求参数，而是执行引擎按逐 bar 数据判断的规则。
 PRD §2.2 验收项与 `tests/test_backtest5m_rules.py` 黄金用例的映射：
