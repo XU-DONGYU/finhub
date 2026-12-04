@@ -28,6 +28,15 @@
 | GET | `/ops/notify/preview` | 周报预览；`digest.screen_has_run` 与 `/health.last_screen_run` 同口径（空库为 false，此时正文写「尚未执行筛选」）；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK` |
 | POST | `/ops/notify/send` | 只向 `FINHUB_NOTIFY_WEBHOOK` 发送。请求体里的 `webhook_url` 被忽略。地址必须是 `https`，解析结果不能是回环、链路本地、私网或云元数据。未配置环境变量时返回 400。需要 `X-CSRF-Token` |
 
+周报筛选状态口径（`digest.screen_has_run` 与 `/health.last_screen_run`）：
+
+- 两者共用 `services.screening.last_screen_run_at`，优先取最近一次成功的 `screen` 任务，
+  否则取最新 `screen_run`（已结束用 `finished_at`，运行中用 `started_at`）。
+- **运行中、失败但已结束**的 `screen_run` 都算「已执行过筛选」，对应 `screen_has_run=true`；
+  仅当成功任务与 `screen_run` 都不存在（空库）时为 `false`，此时周报正文写「尚未执行筛选」。
+- 已有筛选运行但通过列表为空时，正文仍写「暂无通过筛选的标的」。
+- 成功任务缺少 `finished_at` 的脏数据按未执行处理，且不回退到 `screen_run`（与历史 `/health` 行为一致）。
+
 ## 网格筛选
 
 | 方法 | 路径 | 参数 |

@@ -20,11 +20,7 @@ def health(repos: Repos, db) -> dict:
             conn.execute("SELECT 1")
     except Exception:  # noqa: BLE001
         db_ok = False
-    last_screen = repos.ops.last_success("screen")
-    if not last_screen:
-        run = repos.screen.latest_run()
-        if run:
-            last_screen = {"finished_at": run.get("finished_at") or run.get("started_at")}
+    last_screen_run = screening.last_screen_run_at(repos)
     last_track = repos.ops.last_success("track")
     if not last_track:
         meta = repos.ops.get_meta("last_track_sync")
@@ -35,7 +31,7 @@ def health(repos: Repos, db) -> dict:
         "version": "1.0.0",
         "db": db_ok,
         "db_size_mb": db.size_mb(),
-        "last_screen_run": (last_screen or {}).get("finished_at"),
+        "last_screen_run": last_screen_run,
         "last_track_sync": (last_track or {}).get("finished_at"),
     }
 
