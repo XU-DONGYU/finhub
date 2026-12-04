@@ -133,12 +133,25 @@ class PushHookRunner:
 # 静态 / 文档真实性断言
 # ---------------------------------------------------------------------------
 def test_workflow_never_force_pushes() -> None:
-    """只读守卫：受保护 workflow 即使保留旧内联段，也不得出现 force push。"""
+    """只读守卫：受保护 workflow 不得出现 force push。"""
     for line in WORKFLOW.read_text(encoding="utf-8").splitlines():
         if "git push" not in line:
             continue
         assert "--force" not in line, f"workflow 出现 force push：{line}"
         assert not re.search(r"(?:^|\s)-f(?:\s|$)", line), f"workflow 出现 -f：{line}"
+
+
+def test_workflow_has_no_unwired_inline_rework_loop() -> None:
+    """P1-1：workflow 必须保持 origin/main 原状，不得残留半成品内联循环。
+
+    本轮选择 QA 放行条件 (B)：不接线，因此 workflow 与 ``origin/main`` 一致，
+    只保留原来的 ``git push origin "${HEAD_REF}"``。若未来维护者接线，应改为
+    调用 ``python3 scripts/rework_push.py`` 并同步更新本断言与文档。
+    """
+    source = WORKFLOW.read_text(encoding="utf-8")
+    assert 'git push origin "${HEAD_REF}"' in source
+    for marker in ("pushed=0", "for attempt in 1 2", "两次变基后"):
+        assert marker not in source, f"workflow 残留未接线内联段：{marker}"
 
 
 def test_engine_push_command_has_no_force_flags() -> None:
@@ -240,6 +253,19 @@ def test_non_retryable_markers_win_over_non_ff_hint(stderr: str) -> None:
     assert failure.reason == "push-rejected"
 
 
+def test_hook_rejection_with_fetch_first_hint_is_not_retryable() -> None:
+    """QA P2-1 精确交叉场景：同一输出同时含 remote rejected 与 fetch first。"""
+    stderr = (
+        "! [remote rejected] HEAD -> fix/x (pre-receive hook declined)\n"
+        "error: failed to push some refs to 'origin'\n"
+        "hint: Updates were rejected because the remote contains work...\n"
+        "hint: See the 'Note about fast-forwards' ... fetch first\n"
+    )
+    result = classify_push_failure(stderr)
+    assert result.retryable is False
+    assert result.reason == "push-rejected"
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -295,6 +321,30 @@ def test_valid_head_refs(ref: str) -> None:
 )
 def test_invalid_head_refs(ref: str) -> None:
     assert is_valid_head_ref(ref) is False
+
+
+@pytest.mark.parametrize(
+    ("ref", "expected"),
+    [
+        ("fix/x", True),
+        ("-x", False),
+        ("a..b", False),
+        ("a//b", False),
+        ("a/.b", False),
+        ("a/b.", False),
+        ("a/b.lock", False),
+        ("a/B.LOCK", False),
+        ("a@{1}", False),
+        ("@", False),
+        ("a b", False),
+        ("a\x00b", False),
+        ("a" * 256, False),
+        ("", False),
+    ],
+)
+def test_is_valid_head_ref_qa_table(ref: str, expected: bool) -> None:
+    """QA P2-2 逐条验收表：git ref 规则 + 参数注入 + 长度/控制字符。"""
+    assert is_valid_head_ref(ref) is expected
 
 
 def test_conflict_comment_body_contains_marker_branch_and_files() -> None:
@@ -477,8 +527,8 @@ def test_scenario_c_conflict_aborts_keeps_remote_and_comments(repo, tmp_path) ->
     assert "origin/main" in body
 
 
-def test_scenario_c_without_pr_number_logs_conflict_and_skips_gh(repo, tmp_path) -> None:
-    """PR_NUM 缺失：冲突详情只打日志，不调用 gh，也不改变失败退出码。"""
+def test_conflict_without_pr_num_still_exits_1(repo, tmp_path) -> None:
+    """QA P2-4：PR_NUM 缺失时只打日志、不调用 gh，但冲突必须仍让 job 失败。"""
     remote, work = repo
     other = _clone_other(remote, tmp_path / "other")
     (work / "f.txt").write_text("rework\n", encoding="utf-8")
@@ -607,6 +657,36 @@ def test_main_invalid_max_retries_falls_back_to_default_attempts() -> None:
     assert rc == 1
     assert len(pushes) == DEFAULT_MAX_PUSH_RETRIES
     assert any(f"最多 {DEFAULT_MAX_PUSH_RETRIES} 次" in line for line in logs)
+
+
+def test_default_retries_means_two_push_attempts() -> None:
+    """QA P2-3：默认值 2 是总尝试次数，即首推 1 次 + 重试 1 次。"""
+    pushes: list[list[str]] = []
+
+    def fake_runner(command, **kwargs):
+        materialized = list(command)
+        if materialized[:2] in (["git", "fetch"], ["git", "rebase"]):
+            return completed()
+        if materialized[:3] == ["git", "status", "--porcelain"]:
+            return completed()
+        if materialized[:2] == ["git", "push"]:
+            pushes.append(materialized)
+            return completed(
+                returncode=1,
+                stderr="! [rejected] HEAD -> main (non-fast-forward)",
+            )
+        raise AssertionError(f"不应执行：{materialized}")
+
+    logs: list[str] = []
+    rc = main(
+        environ={"HEAD_REF": "main", "PR_NUM": "65"},
+        runner=fake_runner,
+        out=logs.append,
+    )
+
+    assert rc == 1
+    assert len(pushes) == 2
+    assert any("连续 2 次" in line for line in logs)
 
 
 def test_script_wrapper_reexports_engine() -> None:
