@@ -136,7 +136,7 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 ```json
 {"code":"002541","capital":100000,"fee":0.025,"min_fee":5,"k":0.7,
  "stop_loss_pct":5,"max_positions":0,"slippage_pct":0.05,
- "price_limit_pct":9.9,"start":null,"end":null}
+ "price_limit_pct":null,"start":null,"end":null}
 ```
 
 请求模型在 API 边界先做与 `backtest5m.service` 运行时校验一致的约束，越界直接返回 400
@@ -150,10 +150,13 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 | `stop_loss_pct` | `0 ~ 50` | 破网止损百分比；`0` 关闭 |
 | `max_positions` | `>= 0` | `0` 表示不限制 |
 | `slippage_pct` | `0 ~ 10` | 单边滑点百分比；`0` 关闭 |
-| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；默认 `9.9`，`0` 关闭。上限 50 覆盖主板 10%、科创板/创业板 20%、北交所 30% 及历史特殊标的，留出余量 |
+| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；**默认 `null`（未指定）按标的板块自动推导**：主板/普通 ETF `9.9`、创业板/科创板/科创 ETF/可转债 `19.9`、北交所 `29.9`。显式 `0` 关闭。上限 50 覆盖各板块 10%/20%/30% 及历史特殊标的，留出余量 |
 | `stamp_tax_pct` / `transfer_fee_pct` | `0 ~ 1` | 卖出印花税 / 双边过户费百分比；`null` 用标的默认，ETF/可转债传 `0` |
 | `lower` / `upper` | `>= 0.001` | 可选网格上下限；覆盖股票 0.01、ETF/可转债 0.001 的最小变动单位，`0.0005` 会被拒绝 |
 | `start` / `end` | `YYYY-MM-DD` | 可选，`start <= end` 由 service 再校验 |
+
+响应中的 `context.price_limit_pct` 与 `config.price_limit_pct` 始终是解析后的有效阈值
+（显式值原样保留，未指定时为按标的推导的板块默认值），便于前端与审计确认本次回测口径。
 
 `/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、
 `k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、

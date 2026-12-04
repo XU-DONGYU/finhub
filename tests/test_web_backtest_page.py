@@ -33,10 +33,11 @@ def test_price_limit_inputs_in_all_three_forms():
         )
         assert pattern.search(page), f"{field_id} 应为 0–50、步长 1 的数字输入"
 
-    # 三个 POST payload 都带 price_limit_pct，且默认值来自接口 options。
-    assert page.count("price_limit_pct: asNum(") == 3, "单次 / 高原 / 搜索的 payload 都应带 price_limit_pct"
+    # 三个 POST payload 都带 price_limit_pct，且留空时按标的自动推导。
+    assert page.count("price_limit_pct: asOptionalNum(") == 3, "单次 / 高原 / 搜索的 payload 都应带 price_limit_pct"
     assert "firstNum(source, ['price_limit_pct']) ?? DEFAULTS.price_limit_pct" in page
-    assert "price_limit_pct: 9.9" in page, "本地默认涨跌停阈值应为 9.9%"
+    assert "price_limit_pct: null" in page, "本地默认涨跌停阈值应为 null（按标的自动）"
+    assert "payload.price_limit_pct != null && (!isNum(payload.price_limit_pct)" in page
     assert page.count("payload.price_limit_pct < 0 || payload.price_limit_pct > 50") == 3, \
         "三个表单都应校验涨跌停阈值范围"
 
