@@ -62,7 +62,8 @@ finhub/
 ├─ finhub/
 │  ├─ config.py            # 环境变量、路径、阈值、数据源开关
 │  ├─ ci/
-│  │  └─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
+│  │  ├─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
+│  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
 │  ├─ db/
@@ -121,6 +122,7 @@ finhub/
 │  └─ web/                 # index.html + static/{css,js}
 ├─ scripts/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
+│  ├─ rework_push.py       # CI 入口：HEAD_REF → finhub.ci.rework_push
 │  ├─ migrate_legacy.py    # 迁移旧 screener/ashare 数据
 │  ├─ sync.py              # CLI 同步入口
 │  └─ smoke_test.py        # 本地/线上冒烟
@@ -437,3 +439,125 @@ owner / `mergedBy` / `auto-close` 校验，由
 
   本节的静态断言（`tests/scripts/test_close_linked_issues.py`）会校验文档中的
   `GH_PAT`、`contents: write`、`pull-requests: write` 与“下游 workflow”说明。
+
+## 11. CI 辅助：Dev 返工分支的安全 rebase + 非 force push
+
+实现：`src/finhub/ci/rework_push.py`；CLI 包装：`scripts/rework_push.py`。
+
+**接线状态（PR #65 第 2/3 轮返工）**：本模块与测试已在 `src/`、`tests/`
+落地，但**尚未接入生产 workflow**。`.github/workflows/agent-dev-rework.yml`
+受 `.github/CODEOWNERS` 保护，开发 Agent 不修改；第 1 轮返工曾在其中内联
+fetch/rebase 循环，本轮已将其**恢复为 `origin/main` 原状**（仅保留
+`git push origin "${HEAD_REF}"`），因此分支 diff 不再包含任何 workflow
+改动，也不存在“文档说未接线、diff 里却有半成品内联段”的中间态。P1/P2 在
+生产路径仍未生效，本 PR 不声称已修复，需维护者按 §11.4 接线后才生效。
+
+### 11.1 编排与重试语义
+
+`rebase_and_push(head_ref, *, pr_number, max_attempts, runner, commenter, cwd, out) -> int`
+每次尝试依次执行：
+
+1. `git fetch origin <head_ref>`；失败立即退出 1（不把网络错误误报成冲突，
+   也不进入 rebase/push）。
+2. `git rebase origin/<head_ref>`；失败进入冲突分支（见 11.2）。
+3. `git status --porcelain` 必须为空，否则退出 1 且**不 push**
+   （防止半解决冲突/autostash 残留被提交掩盖）；`git status` 自身失败同样
+   退出 1 且不 push。
+4. `git push origin HEAD:<head_ref>`：命令中**没有** `--force` / `-f`；
+   只有远端领先（non-fast-forward）才进入下一轮，其它错误一次即失败。
+
+`git push` 失败分类由 `classify_push_failure(stderr, stdout)` 完成。判定
+**有严格顺序**：先匹配不可重试特征，再匹配远端领先特征。原因是部分 git 版本
+在 pre-receive hook 拒绝时也会附带 `fetch first` hint；若先匹配 non-FF，会把
+hook 拒绝误判成可重试。
+
+| 输出特征 | `retryable` | 处理 |
+|---|---|---|
+| `remote rejected` / `pre-receive hook declined` / `hook declined` / `protected branch` / `GH006` / 权限/鉴权/网络（`permission to`、`authentication failed`、`fatal: unable to access` 等） | `False` | 立即退出 1，即使同一输出里带有 `fetch first` hint |
+| `non-fast-forward` / `fetch first` / `remote contains work that you do not have locally` / `tip of your current branch is behind` | `True` | 告警后重新 fetch + rebase，最多 `MAX_PUSH_RETRIES` 次 |
+| 仅 `failed to push some refs` / 其它未知输出 | `False` | 立即退出 1，日志标明“不是 non-fast-forward”，不再空转 |
+
+重试次数是**总尝试次数**（含第一次），由 `MAX_PUSH_RETRIES` 注入，默认
+`DEFAULT_MAX_PUSH_RETRIES = 2`；缺失、空串、非整数、小于 1 都回退默认值。
+循环耗尽后退出 1 并明确“远端持续前进，未 force 覆盖远端”。
+
+### 11.2 冲突闭环（P1）
+
+rebase 冲突时在 `git rebase --abort` **之前**读取
+`git diff --name-only --diff-filter=U`，然后：
+
+1. `git rebase --abort`（失败仅告警，仍继续回写评论）；
+2. `gh pr comment <PR_NUM> --body <body>`，body 以
+   `<!-- [DEV-REWORK-CONFLICT] -->` 开头，包含分支名、冲突文件清单、最近一次
+   git 输出与“未推送、未覆盖远端”的结论；QA 可 grep 该 marker 区分“冲突”
+   与“dsh 崩溃”；
+3. 退出 1。评论发送失败只告警，不改变退出码（冲突本身必须让 job 失败）。
+
+评论构造为纯函数 `conflict_comment_body(head_ref, conflict_files, detail)`，
+默认 `gh` 调用可被 `commenter` 注入替换；`PR_NUM` 缺失时仅把冲突详情打印到
+日志，不调用 `gh`。
+
+### 11.3 输入、退出码与安全
+
+`main()` 读取：
+
+| 环境变量 | 必需 | 用途 |
+|---|---|---|
+| `HEAD_REF` | 是 | 分支名；缺失/非法退出 2 |
+| `PR_NUM` | 冲突回写用 | `gh pr comment` 目标；缺失时只打印冲突详情 |
+| `MAX_PUSH_RETRIES` | 否 | 总尝试次数，默认 2 |
+
+`is_valid_head_ref()` 按 `git check-ref-format` 的常用规则拒绝：空值、长度
+超过 255、以 `-` 开头、空白/控制字符、`~^:?*[\`、`..`、`//`、`@{`、单独的
+`@`、任一组件以 `.` 开头或结尾、任一组件以 `.lock` 结尾（大小写不敏感）、
+首尾 `/`。它只接受 ASCII 字母数字与 `._/-`，既防参数注入，也避免
+`git fetch <非法 ref>` 报难以定位的 `invalid refspec`。退出码：
+
+- `0`：推送成功；
+- `1`：fetch 失败/rebase 冲突/push 失败/工作区脏/`git status` 失败；
+- `2`：缺少或非法 `HEAD_REF`。
+
+### 11.4 测试覆盖与维护者接线
+
+**测试覆盖（只证明模块自身行为，不代表生产已修复）**。测试文件为
+`tests/scripts/test_rework_push.py`，QA 点名的 P2-1 ~ P2-4 与场景 A/B/C/D
+逐条对应如下（用例名可直接 `pytest -k` 复跑）：
+
+| 用例 | 断言要点 |
+|---|---|
+| `test_hook_rejection_with_fetch_first_hint_is_not_retryable` | P2-1 精确交叉输入：同一 stderr 同时含 `! [remote rejected] ... (pre-receive hook declined)`、`failed to push some refs` 与 `fetch first` hint；断言 `retryable is False` 且 `reason == "push-rejected"` |
+| `test_non_retryable_markers_win_over_non_ff_hint` | P2-1 参数化扩展：remote rejected / protected branch / 权限拒绝 / 网络错误分别叠加 `fetch first` 或 `tip ... behind`，均不可重试 |
+| `test_is_valid_head_ref_qa_table` | P2-2 参数化验收表：`fix/x` True；`-x`、`a..b`、`a//b`、`a/.b`、`a/b.`、`a/b.lock`、`a/B.LOCK`、`a@{1}`、`@`、`a b`、`a\x00b`、`a`×256、空串全部 False |
+| `test_valid_head_refs` / `test_invalid_head_refs` | ref 规则的补充正反例（含 `--upload-pack=evil`、首尾 `/`、反斜杠等） |
+| `test_default_retries_means_two_push_attempts` | P2-3 默认 `MAX_PUSH_RETRIES`（2）是总尝试次数：fake runner 记录 `git push` 恰好 2 次后退出 1，日志含“连续 2 次” |
+| `test_main_invalid_max_retries_falls_back_to_default_attempts` | P2-3 `MAX_PUSH_RETRIES=0` 时 `main()` 仍按默认 2 次 push，不是 0 次或 1 次 |
+| `test_max_push_retries_env` | `MAX_PUSH_RETRIES` 缺失/空串/`0`/`-1`/`abc`/`2.0` 回退 2，合法正整数原样返回 |
+| `test_conflict_without_pr_num_still_exits_1` | P2-4 真实冲突且 `PR_NUM` 缺失：退出码仍为 1，`commenter.calls == []`，日志含 marker 与冲突文件 |
+| `test_scenario_a_push_succeeds_without_remote_change` | 场景 A：一次 fetch/rebase/push 成功，远端文件更新，命令序列无 force |
+| `test_scenario_b_remote_advances_between_fetch_and_push` | 场景 B：首推 non-FF 后重新 fetch/rebase，第二次推送成功，远端两份提交都在 |
+| `test_scenario_c_conflict_aborts_keeps_remote_and_comments` | 场景 C：冲突时收集文件 → `rebase --abort` → 评论带 marker/分支/文件；退出 1，远端 HEAD 不变，未 push，工作区干净 |
+| `test_scenario_d_two_non_fast_forward_attempts_exit_one` | 场景 D：连续两次 non-FF 后退出 1，远端未被覆盖，返工文件未上远端 |
+| `test_non_retryable_push_stops_after_one_attempt` | pre-receive hook 拒绝只 push 1 次，日志“不是 non-fast-forward”，远端不变 |
+| `test_fetch_failure_exits_one_without_rebase_or_push` | fetch 失败直接退出 1，命令序列只有 fetch，不进入 rebase/push，日志不误报冲突 |
+| `test_dirty_worktree_after_rebase_is_rejected_before_push` | rebase 后 `git status --porcelain` 非空时退出 1 且不 push |
+| `test_status_command_failure_is_rejected_before_push` | `git status` 自身失败同样退出 1 且不 push |
+| `test_workflow_has_no_unwired_inline_rework_loop` | P1-1 回归：workflow 保持 `origin/main` 原状（含原 `git push origin "${HEAD_REF}"`），不含 `pushed=0` / `for attempt in 1 2` / “两次变基后”等半成品内联段 |
+| `test_engine_push_command_has_no_force_flags` | 引擎 push 命令不含 `--force` / `--force-with-lease` |
+| `test_engine_collects_conflicts_aborts_then_comments` | 冲突分支顺序为“收集文件 → `rebase --abort` → 回写评论” |
+| `test_docs_state_wiring_is_pending_not_claimed_fixed` | 文档必须写明未接线 / P1/P2 生产未生效，并给出带 `export HEAD_REF` 的维护者接线步骤 |
+
+**维护者接线（P1/P2 生效前提）**：在该 step 中把内联
+`git fetch` / `git rebase` / `git push` 段替换为下面两行。注意 `HEAD_REF`
+当前是 shell 变量，脚本读取的是环境变量，必须 `export`（或写成
+`HEAD_REF="${HEAD_REF}" python3 scripts/rework_push.py`）；`PR_NUM` 与
+`GH_TOKEN` 已在该 step 的 env 中。
+
+```bash
+HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
+export HEAD_REF
+python3 scripts/rework_push.py
+```
+
+接线后应保留原有的成功评论（`<!-- [DEV-REWORK] -->`）；脚本只负责推送与
+冲突评论。模块测试不能替代生产 step 的端到端验收：维护者接线后应至少用
+“远端前进”和“pre-receive hook 拒绝”两种场景跑一次真实 workflow。

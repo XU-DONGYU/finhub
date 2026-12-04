@@ -172,3 +172,73 @@ e3839a2f83197b239313cbc7fc5e30739fe63905 Merge pull request #47 from XU-DONGYU/f
 4. **PRD 未覆盖 CI 授权模型（P2-2）**：本 PR 的 `scope: infra` 由
    `docs/technical/ARCHITECTURE.md` §10.4 独立治理，PRD §2 不覆盖；需 PM 在 PRD
    中补充“研发流程自动化 AC”或书面声明豁免。
+
+---
+
+## PR #65 — `fix(ci): rebase rework branch before push`（第 2/3 轮返工）
+
+**结论**：本轮按 QA 放行条件 **(B) 不接线** 返工：`.github/workflows/agent-dev-rework.yml`
+已**恢复为 `origin/main` 原状**（只保留 `git push origin "${HEAD_REF}"`），分支
+diff 中不再包含任何 workflow 改动，也不再有“声明未接线、diff 里却有半成品
+内联段”的中间态。`src/finhub/ci/rework_push.py` + `scripts/rework_push.py`
+是可测实现，但**尚未接入**生产 workflow，因此 **P1/P2 在生产路径仍未生效**，
+本 PR 不声称已修复。QA 点名的 P2-1 ~ P2-4 用例已逐条补齐，见下表。
+
+### QA 意见处理
+
+| QA 项 | 处理 | 证据 |
+|---|---|---|
+| P1-1 声明 vs diff | 选 (B)：`git checkout origin/main -- .github/workflows/agent-dev-rework.yml`；`git diff origin/main...HEAD -- .github/workflows/agent-dev-rework.yml` 输出为空 | `test_workflow_has_no_unwired_inline_rework_loop` |
+| P1-2 半成品内联段 | 已随 P1-1 一并移除，不再存在第二份实现；生产路径仍走原来的 `git push origin "${HEAD_REF}"` | 同上；`git diff` 为空 |
+| P2-1 交叉场景 | 新增 QA 给出的精确 stderr（`remote rejected` + `failed to push some refs` + `fetch first` hint），断言 `retryable is False`、`reason == "push-rejected"` | `test_hook_rejection_with_fetch_first_hint_is_not_retryable` |
+| P2-2 ref 验收表 | 按 QA 表格逐条参数化：`fix/x` True；`-x`、`a..b`、`a//b`、`a/.b`、`a/b.`、`a/b.lock`、`a/B.LOCK`、`a@{1}`、`@`、`a b`、`a\x00b`、`a`×256、空串 False | `test_is_valid_head_ref_qa_table` |
+| P2-3 重试口径 | 默认值 2 是**总尝试次数**；fake runner 计数 `git push` 恰好 2 次后退出 1，日志“连续 2 次” | `test_default_retries_means_two_push_attempts` |
+| P2-4 缺 PR_NUM 退出码 | 真实冲突 + `PR_NUM` 缺失：`rc == 1`、`commenter.calls == []`，日志含 marker 与冲突文件 | `test_conflict_without_pr_num_still_exits_1` |
+
+### 测试文件与覆盖点（用例名 + 断言要点）
+
+| 用例 | 断言要点 |
+|---|---|
+| `test_hook_rejection_with_fetch_first_hint_is_not_retryable` | P2-1 精确交叉输入，同一输出含 `remote rejected` 与 `fetch first`；`retryable is False`、`reason == "push-rejected"` |
+| `test_non_retryable_markers_win_over_non_ff_hint` | P2-1 参数化：remote rejected / protected branch / 权限 / 网络错误叠加 non-FF hint，均不可重试 |
+| `test_is_valid_head_ref_qa_table` | P2-2 QA 表格 14 行逐条 True/False |
+| `test_valid_head_refs` / `test_invalid_head_refs` | ref 规则补充正反例（`--upload-pack=evil`、首尾 `/`、反斜杠等） |
+| `test_default_retries_means_two_push_attempts` | P2-3 默认 2 次总尝试：push 调用数 == 2，退出 1，日志“连续 2 次” |
+| `test_main_invalid_max_retries_falls_back_to_default_attempts` | P2-3 `MAX_PUSH_RETRIES=0` 回退默认 2 次，而非 0/1 次 |
+| `test_max_push_retries_env` | 缺失/空串/`0`/`-1`/`abc`/`2.0` 回退 2；合法正整数原样返回 |
+| `test_conflict_without_pr_num_still_exits_1` | P2-4 冲突 + 无 PR_NUM：`rc == 1`、`commenter.calls == []`，日志含 marker/冲突文件 |
+| `test_scenario_a_push_succeeds_without_remote_change` | 一次成功；远端文件更新；命令序列无 force |
+| `test_scenario_b_remote_advances_between_fetch_and_push` | 首推 non-FF → 重新 fetch/rebase → 第二次成功；远端两份提交都在 |
+| `test_scenario_c_conflict_aborts_keeps_remote_and_comments` | 冲突收集文件 → abort → 评论带 marker/分支/文件；退出 1、未 push、远端 HEAD 不变、工作区干净 |
+| `test_scenario_d_two_non_fast_forward_attempts_exit_one` | 连续两次 non-FF → 退出 1；远端未被覆盖；返工文件未上远端 |
+| `test_non_retryable_push_stops_after_one_attempt` | pre-receive hook 拒绝只 push 1 次，日志“不是 non-fast-forward”，远端不变 |
+| `test_fetch_failure_exits_one_without_rebase_or_push` | fetch 失败直接退出 1；命令序列只有 fetch；日志不误报冲突 |
+| `test_dirty_worktree_after_rebase_is_rejected_before_push` | `git status --porcelain` 非空 → 退出 1 且不 push |
+| `test_status_command_failure_is_rejected_before_push` | `git status` 自身失败 → 退出 1 且不 push |
+| `test_workflow_has_no_unwired_inline_rework_loop` | P1-1 回归：workflow 保持原 `git push origin "${HEAD_REF}"`；不含 `pushed=0` / `for attempt in 1 2` / “两次变基后” |
+| `test_engine_push_command_has_no_force_flags` | 引擎 push 命令无 `--force` / `--force-with-lease` |
+| `test_engine_collects_conflicts_aborts_then_comments` | 冲突分支顺序“收集文件 → `rebase --abort` → 回写评论” |
+| `test_docs_state_wiring_is_pending_not_claimed_fixed` | 文档写明未接线 / P1/P2 生产未生效，且给出 `export HEAD_REF` 接线步骤 |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -q tests/scripts/test_rework_push.py
+81 passed
+```
+
+本环境未安装 `coverage` / `pytest-cov`，因此不伪造 line/branch 百分比；
+新增用例覆盖 QA 点名的分支，具体百分比以仓库 CI 覆盖率门禁输出为准。
+
+### 已知限制 / 待维护者动作
+
+1. **P1/P2 未在生产生效**：`.github/workflows/agent-dev-rework.yml` 受
+   `.github/CODEOWNERS` 保护，本轮保持 `origin/main` 原状；需维护者按
+   ARCHITECTURE §11.4 把原 `git push` 替换为 `export HEAD_REF; python3
+   scripts/rework_push.py`。
+2. 本轮严格选择 (B)：不接线，因此无法提供“远端前进 / pre-receive hook 拒绝”
+   的真实 workflow job 链接；这两项端到端证据待维护者接线后补。
+3. 模块测试不能替代生产 step 端到端验收；接线后应至少跑这两个真实场景。
