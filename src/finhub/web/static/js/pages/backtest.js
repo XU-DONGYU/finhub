@@ -99,7 +99,7 @@ const FIELD_LABELS = {
   price_limit_pct: '涨跌停阈值',
   stamp_tax_rate: '卖出印花税率',
   stamp_tax_pct: '卖出印花税率',
-  transfer_fee_pct: '双边过户费率',
+  transfer_fee_pct: '单边过户费率（买卖各收一次）',
   tick_size: '最小变动价位',
   lot_size: '每手单位',
   single_lot: '单网格1手模式',

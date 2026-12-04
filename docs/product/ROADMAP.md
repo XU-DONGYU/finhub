@@ -12,7 +12,7 @@
 ## Sprint 1 (安全边界，先于新功能)
 - [x] 周报 HTTP 接口只使用 `FINHUB_NOTIFY_WEBHOOK`，页面不再接受任意地址（PR #10）
 - [x] 非回环监听必须显式设置 `FINHUB_ALLOW_LAN=1`（PR #11）
-- [x] 技术手册中的 `min_oos_days` 示例与深市过户费口径改成与代码一致（2026-12-04；证据：`docs/technical/backtest5m.md`、`API_SPEC.md`、`TECHNICAL-MANUAL.md`）
+- [x] 技术手册中的 `min_oos_days` 示例与过户费口径改成与代码一致（2026-12-04；证据：`docs/technical/backtest5m.md`、`API_SPEC.md`、`TECHNICAL-MANUAL.md`、`tests/test_pm_docs_contract.py::test_technical_docs_min_oos_and_transfer_fee_are_aligned`）
 - [x] pip 安装必须带上 `finhub/db/schema.sql`（#18，PR #26）
 
 ## Sprint 2 (空库不要装成筛选结果)
@@ -33,6 +33,9 @@
 - [x] 锁定默认 `min_oos_days=30` 与过户费单边 0.001% 的代码/手册一致性；
   证据：`tests/test_config_defaults.py::test_min_oos_days_default_30`、
   `tests/test_fees.py::test_transfer_fee_single_side`
+- [x] 锁定 ST 显式 5% 的引擎撮合与逐笔过户费每边 0.001%（#79）；
+  证据：`tests/test_backtest5m_rules.py::test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar`、
+  `::test_transfer_fee_is_charged_per_side_at_0_001_pct`
 - [x] 补齐空库冷启动数据准备路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本（#70，PR #78）
 
 ## Sprint 4 (冷启动体验与 CLI 对齐)
