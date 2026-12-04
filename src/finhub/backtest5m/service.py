@@ -456,7 +456,7 @@ def _flatten(grouped: dict[str, list[dict]], days: list[str]) -> list[dict]:
 
 
 def _instrument_trade_rules(code: str) -> dict[str, Any]:
-    """按标的代码推断真实 A 股交易规则（印花税、过户费、最小变动价位、手数、T+0/T+1）。"""
+    """按标的代码推断真实 A 股交易规则（印花税、每边过户费、最小变动价位、手数、T+0/T+1）。"""
     raw = str(code or "").strip().lower()
     if "." in raw:
         exch, digits = raw.split(".", 1)

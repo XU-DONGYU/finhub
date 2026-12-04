@@ -162,7 +162,7 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 | `max_positions` | `>= 0` | `0` 表示不限制 |
 | `slippage_pct` | `0 ~ 10` | 单边滑点百分比；`0` 关闭 |
 | `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；**默认 `null`（未指定）按标的板块自动推导**：主板/普通 ETF `9.9`、创业板/科创板/科创 ETF/可转债 `19.9`、北交所 `29.9`。显式 `0` 关闭。ST 无法仅凭代码前缀识别，默认按主板 `9.9`，需要时显式传 `5.0`。上限 50 覆盖各板块 10%/20%/30% 及历史特殊标的，留出余量 |
-| `stamp_tax_pct` / `transfer_fee_pct` | `0 ~ 1` | 卖出印花税 / **每边**过户费百分比（买入、卖出各计一次）；`null` 用标的默认（沪深股票过户费 `0.001`，ETF/可转债 `0`） |
+| `stamp_tax_pct` / `transfer_fee_pct` | `0 ~ 1` | 卖出印花税 / **每边**过户费百分比（买入、卖出各计一次）；`null` 用标的默认（沪深股票过户费**每边** `0.001%`，ETF/可转债 `0`） |
 | `lower` / `upper` | `>= 0.001` | 可选网格上下限；覆盖股票 0.01、ETF/可转债 0.001 的最小变动单位，`0.0005` 会被拒绝 |
 | `start` / `end` | `YYYY-MM-DD` | 可选，`start <= end` 由 service 再校验 |
 
@@ -188,18 +188,14 @@ PRD §2.2 验收项与 `tests/test_backtest5m_rules.py` 黄金用例的映射：
 | 停牌 `volume<=0` 不成交 | `test_zero_volume_suspended_bar_does_not_trade` |
 | 停牌不触发止损清仓 | `test_zero_volume_bar_blocks_stop_liquidation` |
 | 滑点 / 止损 / 印花税 / 过户费 | `test_slippage_moves_buy_and_sell_fills`、`test_limit_down_blocks_open_stop_liquidation`、`test_etf_sell_has_zero_stamp_tax_and_transfer_fee` |
-| 未指定 `price_limit_pct` 时按板块推导 | `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board` |
-| 未知板块降级为主板 9.9% | `tests/test_backtest5m_limit_pct.py::test_unknown_board_falls_back_to_main_board` |
-| ST 显式覆盖为 5.0% | `tests/test_backtest5m_limit_pct.py::test_st_limit_requires_explicit_override` |
-| 显式 0 关闭涨跌停 | `tests/test_backtest5m_limit_pct.py::test_explicit_zero_disables_limit_even_for_growth_board` |
-| 默认 `min_oos_days=30` | `tests/test_config_defaults.py::test_min_oos_days_default_30` |
-| 过户费单边 0.001% | `tests/test_fees.py::test_transfer_fee_single_side` |
-| 429/5xx/超时退避 | `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered` |
+| 5 分钟回测模块口径（板块涨跌停、`min_oos_days`、过户费、退避等） | **完整清单只维护在 `docs/technical/ARCHITECTURE.md` §9.1「测试锚点（唯一事实来源）」**，本文不复制第二份列表 |
 
 返回 `context/config/summary/equity/trades`；`summary` 含总收益、年化、最大回撤、Sharpe、
 Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_engine` 标记指标口径：
 `quantstats`（装了 quantstats，252 日年化）或 `builtin`（本引擎 243 日口径）。
 `context.limit_locked_bars/limit_locked_days` 给出涨跌停锁死的 bar 数与交易日。
+上述 PRD 规则之外的模块级口径（板块推导、ST/未知板块/裸代码降级、默认值、过户费、
+退避）统一以 `docs/technical/ARCHITECTURE.md` §9.1 为唯一事实来源。
 
 ### `POST /backtest5m/ensure`
 

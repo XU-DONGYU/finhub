@@ -16,30 +16,29 @@ gh issue list --state open --label user-feedback
 
 ## 已合入项与验收证据
 
-- **#55**（PR #61）：5 分钟回测未指定 `price_limit_pct` 时按标的板块自动推导 `default_limit_pct`；证据：
-  `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board`、
-  `::test_unknown_board_falls_back_to_main_board`、`::test_st_limit_requires_explicit_override`、
-  `::test_explicit_zero_disables_limit_even_for_growth_board`。
-- **#54 / #57 / #58**（PR #60、#62、#63）：补齐 5 分钟缓存结构、串行预热、并发互斥、429/5xx/超时退避与空缓存提示；证据：
-  `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered`、
-  `::test_429_without_retry_after_uses_exponential_backoff`、`::test_max_five_attempts_even_if_caller_asks_more`、
-  `tests/test_backtest5m_no_cache.py`。
-- **#74**（PR #83）：`#/track` 空库返回 `has_sync=false` 的 HTTP 200 结构化空态，页面提示「尚未同步主力追踪数据」并引导 `#/ops`；证据：
-  `tests/test_track_empty_state.py::test_main_force_api_empty_db_returns_200_empty_contract`、
-  `tests/api/test_track_main_force_empty_state.py::test_track_empty_db_returns_structured_empty_state`、
-  `tests/frontend/test_track_page_empty_state.py::test_track_empty_state_uses_has_sync_flag`。
-- **#75**（PR #87）：`finhub.cli sync` 与 `services/sync.py` 真实签名对齐，失败时返回结构化 JSON 与非零退出码；证据：
-  `tests/test_cli_sync.py::test_sync_screen_uses_live_bars_and_run_screen`、
-  `tests/cli/test_cli_sync_contract.py::test_cli_sync_screen_exit_zero`。
+> 具体测试名只维护在 `docs/technical/ARCHITECTURE.md` §9.1「测试锚点（唯一事实来源）」；
+> 本节只保留高层结论并引用该表，避免同一口径在多份文档间漂移。
+
+- **#55**（PR #61）：5 分钟回测未指定 `price_limit_pct` 时按标的板块自动推导 `default_limit_pct`；证据见 §9.1 的板块阈值、未知前缀降级、裸代码兼容、ST 显式覆盖/关闭及端到端一字板条目。
+- **#54 / #57 / #58**（PR #60、#62、#63）：补齐 5 分钟缓存结构、串行预热、并发互斥、429/5xx/超时退避与空缓存提示；证据见 §9.1 的退避条目与 `tests/test_backtest5m_no_cache.py`。
+- **#74**（PR #83）：`#/track` 空库返回 `has_sync=false` 的 HTTP 200 结构化空态，页面提示「尚未同步主力追踪数据」并引导 `#/ops`；证据见 `tests/test_track_empty_state.py`、`tests/api/test_track_main_force_empty_state.py`、`tests/frontend/test_track_page_empty_state.py`。
+- **#75**（PR #87）：`finhub.cli sync` 与 `services/sync.py` 真实签名对齐，失败时返回结构化 JSON 与非零退出码；证据见 `tests/test_cli_sync.py`、`tests/cli/test_cli_sync_contract.py`。
 - **#70**（PR #78）：空库冷启动最短路径、`ensure` 前置与返回样例、4~8 路并发 `/run` 验证脚本；子单 #74 / #75 均已闭环。
-- **PRD 3.1 的 #54 衍生口径**：默认 `min_oos_days=30`、沪深股票过户费单边 `0.001%`；证据：
-  `tests/test_config_defaults.py::test_min_oos_days_default_30`、
-  `tests/test_fees.py::test_transfer_fee_single_side`、`::test_transfer_fee_defaults_by_instrument`。
+- **PRD 3.1 的 #54 衍生口径**：默认 `min_oos_days=30`、沪深股票过户费每边 `0.001%`；证据见 §9.1 的默认值/覆盖与过户费条目。
 
-## 历史遗留口径追踪（本轮已修复）
+## 口径复核（2026-12-04 返工）
 
-- `docs/technical/backtest5m.md`、`docs/technical/API_SPEC.md` 的 `min_oos_days` 示例统一为 `30`；
-- `docs/technical/TECHNICAL-MANUAL.md` 的过户费统一为「沪深股票每边 `0.001%`（往返 `0.002%`），ETF / 可转债 `0`」；
-- `docs/technical/RQALPHA-CHECKLIST.md`、`TECH-ARCHITECTURE.md` 同步删除「未单列 / 未计费」旧口径；
-- 回归证据：`tests/test_pm_docs_contract.py::test_technical_docs_min_oos_and_transfer_fee_are_aligned`；
-- 代码默认值仍以 `finhub/backtest5m/service.py` 的 `DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS` 为唯一事实来源，手册只做引用，不复制第二套口径。
+- `src/finhub/backtest5m/service.py` 的 `DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS` 在 `main` 上已经是 `30`，**本轮不需要修改这个数值**；为避免 API 契约复制第二套数字，`router.py` 的 `PlateauRequest` / `OptimizeRequest` 默认值改为直接引用 service 常量。
+- `docs/technical/backtest5m.md`、`docs/technical/API_SPEC.md` 的 `min_oos_days` 示例统一为 `30`；性能表中的 `252` 已标注为历史实测参数。
+- `docs/technical/TECHNICAL-MANUAL.md` 的过户费统一为「沪深股票每边 `0.001%`，买入、卖出各计一次；ETF / 可转债 `0`」。
+- `docs/technical/RQALPHA-CHECKLIST.md`、`TECH-ARCHITECTURE.md` 同步删除「未单列 / 未计费」旧口径。
+- 本节不再宣称「只改文档即修复代码」：若数值或实现未变，会明确写「代码原本已是该值」，并用可复跑测试证明。
+
+本地复跑（2026-12-04 返工）：
+
+```bash
+python -m pytest tests/test_config_defaults.py tests/test_fees.py \
+  tests/test_backtest5m_limit_pct.py tests/unit/test_backoff.py \
+  tests/test_backtest5m_rules.py -q
+# 88 passed（覆盖 §9.1 的板块/默认值/费用/退避 + rules 黄金用例）
+```

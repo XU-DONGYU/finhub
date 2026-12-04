@@ -362,20 +362,31 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
   覆盖 workflow 接线、owner/标签授权护栏、授权退出码矩阵与 7 个端到端场景；`tests/frontend/test_workflow_yaml.py`
   静态校验工作流最小权限与同仓库 head 门禁。工作流文件本身受保护，需维护者审批后修改。
 
-### 9.1 5 分钟回测关键口径的测试锚点
+### 9.1 5 分钟回测关键口径的测试锚点（唯一事实来源）
+
+本表是 5 分钟回测「已完成」口径的**唯一证据清单**。`ROADMAP.md`、`BACKLOG.md`、
+`backtest5m.md`、`API_SPEC.md` 只引用本节，不再各自维护完整测试名列表，避免同一口径
+在多份文档间漂移。
 
 | 口径 | 测试用例 |
 |---|---|
 | 未指定 `price_limit_pct` 时按板块推导 | `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board` |
-| 未知板块降级为主板 9.9% | `tests/test_backtest5m_limit_pct.py::test_unknown_board_falls_back_to_main_board` |
+| 带前缀未知板块降级为主板 9.9% | `tests/test_backtest5m_limit_pct.py::test_unknown_prefixed_code_falls_back` |
+| 无 `sh.`/`sz.` 前缀的裸代码按股票兼容（同时断言 `transfer_fee_pct == 0.001`） | `tests/test_backtest5m_limit_pct.py::test_bare_code_handling` |
 | ST 显式覆盖为 5.0% | `tests/test_backtest5m_limit_pct.py::test_st_limit_requires_explicit_override` |
-| 显式 0 关闭涨跌停 | `tests/test_backtest5m_limit_pct.py::test_explicit_zero_disables_limit_even_for_growth_board` |
-| 默认 `min_oos_days=30` | `tests/test_config_defaults.py::test_min_oos_days_default_30` |
-| 过户费单边 0.001% | `tests/test_fees.py::test_transfer_fee_single_side` |
-| 429/5xx/超时退避 | `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered` |
-| T+1 / 一字板 / 停牌 / 滑点 / 止损 | `tests/test_backtest5m_rules.py`（用例名见 `API_SPEC.md` 映射表） |
+| ST 显式 5.0% 时 -5% 一字板被引擎锁死 | `tests/test_backtest5m_rules.py::test_st_explicit_5pct_limit_locks_minus_5pct_one_word_bar` |
+| ST 显式 0 关闭涨跌停 | `tests/test_backtest5m_limit_pct.py::test_st_explicit_zero_disables_limit` |
+| 显式 0 关闭涨跌停（成长板块） | `tests/test_backtest5m_limit_pct.py::test_explicit_zero_disables_limit_even_for_growth_board` |
+| 板块默认阈值真正用于一字板判定（端到端） | `tests/test_backtest5m_limit_pct.py::test_growth_board_default_limit_blocks_flat_limit_up_bar` |
+| 默认 `min_oos_days=30` 且可覆盖 | `tests/test_config_defaults.py::test_min_oos_days_default_30`、`::test_min_oos_days_can_be_overridden` |
+| API 契约默认值直接引用 service 常量 | `tests/test_config_defaults.py::test_router_defaults_match_service_constants` |
+| 过户费每边 0.001%、买卖各计一次；`test_transfer_fee_is_not_charged_on_stamp_tax` 显式守卫 `STAMP_TAX == 0.0005`，印花税口径变更时须同步 `0.102` 期望值 | `tests/test_fees.py::test_transfer_fee_single_side`、`::test_transfer_fee_defaults_by_instrument`、`::test_transfer_fee_is_not_charged_on_stamp_tax` |
+| 逐笔成交明细按每边 0.001% 计过户费 | `tests/test_backtest5m_rules.py::test_transfer_fee_is_charged_per_side_at_0_001_pct` |
+| 429/5xx/超时退避、`Retry-After`、429 无头抖动、最多 5 次 | `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered`、`::test_429_without_retry_after_uses_exponential_backoff`、`::test_429_without_retry_after_jitter_stays_within_prd_range`、`::test_max_five_attempts_even_if_caller_asks_more` |
+| T+1 / 一字板 / 停牌 / 滑点 / 止损 | `tests/test_backtest5m_rules.py`（PRD 逐条映射见 `API_SPEC.md`） |
+| §9.1 自身每条锚点都可解析到真实测试函数 | `tests/static/test_docs_evidence.py::test_architecture_evidence_ids_exist` |
 
-ROADMAP 的「已完成」项、`BACKLOG.md` 的「已合入项」都必须引用上表或等价测试；
+ROADMAP 的「已完成」项、`BACKLOG.md` 的「已合入项」都必须引用本节；
 只有文档、没有可复跑证据的条目不得勾选完成。
 
 ## 10. CI 辅助：PR 合并后关闭关联 Issue
