@@ -76,7 +76,7 @@ jobs:
             cat docs/technical/ARCHITECTURE.md
             echo ""
             echo "请在当前分支直接修改 src/、tests/ 与 docs/technical/，并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。"
-          } | npx --yes @deepseek-ai/dsh --profile headless
+          } | npx --yes @deepseek-ai/dsh@latest --profile headless
 
       - name: Guard protected files, verify tests, and open PR
         env:
