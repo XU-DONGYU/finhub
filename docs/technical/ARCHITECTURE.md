@@ -919,13 +919,21 @@ result.codes       # tuple[str, ...]，便于 CI 做稳定断言
   **「涉及模块：」不是层声明**，即使该行出现 `core`/`services` 字样也不触发
   跨层判定；业务模块名（screener / grid / track / ops）同样不参与。
   **「回归影响面」小节不参与跨层判定**，避免把“可能影响 services 调用方”
-  误读为本次改 services。`web` 路径对外归并为「前端」；裸词 `web` 不作为层 token。
+  误读为本次改 services。排除该小节时使用 `_Section.start/end` 对**同一份
+  正文**做绝对偏移切片（`text[:start] + text[end:]`），不用
+  `replace(regression.body, "", 1)`：后者在正文更早处出现相同文字时会误删
+  第一处、把回归影响面留在扫描范围内。`_Section.body` 是 strip 后的子串，
+  不可与 `start/end` 混用坐标系。`web` 路径对外归并为「前端」；裸词 `web`
+  不作为层 token。
 - 跨层测试清单标题识别「测试清单 / 受影响测试 / 测试文件 / 回归测试 /
   新增用例」；层标签与 `tests/...::test_...` 必须同一行，且层标签必须在测试
-  路径之前，避免相邻层串味或 `test_api.py` 反推 api 层已覆盖。
+  路径之前，避免相邻层串味或 `test_api.py` 反推 api 层已覆盖。层标签位置错
+  只报 `cross-layer-layer-missing`；「新增用例」行仍有合法的「新增」+ 测试
+  引用时，不应连带报 `cross-layer-new-test-missing`。
 - 「回归影响面」会去掉标题、HTML 注释、列表符号与加粗后再判空；只写
   `无` / `无影响` / `无回归` / `无风险`（或它们的堆叠，含句末标点）视为缺理由；
-  `无，仅文档` 这类带理由的写法放行。
+  `无，仅文档`、`无：仅文档`、`无，无（仅文档）` 这类带理由的写法放行，
+  理由里再出现「无」字或理由在括号外都不影响提取。
 - linter 的「层」是代码分层（`core` / `services` / `api` / 前端），不是 PRD 的
   业务模块（`screener` / `grid` / `track` / `ops`）；业务模块回归覆盖由 Issue 的
   「回归影响面」承担，不由跨层测试清单强制。
@@ -967,13 +975,14 @@ Issue 已被强制拦截。
 | `test_issue_lint_requires_new_test_inside_test_list_section` | 「新增用例」只写在回归影响面不满足跨层新增落点 |
 | `test_issue_lint_does_not_borrow_test_ref_from_next_layer` | 下一行的测试引用不能补上一层的缺用例 |
 | `test_issue_lint_does_not_treat_regression_section_as_cross_layer` | 回归影响面提到 services/api 路径不触发跨层 |
+| `test_issue_lint_regression_slice_does_not_eat_duplicate_text` | 回归影响面 body 在更早处重复时，偏移切片只删回归小节，保留真实跨层声明 |
 | `test_issue_lint_rejects_stacked_none_without_reason` | 「无影响，无回归」这类堆叠仍视为缺理由 |
 | `test_issue_lint_rejects_all_stacked_none_variants` | 5 种纯「无/无影响/无回归/无风险」堆叠全部拒绝 |
-| `test_issue_lint_accepts_stacked_none_with_reason` | 堆叠后带「仅文档」等理由时放行 |
+| `test_issue_lint_accepts_stacked_none_with_reason` | 堆叠后带「仅文档 / 仅测试」等理由时放行；理由含「无」字或在括号外亦不被误判 |
 | `test_issue_lint_empty_ac_without_mapping_is_unmapped` | 空 AC 标题行无映射 → `ac-unmapped` |
-| `test_issue_lint_rejects_layer_label_after_test_path` | 层标签在 `tests/` 之后不算该层已覆盖 |
+| `test_issue_lint_rejects_layer_label_after_test_path` | 层标签在 `tests/` 之后不算该层已覆盖，且不误报新增落点缺失 |
 | `test_issue_lint_accepts_ac_under_level_three_heading` | `### 验收标准` 三级标题下仍能识别 AC |
-| `test_issue_lint_reason_uses_effective_max_ac` | `max_ac=3` 时 reason 同步写「≤3 条」而非硬编码 5 |
+| `test_issue_lint_reason_uses_effective_max_ac` | `max_ac=3` 时 reason 同步写「≤3 条 AC 内闭环」而非硬编码 5 |
 | `test_web_prose_plus_api_word_not_cross_layer` | 裸词 web/api 的散文描述不触发跨层 |
 | `test_fenced_checkboxes_without_ac_heading_do_not_count` | 无 AC 标题时围栏内复选框不被当作 AC |
 | `test_subheading_regression_not_counted_as_ac` | `### 回归影响面` 子标题内容不误算进 AC |

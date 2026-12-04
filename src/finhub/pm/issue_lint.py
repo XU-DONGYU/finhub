@@ -97,6 +97,14 @@ class LintResult:
 
 @dataclass(frozen=True)
 class _Section:
+    """Markdown 小节。
+
+    ``start`` / ``end`` 是**原始 ``text`` 的绝对偏移**（``start`` 指向标题
+    ``#``，``end`` 指向下一个同级/更高级标题或文本末尾），与 ``body`` 的
+    strip 后子串不是同一坐标系；需要切片时只能对传入 ``_split_sections``
+    的同一份 ``text`` 使用这两个偏移。
+    """
+
     level: int
     title: str
     body: str
@@ -105,7 +113,10 @@ class _Section:
 
 
 def _split_sections(text: str) -> tuple[_Section, ...]:
-    """按 Markdown 标题切分正文；子标题内容归入父标题，直到同级/更高级标题。"""
+    """按 Markdown 标题切分正文；子标题内容归入父标题，直到同级/更高级标题。
+
+    ``_Section.start`` / ``end`` 相对入参 ``text`` 记录，供调用方做精确切片。
+    """
     matches = list(_HEADING_RE.finditer(text))
     sections: list[_Section] = []
     for index, match in enumerate(matches):
@@ -233,16 +244,22 @@ def _line_has_layer(line: str, layer: str) -> bool:
 
 
 def _check_cross_layer(
-    body: str, sections: Sequence[_Section]
+    text: str, sections: Sequence[_Section]
 ) -> tuple[LintViolation, ...]:
+    """只看改动声明判定跨层，并校验逐层测试清单。
+
+    ``text`` 必须与传给 :func:`_split_sections` 的是同一份字符串，这样
+    ``regression.start/end`` 的绝对偏移才能安全用于切片。
+    """
     # 跨层判定只看「改动声明」，不扫描「回归影响面」：后者按提示词要求
     # 列出可能被破坏的既有功能，出现 services/api 路径不代表本次改动跨层。
     regression = _find_section(sections, _REGRESSION_HEADING_RE)
-    layer_source = body
+    layer_source = text
     if regression is not None:
-        # 用标题偏移切片，而不是 replace(body)，避免正文其他位置出现相同
-        # 文字时误删第一处、把回归影响面留在扫描范围内。
-        layer_source = body[: regression.start] + body[regression.end :]
+        # 用标题偏移切片，而不是 replace(regression.body)，避免正文其他位置
+        # 出现相同文字时误删第一处、把回归影响面留在扫描范围内。切片的
+        # text 与 _split_sections 同源，start/end 是同一坐标系下的绝对偏移。
+        layer_source = text[: regression.start] + text[regression.end :]
     layers = _detect_layers(layer_source)
     if len(layers) < 2:
         return ()

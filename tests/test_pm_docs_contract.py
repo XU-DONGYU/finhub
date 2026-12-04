@@ -429,6 +429,31 @@ def test_issue_lint_does_not_treat_regression_section_as_cross_layer():
     assert result.ok is True, result.reason
 
 
+def test_issue_lint_regression_slice_does_not_eat_duplicate_text():
+    """回归影响面的 body 在正文更早处重复出现时，切片不能误删第一处。
+
+    旧实现 ``body.replace(regression.body, "", 1)`` 会删掉更早的那份（这里
+    是「影响范围：」后的真实跨层声明），却把回归影响面整节留在扫描范围内，
+    导致跨层声明丢失、``cross-layer-tests`` 漏报。``_Section.start/end``
+    必须只切掉回归影响面标题到下一同级标题之间的绝对区间。
+    """
+    body = """## 验收标准 (AC)
+- AC1: 调整 core 与 services 的调用 — `tests/test_core.py::test_a`
+
+## 影响范围
+影响范围：core、services 的调用方
+
+## 回归影响面
+core、services 的调用方
+"""
+    result = lint_issue_body(body)
+
+    # 真实跨层声明在「影响范围」，不因与回归影响面文字相同而被误删。
+    assert result.ok is False
+    assert "cross-layer-tests" in result.codes
+    assert "跨层必列测试清单" in result.reason
+
+
 def test_issue_lint_rejects_stacked_none_without_reason():
     result = lint_issue_body(_make_issue(regression="无影响，无回归"))
 
@@ -458,6 +483,9 @@ def test_issue_lint_rejects_all_stacked_none_variants(regression):
     [
         "无影响，无回归，仅文档",
         "无影响，无回归，无风险，无，仅文档",
+        "无影响，无回归，无风险，无，无（仅文档）",
+        "无影响，无回归，无风险，无：仅文档",
+        "无影响，无回归，无风险，无新增依赖（仅测试）",
         "无（仅改提示词）",
         "无，仅文档",
     ],
@@ -502,6 +530,9 @@ def test_issue_lint_rejects_layer_label_after_test_path():
 
     assert result.ok is False
     assert "cross-layer-layer-missing" in result.codes
+    # 新增用例行本身有「新增」+ 测试引用，落点是合法的；本用例只违反
+    # 「层标签必须在测试路径之前」，不能顺带报新增落点缺失。
+    assert "cross-layer-new-test-missing" not in result.codes
 
 
 def test_issue_lint_accepts_ac_under_level_three_heading():
@@ -524,7 +555,7 @@ def test_issue_lint_reason_uses_effective_max_ac():
 
     assert result.ok is False
     assert "AC 上限 ≤ 3 条" in result.reason
-    assert "≤3 条" in result.reason
+    assert "≤3 条 AC 内闭环" in result.reason
 
 
 def test_web_prose_plus_api_word_not_cross_layer():
