@@ -39,7 +39,7 @@ def test_run_single_output_shape(tmp_path, monkeypatch):
     _use(monkeypatch, db)
     result = service.run_single("600000", {"capital": 100_000, "k": 0.7})
 
-    assert set(result) == {"context", "config", "summary", "equity", "trades"}
+    assert set(result) == {"context", "config", "resolved", "summary", "equity", "trades"}
     context = result["context"]
     assert context["code"] == "sh.600000"
     assert context["start"] == "2024-04-01"

@@ -139,6 +139,32 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 下载；补数必须由用户/运维显式调用 `/backtest5m/ensure`，并应逐个标的串行执行，
 避免并发补数冲突。空 `codes` 只表示本地缓存为空，不表示「市场上没有可回测标的」。
 
+### `GET /backtest5m/trade-rules`
+
+不读取 5 分钟行情缓存，直接按代码解析交易规则；用于部署冒烟、前端提示与
+调用方自检。`price_limit_pct` 缺省（不传该查询参数）表示按板块自动推导，
+显式 `0` 表示关闭涨跌停。该接口与 `POST /backtest5m/run` 共用
+`service.resolve_trade_rules()`，因此本地未缓存的创业板/北交所代码也能验证口径。
+
+```bash
+curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
+```
+
+```json
+{"ok":true,"data":{"code":"sz.300750","asset":"stock","board":"chinext",
+ "board_detected":true,"price_limit_pct":19.9,"price_limit_source":"board_default",
+ "stamp_tax_pct":0.05,"transfer_fee_pct":0.001,"tick_size":0.01,
+ "lot_size":100,"t_plus":1}}
+```
+
+- `price_limit_source`：`board_default`（未指定，按板块推导）或 `explicit`
+  （用户显式传入，含 `0`）。
+- `board`：`main` / `chinext` / `star` / `bse` / `etf` / `star_etf` /
+  `convertible_bond`。
+- 未知但格式合法的代码（如 `999999`）降级为主板 `main`、`board_detected=false`，
+  阈值仍是 `9.9`，不会静默返回 `null` 或关闭规则；非法格式返回 HTTP 400 与可读的
+  `detail` 文案（与 `/run` 的参数错误一致）。
+
 ### `POST /backtest5m/run`
 
 单次 5 分钟回测；网格区间与 ATR 只用测试窗开始日之前的日线（无未来函数），
@@ -168,6 +194,18 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 
 响应中的 `context.price_limit_pct` 与 `config.price_limit_pct` 始终是解析后的有效阈值
 （显式值原样保留，未指定时为按标的推导的板块默认值），便于前端与审计确认本次回测口径。
+`data.resolved` 是同一口径的显式回显，供调用方与部署冒烟直接断言：
+
+```json
+{"code":"sh.600000","asset":"stock","board":"main","board_detected":true,
+ "price_limit_pct":9.9,"price_limit_source":"board_default",
+ "stamp_tax_pct":0.05,"transfer_fee_pct":0.001,"tick_size":0.01,
+ "lot_size":100,"t_plus":1}
+```
+
+`resolved.price_limit_pct`、`config.price_limit_pct`、`context.price_limit_pct`
+三者必须同值；显式 `price_limit_pct=5.0` 时 `price_limit_source="explicit"`。
+该字段不改变已有 `context` / `config` 契约，新增字段按向后兼容处理。
 
 `/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、
 `k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、

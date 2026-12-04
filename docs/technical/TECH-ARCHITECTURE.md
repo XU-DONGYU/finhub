@@ -311,7 +311,8 @@ flowchart LR
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/backtest5m/options` | 可用标的、覆盖区间、默认参数 |
-| POST | `/backtest5m/run` | 单次回测 |
+| GET | `/backtest5m/trade-rules` | 按代码解析涨跌停/费用规则；不读缓存，供冒烟/自检 |
+| POST | `/backtest5m/run` | 单次回测；响应回显 `resolved` 交易规则 |
 | POST | `/backtest5m/ensure` | 显式运维补缓存（BaoStock→腾讯）；页面/CLI 不自动调用 |
 | POST | `/backtest5m/plateau` | 参数高原（默认 TPE，可 grid） |
 | POST | `/backtest5m/optimize` | TPE 参数搜索 + 样本外验证 + 穷举对照 |
@@ -320,6 +321,9 @@ flowchart LR
 
 `backtest5m/options` 在缓存缺失/不足时返回 `codes=[]` 且 HTTP 200；`/run`、`/plateau`、`/optimize`
 在未缓存标的上直接 400 并列出已缓存代码，不触发下载。`/ensure` 只是显式运维入口。
+`/trade-rules` 不打开行情缓存，`price_limit_pct=null` 表示按板块推导，未知但合法的代码
+降级主板 `9.9` 并返回 `board_detected=false`；`/run` 响应中的 `resolved` 与
+`context/config.price_limit_pct` 同值，供前端与部署冒烟断言。
 
 进程内锁：`/ensure` 重复请求返回 400（`已有回测数据补数任务在运行，请稍后重试`）；
 `/plateau` 与 `/optimize` 共用重任务锁，重复请求返回 409

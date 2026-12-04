@@ -29,6 +29,11 @@ K_MAX_POINTS = 101
 OPTIMIZE_MIN_IN_SAMPLE_DAYS = 40
 OPTIMIZE_MAX_GRID_COMPARE = 200
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# 交易规则解析只校验「交易所前缀 + 6 位数字」，不要求行情缓存覆盖该标的。
+# ``/backtest5m/trade-rules`` 与冒烟脚本用它验证板块推导，不需要 5 分钟数据。
+_TRADE_RULE_CODE_RE = re.compile(
+    r"^(?:(?P<prefix1>sh|sz|bj)[.\-]?)?(?P<digits>\d{6})(?:[.\-]?(?P<prefix2>sh|sz|bj))?$"
+)
 
 DEFAULT_RUN_PARAMS: dict[str, Any] = {
     "capital": 100_000.0,
@@ -455,17 +460,51 @@ def _flatten(grouped: dict[str, list[dict]], days: list[str]) -> list[dict]:
     return [bar for day in days for bar in grouped.get(day, [])]
 
 
+def _stock_board(digits: str) -> str:
+    """按 6 位数字代码推断股票板块；无法识别时返回 ``main``。
+
+    这里只用于「可观测性」与冒烟断言，涨跌停阈值仍由
+    :func:`_instrument_trade_rules` 决定。未知代码（如 ``999999``）显式降级为
+    主板 ``main``（``board_detected=False``），不会静默返回 ``None`` 或关闭规则。
+    """
+    if digits.startswith("30"):
+        return "chinext"
+    if digits.startswith("68"):
+        return "star"
+    if digits.startswith(("4", "8", "92")):
+        return "bse"
+    return "main"
+
+
+def _board_detected(digits: str) -> bool:
+    """代码前缀是否属于已知 A 股板块；用于暴露未知代码的降级行为。"""
+    if not digits:
+        return False
+    return digits.startswith(
+        (
+            "60", "00",  # 沪深主板
+            "30",        # 创业板
+            "68",        # 科创板
+            "4", "8", "92",  # 北交所
+            "51", "52", "56", "58", "15", "16",  # ETF
+            "11", "12",  # 可转债
+        )
+    )
+
+
 def _instrument_trade_rules(code: str) -> dict[str, Any]:
     """按标的代码推断真实 A 股交易规则（印花税、每边过户费、最小变动价位、手数、T+0/T+1）。"""
     raw = str(code or "").strip().lower()
     if "." in raw:
-        exch, digits = raw.split(".", 1)
+        _exch, digits = raw.split(".", 1)
     else:
-        exch, digits = "", raw
+        digits = raw
     digits = "".join(ch for ch in digits if ch.isdigit())
     if digits.startswith(("51", "52", "56", "58", "15", "16")):
         return {
             "asset": "etf",
+            "board": "star_etf" if digits.startswith("588") else "etf",
+            "board_detected": _board_detected(digits),
             "stamp_tax_rate": 0.0,
             "transfer_fee_pct": 0.0,
             "tick_size": 0.001,
@@ -476,6 +515,8 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
     if digits.startswith(("11", "12")):
         return {
             "asset": "cb",
+            "board": "convertible_bond",
+            "board_detected": _board_detected(digits),
             "stamp_tax_rate": 0.0,
             "transfer_fee_pct": 0.0,
             "tick_size": 0.001,
@@ -483,9 +524,15 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
             "t_plus": 0,
             "default_limit_pct": 19.9,
         }
-    default_limit = 29.9 if digits.startswith(("4", "8", "92")) else (19.9 if digits.startswith(("30", "68")) else 9.9)
+    default_limit = (
+        29.9
+        if digits.startswith(("4", "8", "92"))
+        else (19.9 if digits.startswith(("30", "68")) else 9.9)
+    )
     return {
         "asset": "stock",
+        "board": _stock_board(digits),
+        "board_detected": _board_detected(digits),
         "stamp_tax_rate": engine.STAMP_TAX,
         "transfer_fee_pct": 0.001,
         "tick_size": 0.01,
@@ -515,6 +562,77 @@ def _apply_resolved_trade_rules(
 ) -> None:
     """把按标的解析后的涨跌停阈值写回配置，供回测与响应复用。"""
     config["price_limit_pct"] = float(trade_rules["price_limit_pct"])
+
+
+def _resolved_trade_rules_payload(
+    code: str,
+    trade_rules: Mapping[str, Any],
+    configured_limit: float | None,
+) -> dict[str, Any]:
+    """构造可在 API / 冒烟中观测的「解析后交易规则」快照。
+
+    ``configured_limit`` 是用户原始输入（``None`` 表示未指定）。它必须与
+    :func:`_apply_resolved_trade_rules` 之前的配置一致，否则无法区分「显式
+    传了与板块默认相同的值」和「自动推导」。
+    """
+    return {
+        "code": str(code),
+        "asset": str(trade_rules["asset"]),
+        "board": str(trade_rules["board"]),
+        "board_detected": bool(trade_rules["board_detected"]),
+        "price_limit_pct": float(trade_rules["price_limit_pct"]),
+        "price_limit_source": (
+            "board_default" if configured_limit is None else "explicit"
+        ),
+        "stamp_tax_pct": round(float(trade_rules["stamp_tax_rate"]) * 100.0, 6),
+        "transfer_fee_pct": float(trade_rules["transfer_fee_pct"]),
+        "tick_size": float(trade_rules["tick_size"]),
+        "lot_size": int(trade_rules["lot_size"]),
+        "t_plus": int(trade_rules["t_plus"]),
+    }
+
+
+def _canonical_trade_rule_code(code: str) -> str:
+    """把 ``600000`` / ``sh600000`` / ``bj.830799`` 归一为可展示的代码。
+
+    与 :func:`finhub.backtest5m.data.normalize_code` 不同，这里允许 ``bj``，
+    因为交易规则推导不读取 5 分钟缓存，北交所也应可在冒烟中验证。
+    """
+    text = str(code or "").strip().lower()
+    match = _TRADE_RULE_CODE_RE.match(text)
+    if not match:
+        raise BacktestError(
+            f"证券代码格式错误：{code!r}；支持 600000 / sh600000 / sh.600000 / "
+            "600000.SH / bj.830799"
+        )
+    digits = match.group("digits")
+    prefix = match.group("prefix1") or match.group("prefix2")
+    if prefix is None:
+        if digits.startswith(("4", "8", "92")):
+            prefix = "bj"
+        elif digits.startswith(("6", "5", "9")):
+            prefix = "sh"
+        else:
+            prefix = "sz"
+    return f"{prefix}.{digits}"
+
+
+def resolve_trade_rules(
+    code: str, params: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """解析涨跌停/印花税/过户费等交易规则，不读取行情缓存。
+
+    这是 ``/backtest5m/trade-rules`` 与部署冒烟的公共入口：即使本地没有该
+    标的的 5 分钟数据，也能验证「按板块自动推导」口径。``params`` 只读取
+    ``price_limit_pct`` / ``stamp_tax_pct`` / ``transfer_fee_pct``；其它字段
+    被忽略，避免把完整回测参数误当交易规则配置。
+    """
+    config = _common_params(_mapping(params))
+    canonical = _canonical_trade_rule_code(code)
+    trade_rules = _effective_trade_rules(canonical, config)
+    return _resolved_trade_rules_payload(
+        canonical, trade_rules, config.get("price_limit_pct")
+    )
 
 
 def _build_grid_for(
@@ -711,6 +829,9 @@ def run_single(
         )
 
     trade_rules = _effective_trade_rules(normalized, config)
+    # 在写回解析值之前保留用户原始输入，供 resolved.price_limit_source 区分
+    # 「显式 5.0」与「板块默认恰好也是 5.0」。
+    configured_limit = config.get("price_limit_pct")
     _apply_resolved_trade_rules(config, trade_rules)
     grid_dict = _build_grid_for(
         daily_context,
@@ -827,6 +948,9 @@ def run_single(
         {
             "context": context,
             "config": output_config,
+            "resolved": _resolved_trade_rules_payload(
+                normalized, trade_rules, configured_limit
+            ),
             "summary": summary,
             "equity": equity_out,
             "trades": [_trade_payload(item) for item in backtest["trades"]],
