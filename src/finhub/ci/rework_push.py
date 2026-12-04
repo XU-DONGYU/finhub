@@ -19,13 +19,18 @@ workflow 复用。它只依赖标准库，属于工程基建，不在
   ``git rebase --abort``，随后用 ``gh pr comment`` 发出带
   ``<!-- [DEV-REWORK-CONFLICT] -->`` 标记的评论，最后退出 1。
 * 只有 ``non-fast-forward``（``fetch first`` / ``non-fast-forward``）才重试；
-  权限、hook、网络等错误一次即失败，避免空转与误导日志。
+  权限、hook、网络等错误一次即失败，避免空转与误导日志。``remote rejected``
+  等不可重试特征优先于 non-FF 特征判定，详见 ``classify_push_failure``。
 * 每次 rebase 成功后断言 ``git status --porcelain`` 为空，防止把半解决的
   工作区推上去。
 * 重试上限由 ``MAX_PUSH_RETRIES`` 环境变量注入，默认 2（总尝试次数）。
 
-退出码：0 推送成功；1 fetch/rebase/push/冲突/工作区脏/评论失败；2 缺少或
-非法的 ``HEAD_REF``。
+退出码：0 推送成功；1 fetch/rebase/push/冲突/工作区脏；2 缺少或非法的
+``HEAD_REF``。冲突评论发送失败只告警，不改变退出码。
+
+**接线状态**：生产 workflow ``.github/workflows/agent-dev-rework.yml`` 受
+``.github/CODEOWNERS`` 保护，本轮返工不修改它。本模块与测试先落地，P1/P2 要在
+生产路径生效仍需维护者接线（见 ``docs/technical/ARCHITECTURE.md`` §11.4）。
 """
 from __future__ import annotations
 
@@ -55,6 +60,24 @@ _NON_FAST_FORWARD_MARKERS = (
     "tip of your current branch is behind",
 )
 
+#: 明确不可重试的推送失败特征。必须在 non-FF 特征**之前**判定：某些 git
+#: 版本在 pre-receive hook 拒绝时也会附带 ``fetch first`` hint，若先匹配
+#: non-FF 就会把 hook 拒绝错误地重试。
+_NON_RETRYABLE_MARKERS = (
+    "remote rejected",
+    "pre-receive hook declined",
+    "hook declined",
+    "protected branch",
+    "gh006",
+    "permission to",
+    "permission denied",
+    "authentication failed",
+    "could not read password",
+    "terminal prompts disabled",
+    "fatal: unable to access",
+    "repository not found",
+)
+
 #: 仅允许常规 ref 字符，且不能以 ``-`` 开头（防止被 git 当成选项）。
 _HEAD_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 
@@ -73,19 +96,30 @@ class PushFailure:
 
 
 def is_valid_head_ref(head_ref: str) -> bool:
-    """校验分支名可否安全地作为 ``git fetch/rebase`` 的位置参数。
+    """校验分支名可作为合法的 git ref，且能安全地作为位置参数。
 
-    GitHub 的 ``headRefName`` 正常不会是恶意输入，但编排层仍应拒绝以 ``-``
-    开头、含空白或非法字符的名字，避免参数注入到 git 子命令。
+    除防参数注入（以 ``-`` 开头）外，还按 ``git check-ref-format`` 的常用
+    规则拒绝：空白/控制字符、``~^:?*[\\``、``..``、``//``、``@{``、单独的
+    ``@``、组件以 ``.`` 开头或结尾、组件以 ``.lock`` 结尾、以及首尾 ``/``。
+    GitHub 的 ``headRefName`` 正常不会产生这些值，但编排层仍应 fail-closed，
+    避免 ``git fetch <非法 ref>`` 在 CI 里报出难以定位的 ``invalid refspec``。
     """
     if not head_ref or len(head_ref) > 255:
         return False
     if not _HEAD_REF_RE.fullmatch(head_ref):
         return False
+    if head_ref == "@" or "@{" in head_ref:
+        return False
     if ".." in head_ref or "//" in head_ref:
         return False
-    if head_ref.endswith(("/", ".lock")):
-        return False
+    components = head_ref.split("/")
+    for component in components:
+        if not component:
+            return False
+        if component.startswith(".") or component.endswith("."):
+            return False
+        if component.casefold().endswith(".lock"):
+            return False
     return True
 
 
@@ -107,13 +141,19 @@ def classify_push_failure(
 ) -> PushFailure:
     """把 ``git push`` 失败分成“远端领先可重试”与“其它不可重试”。
 
-    只认 ``non-fast-forward`` / ``fetch first`` / “远端包含本地没有的提交”等
-    明确语义。刻意不把 ``[rejected]`` 或 ``failed to push some refs`` 当作
-    重试依据：remote hook 拒绝、权限不足同样会打印这两个片段，重试只会空转。
+    判定顺序很重要：先看 ``remote rejected`` / hook / 权限 / 网络等明确的
+    不可重试特征，再看 ``non-fast-forward`` / ``fetch first`` 等远端领先特征。
+    某些 git 版本在 pre-receive hook 拒绝时也会打印 ``fetch first`` hint，
+    若顺序反过来，会把 hook 拒绝误判成 non-FF 而空转重试。
+
+    刻意不把 ``[rejected]`` 或 ``failed to push some refs`` 当作重试依据：
+    remote hook 拒绝、权限不足同样会打印这两个片段。
     """
     combined = f"{stderr or ''}\n{stdout or ''}"
     lowered = combined.casefold()
     detail = _first_nonempty_line(combined)
+    if any(marker in lowered for marker in _NON_RETRYABLE_MARKERS):
+        return PushFailure(retryable=False, reason="push-rejected", detail=detail)
     if any(marker in lowered for marker in _NON_FAST_FORWARD_MARKERS):
         return PushFailure(
             retryable=True,
@@ -263,7 +303,10 @@ def rebase_and_push(
         return 2
 
     run = runner or subprocess.run
-    attempts = max(1, int(max_attempts))
+    try:
+        attempts = max(1, int(max_attempts))
+    except (TypeError, ValueError):
+        attempts = DEFAULT_MAX_PUSH_RETRIES
 
     for attempt in range(1, attempts + 1):
         try:

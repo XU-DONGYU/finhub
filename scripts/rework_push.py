@@ -7,8 +7,9 @@
     PR_NUM=65 HEAD_REF=fix/rework-push-rebase MAX_PUSH_RETRIES=2 \
         python3 scripts/rework_push.py
 
-退出码：0 推送成功；1 fetch/rebase/push/冲突/工作区脏/评论失败；2 缺少或
-非法 ``HEAD_REF``。工作流受 ``.github/`` 保护，需维护者接线后生效。
+退出码：0 推送成功；1 fetch/rebase/push/冲突/工作区脏；2 缺少或非法
+``HEAD_REF``。冲突评论发送失败只告警，不改变退出码。生产 workflow 受
+``.github/`` 保护，需维护者接线后本入口才会被调用。
 """
 from __future__ import annotations
 

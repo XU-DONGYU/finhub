@@ -172,3 +172,54 @@ e3839a2f83197b239313cbc7fc5e30739fe63905 Merge pull request #47 from XU-DONGYU/f
 4. **PRD 未覆盖 CI 授权模型（P2-2）**：本 PR 的 `scope: infra` 由
    `docs/technical/ARCHITECTURE.md` §10.4 独立治理，PRD §2 不覆盖；需 PM 在 PRD
    中补充“研发流程自动化 AC”或书面声明豁免。
+
+---
+
+## PR #65 — `fix(ci): rebase rework branch before push`（第 1/3 轮返工）
+
+**结论**：QA 指出的 P1 接线问题**未通过修改受保护 workflow 解决**，本轮按
+仓库宪法**如实降级声明**：`src/finhub/ci/rework_push.py` + `scripts/rework_push.py`
+是可测实现，但**尚未接入** `.github/workflows/agent-dev-rework.yml`，因此
+**P1/P2 在生产路径仍未生效**，本 PR 不声称已修复。P2 的
+`classify_push_failure` 优先级、`is_valid_head_ref` git ref 规则与 QA 要求的
+边界测试已补齐。
+
+### QA 意见处理
+
+| QA 项 | 处理 | 证据 |
+|---|---|---|
+| P1 接线 | `.github/` 禁止修改，本轮不接线；ARCHITECTURE §11 首段明确“尚未接入生产 workflow / P1/P2 未生效”，并给出维护者接线步骤（含 `export HEAD_REF`） | `test_docs_state_wiring_is_pending_not_claimed_fixed` |
+| P2 hook 误判 | `classify_push_failure` 改为**先判不可重试特征**（`remote rejected` / hook / 权限 / 网络），再判 non-FF；hook 拒绝即使带 `fetch first` hint 也不重试 | `test_non_retryable_markers_win_over_non_ff_hint` |
+| P2 ref 校验 | `is_valid_head_ref` 拒绝组件首尾 `.`、`@{`、`@`、`.lock` 组件、空白/控制字符、`..`、`//` 等 | `test_invalid_head_refs` |
+| P2 缺测试 | 补 fetch 失败、`git status` 非空/命令失败、`MAX_PUSH_RETRIES` 边界、`PR_NUM` 缺失、hook 拒绝只尝试一次 | 见下表 |
+| P3 可测性 | 引擎静态断言无 force、冲突处理顺序“收集文件 → abort → 评论”；不再把 workflow 内联段当作修复证据 | `test_engine_*` |
+
+### 测试文件与覆盖点
+
+| 文件 | 用例数 | 覆盖点 |
+|---|---:|---|
+| `tests/scripts/test_rework_push.py` | 64 | 单元：失败分类优先级、ref 规则、重试配置、冲突评论 body；集成：真实 bare 仓库场景 A/B/C/D、fetch 失败、脏工作区、status 失败、missing `PR_NUM`、hook 拒绝不重试；静态：无 force、冲突处理顺序、文档真实性 |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -q tests/scripts/test_rework_push.py
+64 passed
+```
+
+本环境未安装 `coverage` / `pytest-cov`，因此不伪造 line/branch 百分比；
+新增用例覆盖 QA 点名的分支，具体百分比以仓库 CI 覆盖率门禁输出为准。
+
+### 已知限制 / 待维护者动作
+
+1. **P1/P2 未在生产生效**：`.github/workflows/agent-dev-rework.yml` 受
+   `.github/CODEOWNERS` 保护，本轮未修改；需维护者按 ARCHITECTURE §11.4
+   把内联 `fetch/rebase/push` 段替换为 `python3 scripts/rework_push.py`。
+2. PR #65 早期提交在 workflow 内联的 fetch/rebase 循环仍留在分支 diff 中；
+   该内联段缺少冲突回写且不区分 hook/权限错误，按仓库规则不会自动合入。
+   维护者接线时应以本模块替换并丢弃该内联段，避免生产继续走半成品逻辑。
+3. 接线后至少用“远端前进”和“pre-receive hook 拒绝”两个真实 workflow
+   场景验收；模块测试不能替代生产 step 的端到端验证。

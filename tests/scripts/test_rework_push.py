@@ -2,16 +2,16 @@
 
 覆盖 QA 要求的三层：
 
-* 静态断言：workflow 不含 force push、冲突路径有 ``rebase --abort`` 兜底，
-  且冲突评论 marker / 引擎接线契约在受保护文件之外可实现；
-* 单元：push 失败分类、``MAX_PUSH_RETRIES`` 解析、分支名校验、脏工作区拒绝；
-* 集成（真实 ``git init`` 临时仓库）：QA 场景 A/B/C/D，另加 remote hook
-  非 FF 错误不重试。
+* 静态：引擎 push 命令不含 force、冲突路径先收集文件再 abort 再评论；
+  文档必须如实写明“尚未接线”，不得把模块测试当成生产已修复；
+* 单元：push 失败分类（含 hook 拒绝 + ``fetch first`` hint 的优先级）、
+  ``MAX_PUSH_RETRIES`` 解析、分支名 git ref 规则、脏工作区拒绝；
+* 集成（真实 ``git init`` 临时仓库）：QA 场景 A/B/C/D，另加 fetch 失败、
+  remote hook 拒绝不重试、``PR_NUM`` 缺失时只打日志。
 
 ``.github/workflows/`` 受仓库宪法保护，开发 Agent 不修改；本 PR 把编排抽到
-``src/finhub/ci/rework_push.py`` + ``scripts/rework_push.py``，由维护者接线。
-因此静态断言锁定现有 workflow 的“不得 force”与“冲突必须 abort”，
-冲突评论则由引擎契约测试 + 集成测试锁定。
+``src/finhub/ci/rework_push.py`` + ``scripts/rework_push.py``。P1/P2 在生产
+workflow 生效仍需维护者接线，测试只对模块自身行为负责。
 """
 from __future__ import annotations
 
@@ -130,9 +130,10 @@ class PushHookRunner:
 
 
 # ---------------------------------------------------------------------------
-# P3-1 静态断言
+# 静态 / 文档真实性断言
 # ---------------------------------------------------------------------------
 def test_workflow_never_force_pushes() -> None:
+    """只读守卫：受保护 workflow 即使保留旧内联段，也不得出现 force push。"""
     for line in WORKFLOW.read_text(encoding="utf-8").splitlines():
         if "git push" not in line:
             continue
@@ -140,13 +141,21 @@ def test_workflow_never_force_pushes() -> None:
         assert not re.search(r"(?:^|\s)-f(?:\s|$)", line), f"workflow 出现 -f：{line}"
 
 
-def test_workflow_aborts_rebase_before_failing() -> None:
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert "git rebase --abort" in text
-    # abort 必须发生在冲突分支内，而不是注释里。
-    conflict_block = text.split("git rebase", 1)[1]
-    assert "rebase --abort" in conflict_block
-    assert "::error::" in conflict_block
+def test_engine_push_command_has_no_force_flags() -> None:
+    engine = ENGINE.read_text(encoding="utf-8")
+    assert '["git", "push", "origin", f"HEAD:{head_ref}"]' in engine
+    assert '"--force"' not in engine
+    assert '"--force-with-lease"' not in engine
+
+
+def test_engine_collects_conflicts_aborts_then_comments() -> None:
+    """``rebase --abort`` 之前必须收集冲突文件，之后才回写评论。"""
+    engine = ENGINE.read_text(encoding="utf-8")
+    conflict_branch = engine.split("if rebased.returncode != 0:", 1)[1]
+    collect_at = conflict_branch.index("_conflict_files(")
+    abort_at = conflict_branch.index("_abort_rebase(")
+    comment_at = conflict_branch.index("_post_conflict_comment(")
+    assert collect_at < abort_at < comment_at
 
 
 def test_conflict_comment_contract_lives_outside_protected_workflow() -> None:
@@ -160,12 +169,18 @@ def test_conflict_comment_contract_lives_outside_protected_workflow() -> None:
     assert "rebase_and_push" in wrapper
 
 
-def test_docs_record_maintainer_wiring_boundary() -> None:
+def test_docs_state_wiring_is_pending_not_claimed_fixed() -> None:
+    """P1/P2 尚未接入生产 workflow，文档必须如实标注，不能声称已修复。"""
     docs = ARCHITECTURE.read_text(encoding="utf-8")
     assert "scripts/rework_push.py" in docs
     assert "src/finhub/ci/rework_push.py" in docs
     assert "DEV-REWORK-CONFLICT" in docs
+    assert "尚未接入生产 workflow" in docs
+    assert "P1/P2" in docs
+    assert "生产路径仍未" in docs
     assert "维护者" in docs and "接线" in docs
+    # 接线时 HEAD_REF 是 shell 变量，需显式 export 或前缀注入，不能只写脚本名。
+    assert "export HEAD_REF" in docs or "HEAD_REF=\"${HEAD_REF}\"" in docs
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +223,24 @@ def test_classify_does_not_treat_plain_rejected_as_non_fast_forward() -> None:
 
 
 @pytest.mark.parametrize(
+    "stderr",
+    [
+        # QA 复现用例：hook 拒绝的同时带上 fetch first hint，必须先判不可重试。
+        "! [remote rejected] HEAD -> main (pre-receive hook declined)\nfetch first",
+        "! [remote rejected] HEAD -> main (protected branch hook declined)\n"
+        "hint: Updates were rejected because the tip of your current branch is behind",
+        "remote: Permission to x/y.git denied to bot.\n! [rejected] (fetch first)",
+        "fatal: unable to access 'https://github.com/x/y.git/': "
+        "Could not resolve host\nfetch first",
+    ],
+)
+def test_non_retryable_markers_win_over_non_ff_hint(stderr: str) -> None:
+    failure = classify_push_failure(stderr)
+    assert failure.retryable is False
+    assert failure.reason == "push-rejected"
+
+
+@pytest.mark.parametrize(
     ("raw", "expected"),
     [
         (None, DEFAULT_MAX_PUSH_RETRIES),
@@ -215,8 +248,11 @@ def test_classify_does_not_treat_plain_rejected_as_non_fast_forward() -> None:
         ("1", 1),
         ("3", 3),
         ("0", DEFAULT_MAX_PUSH_RETRIES),
+        ("-1", DEFAULT_MAX_PUSH_RETRIES),
         ("-2", DEFAULT_MAX_PUSH_RETRIES),
         ("abc", DEFAULT_MAX_PUSH_RETRIES),
+        (" 3 ", 3),
+        ("2.0", DEFAULT_MAX_PUSH_RETRIES),
     ],
 )
 def test_max_push_retries_env(raw, expected) -> None:
@@ -234,7 +270,28 @@ def test_valid_head_refs(ref: str) -> None:
 
 @pytest.mark.parametrize(
     "ref",
-    ["", "-x", "--upload-pack=evil", "a b", "a..b", "a//b", "a/", "a.lock", "a\nb"],
+    [
+        "",
+        "-x",
+        "--upload-pack=evil",
+        "a b",
+        "a..b",
+        "a//b",
+        "a/",
+        "a.lock",
+        "a\nb",
+        # git check-ref-format 边界（QA P2）：组件首尾点、@{}、反斜杠。
+        "a/.hidden",
+        "a/b.",
+        "a/..hidden",
+        "a/b.lock",
+        "a/.",
+        "a@{b",
+        "a@b",
+        "@",
+        "a/b..c",
+        "a\\b",
+    ],
 )
 def test_invalid_head_refs(ref: str) -> None:
     assert is_valid_head_ref(ref) is False
@@ -276,6 +333,47 @@ def test_dirty_worktree_after_rebase_is_rejected_before_push() -> None:
     assert rc == 1
     assert not any(call[:2] == ["git", "push"] for call in calls)
     assert any("工作区不干净" in line for line in logs)
+
+
+def test_status_command_failure_is_rejected_before_push() -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        materialized = list(command)
+        calls.append(materialized)
+        if materialized[:2] in (["git", "fetch"], ["git", "rebase"]):
+            return completed()
+        if materialized[:3] == ["git", "status", "--porcelain"]:
+            return completed(returncode=128, stderr="fatal: not a git repository")
+        raise AssertionError(f"不应执行：{materialized}")
+
+    logs: list[str] = []
+    rc = rebase_and_push("main", runner=fake_run, out=logs.append)
+    assert rc == 1
+    assert not any(call[:2] == ["git", "push"] for call in calls)
+    assert any("git status 失败" in line for line in logs)
+
+
+def test_fetch_failure_exits_one_without_rebase_or_push() -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        materialized = list(command)
+        calls.append(materialized)
+        if materialized[:2] == ["git", "fetch"]:
+            return completed(
+                returncode=128,
+                stderr="fatal: unable to access 'https://github.com/x/y.git/': "
+                "Could not resolve host",
+            )
+        raise AssertionError(f"fetch 失败后不应执行：{materialized}")
+
+    logs: list[str] = []
+    rc = rebase_and_push("main", runner=fake_run, out=logs.append)
+    assert rc == 1
+    assert [call[:2] for call in calls] == [["git", "fetch"]]
+    assert any("git fetch 失败" in line for line in logs)
+    assert not any("冲突" in line for line in logs)
 
 
 def test_non_retryable_push_stops_after_one_attempt(repo) -> None:
@@ -379,6 +477,44 @@ def test_scenario_c_conflict_aborts_keeps_remote_and_comments(repo, tmp_path) ->
     assert "origin/main" in body
 
 
+def test_scenario_c_without_pr_number_logs_conflict_and_skips_gh(repo, tmp_path) -> None:
+    """PR_NUM 缺失：冲突详情只打日志，不调用 gh，也不改变失败退出码。"""
+    remote, work = repo
+    other = _clone_other(remote, tmp_path / "other")
+    (work / "f.txt").write_text("rework\n", encoding="utf-8")
+    _commit(work, "rework")
+    (other / "f.txt").write_text("conflict\n", encoding="utf-8")
+    _commit(other, "conflicting remote")
+    _git(other, "push", "-q", "origin", "HEAD:main")
+
+    comments: list[tuple[str, str]] = []
+
+    def commenter(pr_number: str, body: str) -> int:
+        comments.append((pr_number, body))
+        return 0
+
+    runner = PushHookRunner(lambda _n: pytest.fail("冲突时不应 push"))
+    logs: list[str] = []
+    rc = rebase_and_push(
+        "main",
+        pr_number="",
+        max_attempts=2,
+        runner=runner,
+        commenter=commenter,
+        cwd=work,
+        out=logs.append,
+    )
+
+    assert rc == 1
+    assert runner.pushes == 0
+    assert comments == []
+    assert any(
+        CONFLICT_COMMENT_MARKER in line and "f.txt" in line for line in logs
+    )
+    assert any("未提供 PR 编号" in line for line in logs)
+    assert _git(work, "status", "--porcelain").stdout.strip() == ""
+
+
 def test_scenario_d_two_non_fast_forward_attempts_exit_one(repo, tmp_path) -> None:
     remote, work = repo
     other = _clone_other(remote, tmp_path / "other")
@@ -436,6 +572,41 @@ def test_scenario_d_respects_max_push_retries_env_one(repo, tmp_path) -> None:
     assert rc == 1
     assert runner.pushes == 1
     assert any("最多 1 次" in line for line in logs)
+
+
+def test_main_invalid_max_retries_falls_back_to_default_attempts() -> None:
+    """``MAX_PUSH_RETRIES=0`` 时 main() 仍按默认 2 次尝试，而不是 1 次或 0 次。"""
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        materialized = list(command)
+        calls.append(materialized)
+        if materialized[:2] in (["git", "fetch"], ["git", "rebase"]):
+            return completed()
+        if materialized[:3] == ["git", "status", "--porcelain"]:
+            return completed()
+        if materialized[:2] == ["git", "push"]:
+            return completed(
+                returncode=1,
+                stderr="! [rejected] HEAD -> main (non-fast-forward)",
+            )
+        raise AssertionError(f"不应执行：{materialized}")
+
+    logs: list[str] = []
+    rc = main(
+        environ={
+            "HEAD_REF": "main",
+            "PR_NUM": "65",
+            "MAX_PUSH_RETRIES": "0",
+        },
+        runner=fake_run,
+        out=logs.append,
+    )
+
+    pushes = [call for call in calls if call[:2] == ["git", "push"]]
+    assert rc == 1
+    assert len(pushes) == DEFAULT_MAX_PUSH_RETRIES
+    assert any(f"最多 {DEFAULT_MAX_PUSH_RETRIES} 次" in line for line in logs)
 
 
 def test_script_wrapper_reexports_engine() -> None:
