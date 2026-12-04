@@ -1,0 +1,162 @@
+name: Async Agent - Dev Conflict Resolution (DeepSeek Harness)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: '可选：指定要检查并解决冲突的 PR 编号（留空则扫描所有 Open PR）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  resolve-conflicts:
+    if: github.actor == github.repository_owner
+    name: Dev Conflict Resolution (dsh headless)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: agent-dev-conflict
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Detect and resolve CONFLICTING PRs
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          TARGET_PR: ${{ inputs.pr_number }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          MAX_CONFLICT_ROUNDS: '2'
+        run: |
+          set -euo pipefail
+
+          git config user.name "finhub-dev-bot"
+          git config user.email "actions@users.noreply.github.com"
+
+          if [ -n "${TARGET_PR}" ]; then
+            PR_LIST="${TARGET_PR}"
+          else
+            PR_LIST="$(gh pr list --state open --json number --jq '.[].number')"
+          fi
+
+          if [ -z "${PR_LIST}" ]; then
+            echo "[INFO] 当前没有 Open PR。"
+            exit 0
+          fi
+
+          DEPS_INSTALLED=0
+
+          for PR_NUM in ${PR_LIST}; do
+            echo "=== 检查 PR #${PR_NUM} ==="
+
+            MERGEABLE="UNKNOWN"
+            for _ in 1 2 3; do
+              MERGEABLE="$(gh pr view "${PR_NUM}" --json mergeable --jq '.mergeable')"
+              if [ "${MERGEABLE}" != "UNKNOWN" ]; then
+                break
+              fi
+              sleep 10
+            done
+
+            if [ "${MERGEABLE}" != "CONFLICTING" ]; then
+              echo "[SKIP] PR #${PR_NUM} mergeable=${MERGEABLE}，无需解决冲突。"
+              continue
+            fi
+
+            HEAD_OWNER="$(gh pr view "${PR_NUM}" --json headRepositoryOwner --jq '.headRepositoryOwner.login')"
+            if [ "${HEAD_OWNER}" != "${REPO_OWNER}" ]; then
+              echo "[SKIP] PR #${PR_NUM} 来自外部 Fork (${HEAD_OWNER})，跳过。"
+              continue
+            fi
+
+            LABELS="$(gh pr view "${PR_NUM}" --json labels --jq '.labels[].name')"
+            if echo "${LABELS}" | grep -qx 'needs-human-decision'; then
+              echo "[CIRCUIT BREAKER] PR #${PR_NUM} 已标记 needs-human-decision，跳过。"
+              continue
+            fi
+
+            CHANGED_FILES="$(gh pr view "${PR_NUM}" --json files --jq '.files[].path')"
+            if echo "${CHANGED_FILES}" | grep -qE '^(\.github/|AGENTS\.md$)'; then
+              echo "[SKIP] PR #${PR_NUM} 涉及受保护文件（.github/ 或 AGENTS.md），交由人类维护者处理。"
+              continue
+            fi
+
+            CONFLICT_ROUNDS="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [DEV-CONFLICT] -->"))] | length')"
+            if [ "${CONFLICT_ROUNDS}" -ge "${MAX_CONFLICT_ROUNDS}" ]; then
+              echo "[CIRCUIT BREAKER] PR #${PR_NUM} 自动解决冲突已达 ${CONFLICT_ROUNDS} 轮，转交人工。"
+              gh label create "needs-human-decision" --color "d93f0b" --force >/dev/null 2>&1 || true
+              gh pr edit "${PR_NUM}" --add-label "needs-human-decision" || true
+              gh pr comment "${PR_NUM}" --body "🛑 **Dev 冲突解决熔断**：PR #${PR_NUM} 已尝试自动 rebase 解决冲突 ${CONFLICT_ROUNDS} 轮（达到上限），已标记 \`needs-human-decision\`，请人类维护者手动处理。"
+              continue
+            fi
+
+            HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
+            git fetch origin main
+            git fetch origin "${HEAD_REF}"
+            git checkout -B "${HEAD_REF}" "origin/${HEAD_REF}"
+
+            if ! git rebase origin/main; then
+              if [ -z "${DEEPSEEK_API_KEY}" ]; then
+                echo "[SKIP] PR #${PR_NUM} 存在冲突且未配置 DEEPSEEK_API_KEY / DEEPSEEK Secret。"
+                git rebase --abort || true
+                continue
+              fi
+
+              {
+                cat .agents/prompts/dev.md
+                echo ""
+                echo "=== 当前任务：解决 PR #${PR_NUM}（分支 ${HEAD_REF}）rebase 到 origin/main 时的合并冲突 ==="
+                gh pr view "${PR_NUM}" --json title,body
+                echo ""
+                echo "=== 当前冲突状态 ==="
+                git status
+                echo ""
+                echo "=== 冲突文件列表 ==="
+                git diff --name-only --diff-filter=U || true
+                echo ""
+                echo "请检查所有含冲突标记（<<<<<<< / ======= / >>>>>>>）的文件，结合 PR 目标与 origin/main 的最新改动合并保留双方有效修改；完成后执行 git add <resolved_files> 与 GIT_EDITOR=true git rebase --continue，直到 git rebase 完全结束且工作区无未合并文件。严禁修改 .github/ 或 AGENTS.md。"
+              } | npx --yes @deepseek-ai/dsh@latest --profile headless --json
+            fi
+
+            if [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then
+              echo "::error::PR #${PR_NUM} 的 rebase 仍未完成，中止此次冲突解决。"
+              git rebase --abort || true
+              continue
+            fi
+
+            if git diff --name-only "origin/main...HEAD" | grep -qE '^(\.github/|AGENTS\.md$)'; then
+              echo "::error::PR #${PR_NUM} 冲突解决结果触及 .github/ 或 AGENTS.md，拒绝推送。"
+              continue
+            fi
+
+            if [ "${DEPS_INSTALLED}" -eq 0 ]; then
+              python -m pip install --upgrade pip
+              pip install -e ".[dev,optimize]"
+              DEPS_INSTALLED=1
+            fi
+
+            python -m compileall -q src tests
+            python -m pytest -q
+
+            git push --force-with-lease origin "${HEAD_REF}"
+            NEXT_ROUND=$((CONFLICT_ROUNDS + 1))
+            gh pr comment "${PR_NUM}" --body "$(printf '<!-- [DEV-CONFLICT] -->\n🔧 **Dev 自动冲突解决完成（第 %s/%s 轮）**：已将 `%s` rebase 到最新 `main` 并解决冲突，`compileall` 与 `pytest` 均已通过。' "${NEXT_ROUND}" "${MAX_CONFLICT_ROUNDS}" "${HEAD_REF}")"
+          done
