@@ -62,7 +62,8 @@ finhub/
 ├─ finhub/
 │  ├─ config.py            # 环境变量、路径、阈值、数据源开关
 │  ├─ ci/
-│  │  └─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
+│  │  ├─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
+│  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
 │  ├─ db/
@@ -121,6 +122,7 @@ finhub/
 │  └─ web/                 # index.html + static/{css,js}
 ├─ scripts/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
+│  ├─ rework_push.py       # CI 入口：HEAD_REF → finhub.ci.rework_push
 │  ├─ migrate_legacy.py    # 迁移旧 screener/ashare 数据
 │  ├─ sync.py              # CLI 同步入口
 │  └─ smoke_test.py        # 本地/线上冒烟
@@ -430,3 +432,81 @@ owner / `mergedBy` / `auto-close` 校验，由
 
   本节的静态断言（`tests/scripts/test_close_linked_issues.py`）会校验文档中的
   `GH_PAT`、`contents: write`、`pull-requests: write` 与“下游 workflow”说明。
+
+## 11. CI 辅助：Dev 返工分支的安全 rebase + 非 force push
+
+实现：`src/finhub/ci/rework_push.py`；CLI 包装：`scripts/rework_push.py`；
+调用方：`.github/workflows/agent-dev-rework.yml`（维护者维护，开发 Agent 不修改）。
+本模块解决 PR #65 QA P1/P2：原先 workflow 内联 shell 在 dsh 跑完到 `git push`
+之间若有人推同一分支，会因 non-fast-forward 直接失败且无冲突回写。
+
+### 11.1 编排与重试语义
+
+`rebase_and_push(head_ref, *, pr_number, max_attempts, runner, commenter, cwd, out) -> int`
+每次尝试依次执行：
+
+1. `git fetch origin <head_ref>`；失败立即退出 1（不把网络错误误报成冲突）。
+2. `git rebase origin/<head_ref>`；失败进入冲突分支（见 11.2）。
+3. `git status --porcelain` 必须为空，否则退出 1 且**不 push**
+   （防止半解决冲突/autostash 残留被提交掩盖）。
+4. `git push origin HEAD:<head_ref>`：命令中**没有** `--force` / `-f`；
+   只有远端领先（non-fast-forward）才进入下一轮，其它错误一次即失败。
+
+`git push` 失败分类由 `classify_push_failure(stderr, stdout)` 完成：
+
+| 输出特征 | `retryable` | 处理 |
+|---|---|---|
+| `non-fast-forward` / `fetch first` / `remote contains work that you do not have locally` / `tip of your current branch is behind` | `True` | 告警后重新 fetch + rebase，最多 `MAX_PUSH_RETRIES` 次 |
+| `remote rejected`（hook）/ 权限 / 网络 / 仅 `failed to push some refs` | `False` | 立即退出 1，日志标明“不是 non-fast-forward”，不再空转 |
+
+重试次数是**总尝试次数**（含第一次），由 `MAX_PUSH_RETRIES` 注入，默认
+`DEFAULT_MAX_PUSH_RETRIES = 2`；缺失、非整数、小于 1 都回退默认值。循环耗尽后
+退出 1 并明确“远端持续前进，未 force 覆盖远端”。
+
+### 11.2 冲突闭环（P1）
+
+rebase 冲突时在 `git rebase --abort` **之前**读取
+`git diff --name-only --diff-filter=U`，然后：
+
+1. `git rebase --abort`（失败仅告警，仍继续回写评论）；
+2. `gh pr comment <PR_NUM> --body <body>`，body 以
+   `<!-- [DEV-REWORK-CONFLICT] -->` 开头，包含分支名、冲突文件清单、最近一次
+   git 输出与“未推送、未覆盖远端”的结论；QA 可 grep 该 marker 区分“冲突”
+   与“dsh 崩溃”；
+3. 退出 1。评论发送失败只告警，不改变退出码（冲突本身必须让 job 失败）。
+
+评论构造为纯函数 `conflict_comment_body(head_ref, conflict_files, detail)`，
+默认 `gh` 调用可被 `commenter` 注入替换；`PR_NUM` 缺失时仅打印到日志。
+
+### 11.3 输入、退出码与安全
+
+`main()` 读取：
+
+| 环境变量 | 必需 | 用途 |
+|---|---|---|
+| `HEAD_REF` | 是 | 分支名；缺失/非法退出 2 |
+| `PR_NUM` | 冲突回写用 | `gh pr comment` 目标；缺失时只打印冲突详情 |
+| `MAX_PUSH_RETRIES` | 否 | 总尝试次数，默认 2 |
+
+`is_valid_head_ref()` 拒绝空值、以 `-` 开头、含空白/换行、`..`、`//`、
+尾 `/`、`.lock` 的名字，避免分支名被 git 当作命令行选项。退出码：
+
+- `0`：推送成功；
+- `1`：fetch/rebase 冲突/push 失败/工作区脏/status 失败；
+- `2`：缺少或非法 `HEAD_REF`。
+
+### 11.4 可测性与维护者接线边界
+
+- `runner` 可注入：集成测试用真实 `git init` 临时 bare 仓库覆盖 QA 场景
+  A（一次成功）、B（push 前远端前进 → 第二次 rebase 后成功）、
+  C（冲突 → abort、退出 1、远端 HEAD 不变、评论带冲突文件）、
+  D（连续两次 non-FF → 退出 1、远端未被覆盖），另加 pre-receive hook
+  拒绝时只尝试一次。
+- `tests/scripts/test_rework_push.py` 同时静态断言 workflow：任何
+  `git push` 行不得含 `--force` / `-f`，冲突分支必须出现
+  `git rebase --abort`。workflow 本身受 `.github/` 保护，开发 Agent 不修改。
+- **待维护者接线**：当前生产 workflow 仍保留内联 shell（PR #65 原实现），
+  因此本模块的 P1/P2 修复要生效，需维护者把该段替换为
+  `python3 scripts/rework_push.py`（`HEAD_REF`/`PR_NUM` 已在该 step 的 env
+  中）。本节的模块、CLI 与测试先落地，避免再次触碰受保护文件；接线后
+  workflow 不再需要自带 rebase/重试逻辑。
