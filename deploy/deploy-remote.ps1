@@ -1,4 +1,4 @@
-﻿# finhub 远程部署（Windows PowerShell → 云服务器）
+# finhub 远程部署（Windows PowerShell → 云服务器）
 #
 # 用法（在仓库根目录 D:\dsh_project\finacial\finhub 下）：
 #   pwsh -File deploy/deploy-remote.ps1
@@ -22,7 +22,7 @@ $Tgz = Join-Path $env:TEMP "finhub-deploy-$Stamp.tgz"
 Write-Host "== 1. 本地打包 ==" -ForegroundColor Cyan
 Write-Host "   root=$Root"
 & tar -czf $Tgz `
-    --exclude=.venv --exclude=data --exclude=backup --exclude=.pytest_cache `
+    --exclude=.venv --exclude=data --exclude=backup --exclude=.git --exclude=.pytest_cache `
     --exclude=.tmpdata --exclude=__pycache__ --exclude="*.pyc" --exclude="*.egg-info" `
     -C $Root .
 if ($LASTEXITCODE -ne 0) { throw "tar 打包失败" }
@@ -39,7 +39,11 @@ set -euo pipefail
 cd __REMOTE__
 mkdir -p backup
 BK="backup/code-__STAMP__.tgz"
-tar czf "$BK" --exclude='__pycache__' finhub deploy pyproject.toml README.md docs scripts
+tar czf "__REMOTE__/$BK" \
+  --exclude='./.git' --exclude='./.venv' --exclude='./data' --exclude='./backup' \
+  --exclude='__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
+  --exclude='./.pytest_cache' --exclude='./.tmpdata' --exclude='*.egg-info' \
+  -C __REMOTE__ .
 echo "backup=$BK size=$(du -h "$BK" | cut -f1)"
 tar xzf /tmp/finhub-deploy.tgz -C __REMOTE__ --no-same-owner
 echo "extract=ok"
@@ -47,6 +51,11 @@ if [ -x .venv/bin/python ]; then
   .venv/bin/pip install -q --no-deps -e . || echo "warn: editable install 失败（仅影响元数据，可继续）"
   .venv/bin/pip install -q optuna || echo "warn: optuna 安装失败（/optimize 将退化为网格穷举）"
 fi
+for unit in deploy/*.service deploy/*.timer; do
+  [ -f "$unit" ] || continue
+  install -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"
+done
+systemctl daemon-reload
 systemctl restart finhub
 sleep 4
 systemctl is-active finhub
