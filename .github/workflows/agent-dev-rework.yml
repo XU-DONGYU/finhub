@@ -1,0 +1,135 @@
+name: Async Agent - Dev Rework (DeepSeek Harness)
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: '需要返工修复的 PR 编号'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  dev-rework:
+    if: github.actor == github.repository_owner
+    name: Dev Async Rework (dsh headless)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: agent-dev-rework-pr-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Check circuit breaker, checkout PR branch, and run dsh rework
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ inputs.pr_number }}
+          MAX_FIX_ROUNDS: '3'
+        run: |
+          if [ -z "${DEEPSEEK_API_KEY}" ]; then
+            echo "[SKIP] 未配置 DEEPSEEK_API_KEY / DEEPSEEK Secret，跳过自动返工。"
+            exit 0
+          fi
+
+          PR_STATE="$(gh pr view "${PR_NUM}" --json state --jq '.state')"
+          if [ "${PR_STATE}" != "OPEN" ]; then
+            echo "[SKIP] PR #${PR_NUM} 状态为 ${PR_STATE}，无需返工。"
+            exit 0
+          fi
+
+          LABELS="$(gh pr view "${PR_NUM}" --json labels --jq '.labels[].name')"
+          if echo "${LABELS}" | grep -qx 'needs-human-decision'; then
+            echo "[CIRCUIT BREAKER] PR #${PR_NUM} 已标记 needs-human-decision，停止自动返工。"
+            exit 0
+          fi
+
+          REWORK_ROUNDS="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [DEV-REWORK] -->"))] | length')"
+          if [ "${REWORK_ROUNDS}" -ge "${MAX_FIX_ROUNDS}" ]; then
+            echo "[CIRCUIT BREAKER] 自动返工已达 ${REWORK_ROUNDS} 轮，触发熔断转交人工。"
+            gh label create "needs-human-decision" --color "d93f0b" --force >/dev/null 2>&1 || true
+            gh pr edit "${PR_NUM}" --add-label "needs-human-decision" || true
+            gh pr comment "${PR_NUM}" --body "🛑 **Dev 返工熔断**：本 PR 已自动返工 ${REWORK_ROUNDS} 轮（达到 \`MAX_FIX_ROUNDS=${MAX_FIX_ROUNDS}\` 上限），已贴上 \`needs-human-decision\` 标签并停止重试，请人类维护者介入。"
+            exit 0
+          fi
+
+          HEAD_OWNER="$(gh pr view "${PR_NUM}" --json headRepositoryOwner --jq '.headRepositoryOwner.login')"
+          if [ "${HEAD_OWNER}" != "${{ github.repository_owner }}" ]; then
+            echo "[SKIP] 外部 Fork PR（${HEAD_OWNER}），禁止自动推代码。"
+            exit 0
+          fi
+
+          HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
+          git fetch origin "${HEAD_REF}"
+          git checkout -B "${HEAD_REF}" "origin/${HEAD_REF}"
+
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,optimize]"
+
+          QA_COMMENT="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [QA-REVIEW] -->"))] | last // ""')"
+          if [ -z "${QA_COMMENT}" ]; then
+            echo "[SKIP] 未找到 <!-- [QA-REVIEW] --> 审查意见，跳过返工。"
+            exit 0
+          fi
+
+          {
+            cat .agents/prompts/dev.md
+            echo ""
+            echo "=== 当前 PR #${PR_NUM}（分支 ${HEAD_REF}，第 $((REWORK_ROUNDS + 1))/${MAX_FIX_ROUNDS} 轮返工）==="
+            gh pr view "${PR_NUM}" --json title,body
+            echo ""
+            echo "=== 最新 QA 审查打回意见 ==="
+            printf '%s\n' "${QA_COMMENT}"
+            echo ""
+            echo "=== 当前 PR Diff 摘要 ==="
+            gh pr diff "${PR_NUM}" | head -n 400
+            echo ""
+            echo "请根据 QA 意见直接修改当前分支的 src/、tests/ 与 docs/technical/（如 QA 要求补测），并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。"
+          } | npx --yes @deepseek-ai/dsh@latest --profile headless --json
+
+      - name: Guard protected files, verify tests, and push rework commit
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ inputs.pr_number }}
+          MAX_FIX_ROUNDS: '3'
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "[INFO] 本轮返工未产生代码改动，跳过推送。"
+            exit 0
+          fi
+
+          if git status --porcelain | awk '{print $2}' | grep -qE '^(\.github/|AGENTS\.md$)'; then
+            echo "::error::Dev Agent 禁止修改 .github/ 或 AGENTS.md！"
+            exit 1
+          fi
+
+          python -m compileall -q src tests
+          python -m pytest -q
+
+          HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
+          REWORK_ROUNDS="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [DEV-REWORK] -->"))] | length')"
+          NEXT_ROUND=$((REWORK_ROUNDS + 1))
+
+          git config user.name "finhub-dev-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "fix(rework): address QA review on PR #${PR_NUM} (round ${NEXT_ROUND})"
+          git push origin "${HEAD_REF}"
+
+          gh pr comment "${PR_NUM}" --body "<!-- [DEV-REWORK] -->
+🔧 **Dev 自动返工完成（第 ${NEXT_ROUND}/${MAX_FIX_ROUNDS} 轮）**：已根据最新 QA 审查意见修复并提交至 \`${HEAD_REF}\`，本地 \`pytest\` 全绿，等待门禁与 QA 复审。"
