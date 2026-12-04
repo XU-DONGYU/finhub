@@ -67,6 +67,7 @@ finhub/
 │  ├─ config.py            # 环境变量、路径、阈值、数据源开关
 │  ├─ ci/
 │  │  ├─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
+│  │  ├─ conflict_resolution.py # Dev 冲突解决：标记/保护路径/熔断/lease/输入校验
 │  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
@@ -133,6 +134,7 @@ finhub/
 │  ├─ sync.py              # CLI 同步入口
 │  └─ smoke_test.py        # 本地/线上冒烟
 ├─ tests/                  # 纯离线单测（fixtures）
+│  └─ ci/                  # CI 自动化：冲突标记/保护路径/熔断/lease/PR 输入
 └─ deploy/                 # systemd、nginx、install/backup
 ```
 
@@ -579,3 +581,152 @@ python3 scripts/rework_push.py
 接线后应保留原有的成功评论（`<!-- [DEV-REWORK] -->`）；脚本只负责推送与
 冲突评论。模块测试不能替代生产 step 的端到端验收：维护者接线后应至少用
 “远端前进”和“pre-receive hook 拒绝”两种场景跑一次真实 workflow。
+
+
+## 12. CI 辅助：Dev 冲突解决的可测核心
+
+实现：`src/finhub/ci/conflict_resolution.py`；测试：`tests/ci/`。
+
+**接线状态（PR #68 第 1/3 轮返工）**：生产工作流
+`.github/workflows/agent-dev-conflict.yml` 受 `.github/CODEOWNERS` 与仓库宪法
+保护，开发 Agent **不修改** 它。本轮不把“模块测试通过”写成“生产已修复”；
+工作流仍需维护者按 §12.7 接线，接线后 §12.1 的 7 项能力才会在生产路径生效。
+
+### 12.1 QA 意见与实现映射
+
+| QA 项 | 实现 | 测试 |
+|---|---|---|
+| 问题 1：PR 未关联 Issue | 流程门禁：PR 正文写 `Closes #72`，验收标准见 Issue #72（CI 基础设施 AC，不伪造 PRD §2 功能关联）；代码侧用 `validate_pr_number` 保证编号是纯数字。 | `test_pr_number_validation.py` |
+| 问题 2：只跑 compileall/pytest 不足 | `find_conflict_markers` 检查 `<<<<<<<` / `=======` / `>>>>>>>` / `|||||||`；`validate_resolution` 同时检查语法、调用点参数数量、调用参数回退；`assert_resolution_clean` 抛 `ResolutionRejected`。 | `test_conflict_marker_absent.py`、`test_conflict_resolution.py` |
+| 问题 3：评论计数漂移 | 轮次改用 `dev-conflict-round-N` label 持久化；`parse_conflict_round` 取最大 N，`reserve_conflict_round` 在尝试前先写 label，评论失败不影响计数。 | `test_circuit_breaker.py` |
+| 问题 4：lease push 失败静默 | `push_with_lease` 只在 `--force-with-lease` 下推送；`classify_lease_failure` 区分 `stale-lease` / `push-denied` / `unknown`，失败回写带 `<!-- [DEV-CONFLICT-PUSH] -->` 的人类可读评论并返回 1。 | `test_push_lease_failure.py` |
+| 问题 5：dsh 供应链/prompt injection | `dsh_command` 锁定 `@deepseek-ai/dsh@<精确版本>` 并拒绝 `latest`/范围版本；`validate_agent_diff` 在 dsh 前后做快照 diff，只允许冲突文件白名单，受保护路径直接拒绝。 | `test_conflict_resolution.py`、`test_protected_paths.py` |
+| 问题 6：保护文件 TOCTOU/边界 | `normalize_repo_path` 拒绝绝对路径、盘符、反斜杠、`.`/`..`、空组件；`is_protected_path` 严格匹配 `.github`、`.github/`、根 `AGENTS.md`，`AGENTS.md.bak` 与 `docs/AGENTS.md` 不受保护；前后快照各校验一次。 | `test_protected_paths.py` |
+| 问题 7：触发过宽/输入注入 | `should_run` 只允许 `workflow_dispatch` 或 `refs/heads/main` push，并排除 `[bot]`/`finhub-dev-bot`；`pr_number` 仅接受 `^[1-9][0-9]{0,9}$`，拒绝空串、`abc`、`1; rm -rf /`。 | `test_pr_number_validation.py` |
+
+### 12.2 冲突结果校验
+
+`validate_resolution(sources, *, before_sources=None, changed_paths=None,
+allowed_paths=None, check_syntax=True, check_call_arity=True,
+check_call_regressions=True) -> tuple[ResolutionIssue, ...]`：
+
+1. **路径**：不可规范化、受保护、不在冲突文件白名单，分别报
+   `invalid-path` / `protected-path` / `out-of-scope`；重复路径报
+   `duplicate-path`。
+2. **标记**：逐行匹配 7 个及以上 `<` / `=` / `>` / `|`，报
+   `conflict-marker` 并带行号；字符串字面量里的标记也不会漏。
+3. **语法**：`.py` 用 `compile()` 检查，报 `syntax-error`。
+4. **调用参数**：`find_call_arity_issues` 收集同文件 `def`/`async def` 签名，
+   对 `Name` 调用匹配顶层函数、对 `Attribute` 调用匹配方法；缺少必需参数
+   报 `call-arity`。带 `*args` / `**kwargs` 的调用跳过，同名多签名任一兼容
+   即放行。
+5. **语义回退**：提供 `before_sources` 时，`find_call_argument_regressions`
+   比较同文件同名调用参数个数；解决后变少报 `call-argument-regression`。
+   这是启发式兜底：即使新签名给参数默认值、AST 参数检查通过，机械合并丢掉
+   PR 侧实参仍会被要求人工确认。
+
+`validate_agent_diff(before, after, *, allowed_paths, allow_deletions=False)`
+用于 dsh 执行前后快照：值可以是内容或摘要；新增/修改/删除中任何受保护路径、
+白名单外路径、整文件删除都会被拒绝。`read_text_sources` 负责从工作区读取
+白名单文本，跳过二进制、缺失与越界路径。
+
+### 12.3 熔断状态机
+
+轮次**只**由 label 决定，评论正文不参与计数：
+
+| 已存在 label | `current_round` | `tripped`（默认 `MAX_CONFLICT_ROUNDS=2`） | 动作 |
+|---|---|---|---|
+| 无 | 0 | false | 预留 `dev-conflict-round-1` 后尝试 |
+| `dev-conflict-round-1` | 1 | false | 预留 `dev-conflict-round-2` 后尝试 |
+| `dev-conflict-round-2` | 2 | true | 不再 rebase；加 `needs-human-decision` 并回写熔断评论 |
+
+`reserve_conflict_round` 在尝试解决**之前**写 label：即使 dsh 崩溃或 PR 评论
+因限流失败，轮次也已持久化，不会无限循环。写 label 失败抛
+`CircuitBreakerError`（fail-closed），不允许“没有计数也继续跑”。旧 label
+清理是尽力而为，失败只告警；`parse_conflict_round` 取最大值，因此旧 label
+残留不会让计数回退。`post_pr_comment` 对评论失败只告警并返回 `False`，调用方
+仍按原退出码失败。
+
+### 12.4 `--force-with-lease` 失败
+
+`push_with_lease(head_ref, *, pr_number, runner, commenter, cwd, out) -> int`
+只执行：
+
+```bash
+git push --force-with-lease origin HEAD:<head_ref>
+```
+
+失败分类：
+
+| 输出特征 | `reason` | 处理 |
+|---|---|---|
+| `stale info` / `cannot lock ref` / `failed to update ref` / `remote ref updated since checkout` | `stale-lease` | 评论说明远端在 rebase 期间前进；不自动重试、不覆盖 |
+| `remote rejected` / `protected branch` / hook declined / `GH006` / 权限/鉴权/网络 | `push-denied` | 评论检查 PAT、branch protection、hook；不重试 |
+| 其它 | `unknown` | 评论要求人工看 job 日志 |
+
+所有失败都返回 1 并尽力回写评论；评论失败只告警。退出码 2 保留给非法
+`HEAD_REF` / `PR_NUM`，此时不执行 git。
+
+### 12.5 dsh 供应链与 diff 白名单
+
+- `DEFAULT_DSH_VERSION` 是精确版本；`dsh_command` 生成
+  `npx --yes @deepseek-ai/dsh@<version> --profile headless --json`，拒绝
+  `latest`、`^`/`~` 范围与非法包名。升级时必须同时改常量、本节与测试。
+- `build_dsh_prompt` 把冲突文件白名单、保护路径、双方有效修改要求写入
+  prompt；`validate_agent_diff` 在执行前后各做一次快照校验，覆盖 QA 指出的
+  rebase 中间态 TOCTOU：agent 即使在冲突解决阶段改了 `.github/`，也会被
+  前后快照拦截，而不是只看最终 `git diff origin/main...HEAD`。
+- 冲突文件之外的调用点确实可能需要同步修改；此时白名单应显式加入该文件，
+  不能放宽为“允许所有 `src/`”。这是有意的 fail-closed 取舍。
+
+### 12.6 触发与输入
+
+`should_run(event_name, ref, actor, owner, bot_login)`：
+
+- `workflow_dispatch`：允许（仍需 GitHub 权限控制）；
+- `push`：仅 `refs/heads/main`；
+- `actor` 为空、等于 `bot_login`、属于 `*[bot]` 或 `finhub-dev-bot`：拒绝；
+- 其它事件/分支：拒绝。
+
+`is_valid_pr_number` / `validate_pr_number` / `resolve_target_pr` 只接受
+`^[1-9][0-9]{0,9}$`；空串仅用于“扫描全部 Open PR”的可选输入，不进入
+`gh pr view` 参数。这样 `pr_number=1; rm -rf /`、`abc`、`0`、前导零与空白
+都会在调用 `gh` 前被拒绝。
+
+### 12.7 维护者接线（生产生效前提）
+
+工作流受保护，本轮不修改。维护者接线时应把原内联脚本替换为对本模块的调用，
+并保留 `contents: write` / `pull-requests: write` 的最小权限。推荐顺序：
+
+1. **门禁**：`should_run(...)` 不通过则退出 0；`resolve_target_pr` 非法则退出 2。
+2. **轮次**：读取 PR labels，`plan_conflict_round`；`tripped` 时加
+   `needs-human-decision`、`circuit_breaker_comment`，不再 rebase。
+3. **预留**：`reserve_conflict_round` 写 `dev-conflict-round-N`；失败即 fail-closed。
+4. **dsh 前后快照**：`read_text_sources` 读取冲突文件；调用 `dsh_command`；
+   用 `validate_agent_diff` 比较前后快照；用 `validate_resolution` 检查标记、
+   语法、参数契约。
+5. **验证**：`python -m compileall -q src tests` + `python -m pytest -q`。
+6. **推送**：`push_with_lease`；失败自动评论并退出 1，成功后再评论本轮结果。
+
+接线后应至少用 QA 的场景 A/B/C 跑一次真实 workflow：冲突标记残留、评论被
+删除后计数仍前进、`--force-with-lease` stale 失败留下评论。模块测试不能替代
+生产 step 的端到端验收。
+
+### 12.8 测试覆盖
+
+`tests/ci/` 全部离线，不访问 GitHub/网络：
+
+| 文件 | 覆盖 |
+|---|---|
+| `test_conflict_marker_absent.py` | 四类标记、行号、CRLF、字符串内标记、干净文件放行 |
+| `test_protected_paths.py` | `.github`/`.github/`/`AGENTS.md` 与 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 边界；非法路径 fail-closed；agent diff 白名单/删除/越界 |
+| `test_circuit_breaker.py` | label 计数、评论删除、评论失败、写 label 失败、旧 label 清理、熔断评论 |
+| `test_push_lease_failure.py` | stale/拒绝/未知分类、lease 命令、失败评论、评论失败仍退出 1、非法输入不执行 git |
+| `test_pr_number_validation.py` | 纯数字/注入/空串/前导零、触发门禁、bot 排除、`main()` 计划输出 |
+| `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
+
+```bash
+python -m compileall -q src tests
+python -m pytest -q tests/ci
+python -m pytest -q
+```

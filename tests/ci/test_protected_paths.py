@@ -1,0 +1,132 @@
+"""QA 要求：受保护路径边界严格，且 agent diff 只能触及冲突文件白名单。"""
+from __future__ import annotations
+
+import pytest
+
+from finhub.ci.conflict_resolution import (
+    is_protected_path,
+    normalize_repo_path,
+    protected_paths,
+    read_text_sources,
+    validate_agent_diff,
+    validate_resolution,
+)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github",
+        ".github/",
+        ".github/workflows/a.yml",
+        ".github/CODEOWNERS",
+        "AGENTS.md",
+        ".GITHUB",
+        "agents.md",
+    ],
+)
+def test_protected_paths_are_rejected(path: str) -> None:
+    assert is_protected_path(path) is True
+    assert path in protected_paths([path])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".githubx",
+        "foo/.github",
+        "docs/.github/workflows/a.yml",
+        "AGENTS.md.bak",
+        "docs/AGENTS.md",
+        "agents.md.bak",
+        "src/AGENTS.md",
+        "src/a.py",
+    ],
+)
+def test_boundary_paths_are_not_protected(path: str) -> None:
+    assert is_protected_path(path) is False
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../.github/workflows/a.yml",
+        "/etc/passwd",
+        "C:/repo/.github/workflows/a.yml",
+        ".github\\workflows\\a.yml",
+        "src//a.py",
+        "src/./a.py",
+        "src/../a.py",
+        " AGENTS.md",
+        "AGENTS.md ",
+        "a\x00b",
+        "",
+    ],
+)
+def test_invalid_paths_fail_closed(path: str) -> None:
+    assert normalize_repo_path(path) is None
+    assert is_protected_path(path) is True
+
+
+def test_normalize_keeps_trailing_slash_directory_identity() -> None:
+    assert normalize_repo_path(".github/") == ".github"
+    assert normalize_repo_path("src/a.py") == "src/a.py"
+
+
+def test_agent_diff_allows_only_conflict_whitelist() -> None:
+    before = {"src/foo.py": "old", "src/other.py": "same"}
+    after = {"src/foo.py": "new", "src/other.py": "same"}
+    assert validate_agent_diff(before, after, allowed_paths=["src/foo.py"]) == ()
+
+
+def test_agent_diff_rejects_protected_and_out_of_scope_changes() -> None:
+    before = {
+        "src/foo.py": "old",
+        "src/other.py": "same",
+        ".github/workflows/a.yml": "old",
+        "AGENTS.md": "old",
+    }
+    after = {
+        "src/foo.py": "new",
+        "src/other.py": "changed",
+        ".github/workflows/a.yml": "new",
+        "AGENTS.md": "new",
+    }
+    issues = validate_agent_diff(before, after, allowed_paths=["src/foo.py"])
+    by_code = {(issue.code, issue.path) for issue in issues}
+    assert ("out-of-scope", "src/other.py") in by_code
+    assert ("protected-path", ".github/workflows/a.yml") in by_code
+    assert ("protected-path", "AGENTS.md") in by_code
+
+
+def test_agent_diff_rejects_deletion_by_default() -> None:
+    issues = validate_agent_diff(
+        {"src/foo.py": "old"},
+        {},
+        allowed_paths=["src/foo.py"],
+    )
+    assert [(issue.code, issue.path) for issue in issues] == [
+        ("file-deleted", "src/foo.py")
+    ]
+
+
+def test_validate_resolution_rejects_protected_path() -> None:
+    sources = {"AGENTS.md": "changed", ".github/workflows/a.yml": "changed"}
+    issues = validate_resolution(
+        sources,
+        changed_paths=sources,
+        allowed_paths=sources,
+    )
+    assert {issue.code for issue in issues} == {"protected-path"}
+
+
+def test_read_text_sources_skips_binary_and_path_traversal(tmp_path) -> None:
+    (tmp_path / "ok.txt").write_text("ok\n", encoding="utf-8")
+    (tmp_path / "bin.dat").write_bytes(b"a\x00b")
+    outside = tmp_path.parent / "outside-secret.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    sources = read_text_sources(
+        tmp_path,
+        ["ok.txt", "bin.dat", "../outside-secret.txt"],
+    )
+    assert sources == {"ok.txt": "ok\n"}

@@ -3,9 +3,11 @@
 包含：
 
 * ``close_linked_issues``：PR 合并后自动关闭关联 Issue；
-* ``rework_push``：Dev 返工分支的安全 rebase + 非 force push 编排。
+* ``rework_push``：Dev 返工分支的安全 rebase + 非 force push 编排；
+* ``conflict_resolution``：Dev 冲突解决的可测校验（冲突标记、保护路径、
+  label 熔断、lease 推送失败、dsh 版本锁定与 PR 编号门禁）。
 
-两个子模块都只依赖 Python 标准库，不 import ``core`` / ``services`` /
+这些子模块都只依赖 Python 标准库，不 import ``core`` / ``services`` /
 ``sources`` / ``web``。
 """
 from __future__ import annotations
@@ -19,8 +21,49 @@ from .close_linked_issues import (
     parse_issue_view,
     sorted_candidates,
 )
-from .rework_push import (
+from .conflict_resolution import (
+    CIRCUIT_COMMENT_MARKER,
     CONFLICT_COMMENT_MARKER,
+    DEFAULT_DSH_VERSION,
+    DEFAULT_MAX_CONFLICT_ROUNDS,
+    HUMAN_DECISION_LABEL,
+    PUSH_COMMENT_MARKER,
+    ROUND_LABEL_PREFIX,
+    CircuitBreakerError,
+    ConflictRoundPlan,
+    LeaseFailure,
+    ResolutionIssue,
+    ResolutionRejected,
+    assert_resolution_clean,
+    build_dsh_prompt,
+    circuit_breaker_comment,
+    classify_lease_failure,
+    conflict_round_label,
+    dsh_command,
+    find_call_argument_regressions,
+    find_call_arity_issues,
+    find_conflict_markers,
+    is_bot_actor,
+    is_protected_path,
+    is_valid_dsh_version,
+    is_valid_pr_number,
+    lease_failure_comment,
+    normalize_repo_path,
+    parse_conflict_round,
+    plan_conflict_round,
+    post_pr_comment,
+    protected_paths,
+    push_with_lease,
+    read_text_sources,
+    reserve_conflict_round,
+    resolve_target_pr,
+    should_run,
+    validate_agent_diff,
+    validate_pr_number,
+    validate_resolution,
+)
+from .rework_push import (
+    CONFLICT_COMMENT_MARKER as REWORK_CONFLICT_COMMENT_MARKER,
     DEFAULT_MAX_PUSH_RETRIES,
     MAX_PUSH_RETRIES_ENV,
     PushFailure,
@@ -32,20 +75,59 @@ from .rework_push import (
 )
 
 __all__ = [
+    "CIRCUIT_COMMENT_MARKER",
     "CONFLICT_COMMENT_MARKER",
+    "DEFAULT_DSH_VERSION",
+    "DEFAULT_MAX_CONFLICT_ROUNDS",
     "DEFAULT_MAX_PUSH_RETRIES",
+    "HUMAN_DECISION_LABEL",
     "IssueView",
     "MAX_PUSH_RETRIES_ENV",
+    "PUSH_COMMENT_MARKER",
     "PushFailure",
+    "REWORK_CONFLICT_COMMENT_MARKER",
+    "ROUND_LABEL_PREFIX",
+    "CircuitBreakerError",
+    "ConflictRoundPlan",
+    "LeaseFailure",
+    "ResolutionIssue",
+    "ResolutionRejected",
+    "assert_resolution_clean",
+    "build_dsh_prompt",
+    "circuit_breaker_comment",
+    "classify_lease_failure",
     "classify_push_failure",
     "close_linked_issues",
     "conflict_comment_body",
+    "conflict_round_label",
+    "dsh_command",
     "extract_candidates",
+    "find_call_argument_regressions",
+    "find_call_arity_issues",
+    "find_conflict_markers",
+    "is_bot_actor",
     "is_not_found_error",
+    "is_protected_path",
+    "is_valid_dsh_version",
     "is_valid_head_ref",
+    "is_valid_pr_number",
+    "lease_failure_comment",
     "main",
     "max_push_retries",
+    "normalize_repo_path",
+    "parse_conflict_round",
     "parse_issue_view",
+    "plan_conflict_round",
+    "post_pr_comment",
+    "protected_paths",
+    "push_with_lease",
     "rebase_and_push",
+    "read_text_sources",
+    "reserve_conflict_round",
+    "resolve_target_pr",
+    "should_run",
     "sorted_candidates",
+    "validate_agent_diff",
+    "validate_pr_number",
+    "validate_resolution",
 ]
