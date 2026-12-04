@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
@@ -47,7 +48,8 @@ ROUND_LABEL_PREFIX = "dev-conflict-round-"
 HUMAN_DECISION_LABEL = "needs-human-decision"
 DEFAULT_MAX_CONFLICT_ROUNDS = 2
 
-#: dsh 精确版本，禁止 ``@latest``。升级时同步改这里与 ARCHITECTURE §12.5。
+#: dsh 精确版本，禁止 ``@latest``。npm 当前 ``latest`` 亦指向该 RC；
+#: 生产接线前需复核是否已发布 stable，升级时同步改这里与 ARCHITECTURE §12.5。
 DEFAULT_DSH_VERSION = "0.2.2-rc.5"
 DSH_PACKAGE = "@deepseek-ai/dsh"
 
@@ -111,7 +113,7 @@ def normalize_repo_path(path: object) -> str | None:
     """
     if not isinstance(path, str):
         return None
-    raw = path
+    raw = unicodedata.normalize("NFC", path)
     if not raw or raw != raw.strip():
         return None
     if any(ch in raw for ch in ("\x00", "\n", "\r", "\\")):
@@ -275,16 +277,17 @@ def _arity_issue(
             )
             continue
         if has_double_star:
-            continue
+            # **kwargs 可提供任意缺失参数，视为兼容。
+            return None
         covered = set(signature.positional[:arg_count]) | keyword_names
         missing = signature.required - covered
-        if missing:
-            failures.append(
-                f"调用 {name} 缺少必需参数 {', '.join(sorted(missing))}"
-                f"（实际传入 {arg_count} 个位置参数）"
-            )
-    if not failures:
-        return None
+        if not missing:
+            # 同名多签名中任一兼容即放行（QA P1-2）。
+            return None
+        failures.append(
+            f"调用 {name} 缺少必需参数 {', '.join(sorted(missing))}"
+            f"（实际传入 {arg_count} 个位置参数）"
+        )
     return ResolutionIssue(
         code="call-arity",
         path=path,
