@@ -75,6 +75,31 @@ def test_normalize_keeps_trailing_slash_directory_identity() -> None:
     assert normalize_repo_path("src/a.py") == "src/a.py"
 
 
+def test_normalize_repo_path_uses_nfc() -> None:
+    # QA P1-3：macOS 可能返回 NFD 字节序列；归一化后只保留一种表示。
+    nfd = unicodedata.normalize("NFD", "café/x.py")
+    assert nfd != "café/x.py"
+    assert normalize_repo_path(nfd) == "café/x.py"
+    nfd_protected = unicodedata.normalize("NFD", ".github/café.yml")
+    assert normalize_repo_path(nfd_protected) == ".github/café.yml"
+    assert is_protected_path(nfd_protected) is True
+
+
+def test_ascii_protected_names_are_nfc_nfd_equivalent() -> None:
+    for name in ("AGENTS.md", ".github", ".github/workflows/a.yml"):
+        assert is_protected_path(unicodedata.normalize("NFC", name)) is True
+        assert is_protected_path(unicodedata.normalize("NFD", name)) is True
+
+
+def test_unicode_compatibility_characters_cannot_bypass_protection() -> None:
+    # NFKC 折叠：全角 ``．ｇｉｔｈｕｂ`` / ``ＡＧＥＮＴＳ.md`` 仍是保护路径。
+    fullwidth_dir = "\uff0e\uff47\uff49\uff54\uff48\uff55\uff42"
+    fullwidth_file = "\uff21\uff27\uff25\uff2e\uff34\uff33.md"
+    assert is_protected_path(fullwidth_dir) is True
+    assert is_protected_path(fullwidth_file) is True
+    assert is_protected_path(f"{fullwidth_dir}/workflows/a.yml") is True
+
+
 def test_agent_diff_allows_only_conflict_whitelist() -> None:
     before = {"src/foo.py": "old", "src/other.py": "same"}
     after = {"src/foo.py": "new", "src/other.py": "same"}
@@ -140,3 +165,10 @@ def test_unicode_paths_are_nfc_normalized() -> None:
     assert normalize_repo_path(nfd) == "src/café.py"
     assert is_protected_path(nfd) is False
     assert is_protected_path(unicodedata.normalize("NFD", "AGENTS.md")) is True
+
+
+def test_nfd_cafe_not_protected() -> None:
+    """QA P1-A：NFD 形式的普通路径不得被误判为受保护路径。"""
+    nfd = unicodedata.normalize("NFD", "src/café.py")
+    assert normalize_repo_path(nfd) == "src/café.py"
+    assert is_protected_path(nfd) is False

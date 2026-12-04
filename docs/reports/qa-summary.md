@@ -261,9 +261,9 @@ PR #68 的冲突解决逻辑抽成 `src/finhub/ci/conflict_resolution.py` 的可
 | P0-1 未关联 Issue | 关联 Issue #72，PR 正文与 ARCHITECTURE §12 均写明 `Closes #72` | 文档静态断言 |
 | P0-2 `tests/ci/` 缺失 | 新增 6 个测试文件（见下表），`git diff --name-only origin/main...HEAD -- tests/ci/` 非空 | 全部 `tests/ci/` |
 | P0-3 diff 截断 | 完整实现已提交；QA 工作流 `gh pr diff \| head -n 600` 会截断，复核时请用 `gh pr diff 73 > full.diff` | `gh pr diff 73 --name-only` |
-| P1-1 staticmethod 漏报 | 文档明确 `@staticmethod`/无 `self`/`cls` 方法跳过；新增测试锁定该口径 | `test_staticmethod_arity_not_checked` |
+| P1-1 staticmethod 漏报 | `@staticmethod` 按无 `self` 的普通函数检查参数数量（不再整体跳过）；仅无法判定隐式首参的方法跳过，新增正反用例 | `test_staticmethod_arity_is_checked` / `test_staticmethod_valid_call_passes` |
 | P1-2 多签名误报 | `_arity_issue` 改为任一签名兼容即返回 `None`；新增同名多签名用例 | `test_same_name_multiple_signatures_any_compatible_passes` |
-| P1-3 NFC/NFD 绕过 | `normalize_repo_path` 先做 `unicodedata.normalize("NFC", path)`；新增 Unicode 回归 | `test_unicode_paths_are_nfc_normalized` |
+| P1-3 NFC/NFD 绕过 | `normalize_repo_path` 先做 `unicodedata.normalize("NFC", path)`；保护判定再叠加 NFKC 折叠，全角兼容字符也无法绕过 | `test_unicode_paths_are_nfc_normalized` / `test_unicode_compatibility_characters_cannot_bypass_protection` |
 | P2-1 接线声明 | ARCHITECTURE §12 明确“生产 workflow 未接线、7 项能力尚未生效” | 文档复核 |
 | P2-2 dsh RC 版本 | 注释与 §12.5 说明 npm `latest` 当前即该 RC，生产接线前复核 stable | `test_dsh_command_is_pinned_and_rejects_latest` |
 
@@ -276,7 +276,7 @@ PR #68 的冲突解决逻辑抽成 `src/finhub/ci/conflict_resolution.py` 的可
 | `tests/ci/test_circuit_breaker.py` | label 计数、评论删除、评论失败、写 label 失败、旧 label 清理 |
 | `tests/ci/test_push_lease_failure.py` | stale/denied/unknown 分类、lease 命令、失败评论、评论失败仍退出 1 |
 | `tests/ci/test_pr_number_validation.py` | 注入/空串/前导零、触发门禁、bot 排除 |
-| `tests/ci/test_conflict_resolution.py` | QA 的 `foo(a,b)`/`foo(x)` 复现、默认参数回退、多签名、staticmethod、dsh 锁版本 |
+| `tests/ci/test_conflict_resolution.py` | QA 的 `foo(a,b)`/`foo(x)` 复现、默认参数回退、多签名任一兼容、staticmethod 参数检查、dsh 锁版本 |
 
 ### 验证结果
 
@@ -285,7 +285,7 @@ $ python -m compileall -q src tests
 (无输出，PASS)
 
 $ python -m pytest -q tests/ci
-123 passed
+131 passed
 
 $ python -m pytest -q
 全绿
@@ -301,3 +301,28 @@ $ python -m pytest -q
    完整 diff 或直接查看 `tests/ci/`。
 3. **dsh RC 版本**：`0.2.2-rc.5` 是当前 npm `latest`，生产接线前需复核是否已
    发布 stable 并同步更新常量、文档与测试。
+
+---
+
+## PR #82 — `fix(ci): address QA round 1 real findings`
+
+关联并关闭 Issue #81。本 PR 只处理 PR #73 QA 中可复现的真实问题，不修改
+`.github/`，也不为迁就 QA 输入截断而删减实现。
+
+| QA 项 | 修复 | 用例 |
+|---|---|---|
+| P0-A `**kwargs` 漏报 | `**kwargs` 不再视为覆盖必需参数，缺失必需参数仍报 `call-arity` | `test_kwargs_does_not_cover_required_positional` |
+| P0-B staticmethod 口径 | `_is_staticmethod` 显式识别 `@staticmethod`，按无 `self` 的普通函数检查参数数量 | `test_staticmethod_arity_is_checked` / `test_staticmethod_valid_call_passes` |
+| P1-A NFD 误判 | 补 `is_protected_path` 对 NFD `src/café.py` 的负向用例 | `test_nfd_cafe_not_protected` |
+| P1-2 反向用例 | 同名多签名全部不兼容时必须报错 | `test_multi_signature_all_incompatible_reports` |
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -q tests/ci
+131 passed
+
+$ python -m pytest -q
+全绿
+```

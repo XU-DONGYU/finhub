@@ -48,12 +48,16 @@ ROUND_LABEL_PREFIX = "dev-conflict-round-"
 HUMAN_DECISION_LABEL = "needs-human-decision"
 DEFAULT_MAX_CONFLICT_ROUNDS = 2
 
-#: dsh 精确版本，禁止 ``@latest``。npm 当前 ``latest`` 亦指向该 RC；
-#: 生产接线前需复核是否已发布 stable，升级时同步改这里与 ARCHITECTURE §12.5。
+#: dsh 精确版本，禁止 ``@latest``。npm 当前 ``latest`` 亦指向该 RC。
+#:
+#: ``0.2.2-rc.5`` 是内部测试用的预发布版本（RC）：发布到 npm 后虽然不可变，
+#: 但仍可能被上游撤回或由 stable 取代。生产接线前必须复核 stable 并升级到
+#: 已确认稳定的版本，同时更新本常量、ARCHITECTURE §12.5 与测试。
 DEFAULT_DSH_VERSION = "0.2.2-rc.5"
 DSH_PACKAGE = "@deepseek-ai/dsh"
 
-#: 只读保护路径；比较前统一大小写折叠，避免大小写不敏感文件系统绕过。
+#: 只读保护路径；比较前做 Unicode NFKC 归一化 + 大小写折叠，避免
+#: 兼容字符（全角）与大小写不敏感文件系统绕过。
 _PROTECTED_DIR = ".github"
 _PROTECTED_FILE = "AGENTS.md"
 
@@ -110,6 +114,9 @@ def normalize_repo_path(path: object) -> str | None:
     Git 输出的路径一律使用 ``/``；对反斜杠 fail-closed 可避免 Windows 与
     类 Unix 语义差异造成的白名单绕过。末尾 ``/``（如 ``.github/``）会被
     去掉，便于把目录本身也纳入保护。
+
+    返回值统一做 Unicode **NFC** 归一化：macOS 等文件系统可能返回 NFD
+    字节序列，NFC 化后同一路径只有一种表示，避免同一路径被当成两个白名单项。
     """
     if not isinstance(path, str):
         return None
@@ -135,11 +142,15 @@ def is_protected_path(path: object) -> bool:
 
     边界严格：``.githubx``、``foo/.github``、``AGENTS.md.bak``、
     ``docs/AGENTS.md`` 均**不**受保护；非法路径按受保护处理（fail-closed）。
+
+    ``normalize_repo_path`` 先做 NFC；这里再用 **NFKC** 折叠做保护判定，
+    使全角 ``．ｇｉｔｈｕｂ`` 等兼容字符无法伪装成普通路径绕过保护。
+    返回值仍是 NFC 后的原始路径，不改变调用方的路径语义。
     """
     normalized = normalize_repo_path(path)
     if normalized is None:
         return True
-    folded = normalized.casefold()
+    folded = unicodedata.normalize("NFKC", normalized).casefold()
     return (
         folded == _PROTECTED_DIR
         or folded.startswith(_PROTECTED_DIR + "/")
@@ -185,6 +196,17 @@ class _Signature:
     has_kwarg: bool
 
 
+def _is_staticmethod(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """识别 ``@staticmethod``（含 ``@builtins.staticmethod``）装饰器。"""
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if isinstance(target, ast.Name) and target.id == "staticmethod":
+            return True
+        if isinstance(target, ast.Attribute) and target.attr == "staticmethod":
+            return True
+    return False
+
+
 def _signature_from_node(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     *,
@@ -193,10 +215,15 @@ def _signature_from_node(
     args = node.args
     positional_nodes = list(args.posonlyargs) + list(args.args)
     if is_method:
-        if not positional_nodes or positional_nodes[0].arg not in ("self", "cls"):
-            # staticmethod 或无法判定；跳过以免误报。
+        if _is_staticmethod(node):
+            # staticmethod 没有隐式 self/cls，按普通函数签名检查参数数量；
+            # 整体跳过会漏报 ``A.bar(1, 2)``（QA P1-1 / P0-B）。
+            pass
+        elif positional_nodes and positional_nodes[0].arg in ("self", "cls"):
+            positional_nodes = positional_nodes[1:]
+        else:
+            # 无法判定隐式首参（例如非常规命名的 classmethod）：跳过以免误报。
             return None
-        positional_nodes = positional_nodes[1:]
     defaults = list(args.defaults)
     required_positional = positional_nodes[: len(positional_nodes) - len(defaults)]
     kwonly_required = [
@@ -266,7 +293,6 @@ def _arity_issue(
     keyword_names = {
         keyword.arg for keyword in node.keywords if keyword.arg is not None
     }
-    has_double_star = any(keyword.arg is None for keyword in node.keywords)
     arg_count = len(node.args)
     failures: list[str] = []
     for signature in signatures:
@@ -276,18 +302,21 @@ def _arity_issue(
                 f"实际传入 {arg_count} 个"
             )
             continue
-        if has_double_star:
-            # **kwargs 可提供任意缺失参数，视为兼容。
-            return None
+        # ``**kwargs`` 只能提供关键字参数，且运行期键集合不可静态得知；
+        # 不能据此放行缺失的必需参数（QA P0-A，fail-closed）。
         covered = set(signature.positional[:arg_count]) | keyword_names
         missing = signature.required - covered
         if not missing:
-            # 同名多签名中任一兼容即放行（QA P1-2）。
+            # 同名多签名（overload/多个 def）语义：任一签名兼容即放行。
+            # 不能收集“某个签名失败”就报错，否则 ``foo(a)`` 与 ``foo(a, b)``
+            # 并存时合法的 ``foo(1)`` 会被误报。
             return None
         failures.append(
             f"调用 {name} 缺少必需参数 {', '.join(sorted(missing))}"
             f"（实际传入 {arg_count} 个位置参数）"
         )
+    if not failures:
+        return None
     return ResolutionIssue(
         code="call-arity",
         path=path,
@@ -305,8 +334,9 @@ def find_call_arity_issues(
 
     只检查同一源码集合内可见的 ``def``/``async def``；不做跨模块导入解析。
     同一函数名存在多个签名时，只要任一签名兼容即不报错，降低误报。带
-    ``*args`` / ``**kwargs`` 的调用跳过；``@staticmethod`` 等无法判定
-    ``self`` 的方法跳过。
+    ``*args`` 的调用跳过；``**kwargs`` 不视为覆盖必需参数（fail-closed）；
+    ``@staticmethod`` 按无 ``self`` 的普通函数检查参数数量；无法判定隐式
+    首参的方法（非常规命名的 ``classmethod`` 等）跳过以免误报。
     """
     normalized: dict[str, str] = {}
     for path, text in sources.items():
@@ -347,7 +377,7 @@ def find_call_arity_issues(
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            if _call_is_dynamic(node):
+            if any(isinstance(arg, ast.Starred) for arg in node.args):
                 continue
             resolved = _call_name(node)
             if resolved is None:
@@ -991,7 +1021,11 @@ def dsh_command(
     package: str = DSH_PACKAGE,
     profile: str = "headless",
 ) -> tuple[str, ...]:
-    """构造锁定版本的 dsh 命令；``@latest``/范围版本直接拒绝。"""
+    """构造锁定版本的 dsh 命令；``@latest``/范围版本直接拒绝。
+
+    默认版本是预发布 RC，仅用于内部测试；生产接线前应升级到 stable，并同步
+    更新常量、ARCHITECTURE §12.5 与测试（见 ``DEFAULT_DSH_VERSION`` 注释）。
+    """
     if not is_valid_dsh_version(version):
         raise ValueError(f"非法 dsh 版本：{version!r}；必须锁定精确版本")
     if not isinstance(package, str) or not _NPM_PACKAGE_RE.fullmatch(package):

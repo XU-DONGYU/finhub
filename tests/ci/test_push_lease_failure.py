@@ -1,4 +1,6 @@
-"""QA 要求：--force-with-lease 失败要分类、评论并失败退出，不能静默。"""
+"""QA 要求：--force-with-lease 失败要分类、评论并失败退出，不能静默。
+
+PR #82 保留该回归文件以复核 PR #73 的覆盖。"""
 from __future__ import annotations
 
 import subprocess

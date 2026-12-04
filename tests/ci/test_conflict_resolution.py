@@ -43,6 +43,79 @@ def test_qa_reproduction_optional_default_still_detected_by_regression() -> None
     assert "参数从 2 个降为 1 个" in regressions[0].detail
 
 
+def test_same_name_multiple_signatures_any_compatible_passes() -> None:
+    # QA P1-2 复现：同名多签名时“任一兼容即放行”，不能因另一个签名失败误报。
+    sources = {
+        "src/foo.py": (
+            "def foo(a):\n"
+            "    return a\n\n"
+            "def foo(a, b):\n"
+            "    return a + b\n\n"
+            "foo(1)\n"
+        )
+    }
+    assert find_call_arity_issues(sources) == ()
+
+
+def test_same_name_multiple_signatures_all_incompatible_is_reported() -> None:
+    sources = {
+        "src/foo.py": (
+            "def foo(a):\n"
+            "    return a\n\n"
+            "def foo(a, b):\n"
+            "    return a + b\n\n"
+            "foo(1, 2, 3)\n"
+        )
+    }
+    issues = find_call_arity_issues(sources)
+    assert [issue.code for issue in issues] == ["call-arity"]
+    assert "最多接受" in issues[0].detail
+
+
+def test_staticmethod_arity_is_checked() -> None:
+    # QA P1-1：staticmethod 没有隐式 self，不能整体跳过，否则漏报。
+    sources = {
+        "src/foo.py": (
+            "class A:\n"
+            "    @staticmethod\n"
+            "    def bar(value):\n"
+            "        return value\n\n"
+            "A.bar(1, 2)\n"
+        )
+    }
+    issues = find_call_arity_issues(sources)
+    assert [issue.code for issue in issues] == ["call-arity"]
+    assert "bar" in issues[0].detail
+    assert "最多接受 1" in issues[0].detail
+
+
+def test_staticmethod_valid_call_passes() -> None:
+    sources = {
+        "src/foo.py": (
+            "class A:\n"
+            "    @staticmethod\n"
+            "    def bar(value):\n"
+            "        return value\n\n"
+            "A.bar(1)\n"
+        )
+    }
+    assert find_call_arity_issues(sources) == ()
+
+
+def test_unknown_implicit_first_argument_method_is_skipped() -> None:
+    # 无法判定隐式首参（非常规命名的 classmethod）时跳过，避免误报。
+    sources = {
+        "src/foo.py": (
+            "class A:\n"
+            "    @classmethod\n"
+            "    def make(klass, value):\n"
+            "        return value\n\n"
+            "A.make(1)\n"
+        )
+    }
+    assert find_call_arity_issues(sources) == ()
+
+
 def test_good_resolution_keeps_both_sides() -> None:
     before = {"src/foo.py": "def foo(a):\n    return a\n\nfoo(x, y)\n"}
     after = {
@@ -162,29 +235,15 @@ def test_resolution_accepts_async_and_method_calls() -> None:
     )
 
 
-def test_same_name_multiple_signatures_any_compatible_passes() -> None:
-    """QA P1-2：同名多签名时任一兼容即放行，不能取第一个失败误报。"""
+def test_kwargs_does_not_cover_required_positional() -> None:
+    """QA P0-A：**kwargs 只能提供关键字参数，不能放行缺失的必需参数。"""
     sources = {
         "src/foo.py": (
-            "def foo(a):\n"
-            "    return a\n\n"
-            "def foo(a, b):\n"
+            "def foo(a, *, b):\n"
             "    return a + b\n\n"
-            "foo(1)\n"
+            "foo(**{'b': 1})\n"
         )
     }
-    assert find_call_arity_issues(sources) == ()
-
-
-def test_staticmethod_arity_not_checked() -> None:
-    """QA P1-1：staticmethod 无 self/cls，当前显式跳过（文档已注明）。"""
-    sources = {
-        "src/foo.py": (
-            "class A:\n"
-            "    @staticmethod\n"
-            "    def bar(x):\n"
-            "        return x\n\n"
-            "A.bar(1, 2)\n"
-        )
-    }
-    assert find_call_arity_issues(sources) == ()
+    issues = find_call_arity_issues(sources)
+    assert [issue.code for issue in issues] == ["call-arity"]
+    assert "a" in issues[0].detail
