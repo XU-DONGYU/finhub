@@ -655,7 +655,7 @@ python3 scripts/rework_push.py
 | QA 项 | 实现 | 测试 |
 |---|---|---|
 | 问题 1：PR 未关联 Issue | 流程门禁：PR 正文写 `Closes #72`，验收标准见 Issue #72（CI 基础设施 AC，不伪造 PRD §2 功能关联）；代码侧用 `validate_pr_number` 保证编号是纯数字。 | `test_pr_number_validation.py` |
-| 问题 2：只跑 compileall/pytest 不足 | `find_conflict_markers` 检查 `<<<<<<<` / `=======` / `>>>>>>>` / `|||||||`；`validate_resolution` 同时检查语法、调用点参数数量、调用参数回退；`assert_resolution_clean` 抛 `ResolutionRejected`。 | `test_conflict_marker_absent.py`、`test_conflict_resolution.py` |
+| 问题 2：只跑 compileall/pytest 不足 | `find_conflict_markers` 检查 `<<<<<<<` / `=======` / `>>>>>>>` / `|||||||`；`validate_resolution` 同时检查语法、调用点参数数量、调用参数回退；提供 `context_sources` 时 `find_cross_module_call_arity_issues` 沿 import 检查跨文件签名；`assert_resolution_clean` 抛 `ResolutionRejected`。 | `test_conflict_marker_absent.py`、`test_conflict_resolution.py`、`test_cross_module_call_contract.py` |
 | 问题 3：评论计数漂移 | 轮次改用 `dev-conflict-round-N` label 持久化；`parse_conflict_round` 取最大 N，`reserve_conflict_round` 在尝试前先写 label，评论失败不影响计数。 | `test_circuit_breaker.py` |
 | 问题 4：lease push 失败静默 | `push_with_lease` 只在 `--force-with-lease` 下推送；`classify_lease_failure` 区分 `stale-lease` / `push-denied` / `unknown`，失败回写带 `<!-- [DEV-CONFLICT-PUSH] -->` 的人类可读评论并返回 1。 | `test_push_lease_failure.py` |
 | 问题 5：dsh 供应链/prompt injection | `dsh_command` 锁定 `@deepseek-ai/dsh@<精确版本>` 并拒绝 `latest`/范围版本；`validate_agent_diff` 在 dsh 前后做快照 diff，只允许冲突文件白名单，受保护路径直接拒绝。 | `test_conflict_resolution.py`、`test_protected_paths.py` |
@@ -665,8 +665,9 @@ python3 scripts/rework_push.py
 ### 12.2 冲突结果校验
 
 `validate_resolution(sources, *, before_sources=None, changed_paths=None,
-allowed_paths=None, check_syntax=True, check_call_arity=True,
-check_call_regressions=True) -> tuple[ResolutionIssue, ...]`：
+allowed_paths=None, context_sources=None, check_syntax=True,
+check_call_arity=True, check_call_regressions=True)
+-> tuple[ResolutionIssue, ...]`：
 
 1. **路径**：先做 Unicode **NFC** 归一化（macOS 可能返回 NFD），再拒绝绝对
    路径、盘符、反斜杠、`.`/`..`；不可规范化、受保护、不在冲突文件白名单分别
@@ -683,6 +684,11 @@ check_call_regressions=True) -> tuple[ResolutionIssue, ...]`：
    按无 `self` 的普通函数检查（不再整体跳过），无法判定隐式首参的方法
    （非常规命名的 `classmethod`）才跳过。同名多签名只要**任一**签名兼容
    即放行，不会因另一个签名不兼容而误报。
+   传入 `context_sources`（仓库其余 Python 源码）时，额外调用
+   `find_cross_module_call_arity_issues`：沿 `from pkg.mod import foo` /
+   `import pkg.mod as m` / `from pkg import mod` 解析调用目标，即使函数定义
+   文件不在本次 diff 中也能发现 main 改签名、分支改调用点的参数不匹配。
+   同名本地函数、装饰器函数、动态参数和无法唯一解析的别名跳过。
 5. **语义回退**：提供 `before_sources` 时，`find_call_argument_regressions`
    比较同文件同名调用参数个数；解决后变少报 `call-argument-regression`。
    这是启发式兜底：即使新签名给参数默认值、AST 参数检查通过，机械合并丢掉
@@ -770,7 +776,8 @@ git push --force-with-lease origin HEAD:<head_ref>
 3. **预留**：`reserve_conflict_round` 写 `dev-conflict-round-N`；失败即 fail-closed。
 4. **dsh 前后快照**：`read_text_sources` 读取冲突文件；调用 `dsh_command`；
    用 `validate_agent_diff` 比较前后快照；用 `validate_resolution` 检查标记、
-   语法、参数契约。
+   语法、参数契约。跨文件签名检查传入 `context_sources=read_text_sources(...)`
+   读取的仓库源码（定义文件可以不在 diff 内）。
 5. **验证**：`python -m compileall -q src tests` + `python -m pytest -q`。
 6. **推送**：`push_with_lease`；失败自动评论并退出 1，成功后再评论本轮结果。
 
@@ -790,6 +797,7 @@ git push --force-with-lease origin HEAD:<head_ref>
 | `test_push_lease_failure.py` | stale/拒绝/未知分类、lease 命令、失败评论、评论失败仍退出 1、非法输入不执行 git |
 | `test_pr_number_validation.py` | 纯数字/注入/空串/前导零、触发门禁、bot 排除、`main()` 计划输出 |
 | `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、同名多签名“任一兼容即放行”、`@staticmethod` 参数检查、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
+| `test_cross_module_call_contract.py` | main 改签名/分支改调用点的跨文件 import 解析；clean/本地同名/装饰器跳过；`validate_resolution(context_sources=...)` 接线 |
 
 ```bash
 python -m compileall -q src tests

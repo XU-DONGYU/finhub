@@ -392,6 +392,227 @@ def find_call_arity_issues(
     return tuple(_dedupe_issues(issues))
 
 
+def _module_name_for_path(path: str) -> str | None:
+    """把仓库相对 Python 路径映射为 dotted module（兼容 ``src/`` 布局）。"""
+    name = normalize_repo_path(path)
+    if name is None or not name.endswith(".py"):
+        return None
+    parts = name.split("/")
+    if parts and parts[0] == "src" and len(parts) > 1:
+        parts = parts[1:]
+    if parts[-1] == "__init__.py":
+        parts = parts[:-1]
+    else:
+        parts[-1] = parts[-1][:-3]
+    if not parts or any(not part for part in parts):
+        return None
+    return ".".join(parts)
+
+
+def _module_signature_index(
+    sources: Mapping[str, str],
+) -> dict[str, dict[str, list[_Signature]]]:
+    index: dict[str, dict[str, list[_Signature]]] = {}
+    for path, text in sources.items():
+        module = _module_name_for_path(path)
+        if module is None:
+            continue
+        try:
+            tree = ast.parse(text, filename=path)
+        except SyntaxError:
+            continue
+        signatures: dict[str, list[_Signature]] = {}
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            # 装饰器可能改变签名；跨模块检查宁漏勿误报。
+            if node.decorator_list:
+                continue
+            signature = _signature_from_node(node, is_method=False)
+            if signature is not None:
+                signatures.setdefault(signature.name, []).append(signature)
+        index[module] = signatures
+    return index
+
+
+def _absolute_import_module(node: ast.ImportFrom, current_module: str) -> str:
+    if node.level == 0:
+        return node.module or ""
+    parts = current_module.split(".") if current_module else []
+    drop = min(node.level, len(parts))
+    base = parts[: len(parts) - drop] if drop else parts
+    if node.module:
+        base += node.module.split(".")
+    return ".".join(base)
+
+
+def _import_bindings(
+    tree: ast.AST,
+    current_module: str,
+) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+    from_imports: dict[str, tuple[str, str]] = {}
+    module_imports: dict[str, str] = {}
+    for node in getattr(tree, "body", ()):
+        if isinstance(node, ast.ImportFrom):
+            base = _absolute_import_module(node, current_module)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                from_imports[alias.asname or alias.name] = (base, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                module_imports[alias.asname or alias.name.split(".")[0]] = alias.name
+    return from_imports, module_imports
+
+
+def _dotted_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = _dotted_name(node.value)
+        return f"{parent}.{node.attr}" if parent else ""
+    return ""
+
+
+def _module_function_signatures(
+    module: str,
+    name: str,
+    index: Mapping[str, Mapping[str, Sequence[_Signature]]],
+) -> list[_Signature] | None:
+    signatures = index.get(module, {}).get(name)
+    return list(signatures) if signatures else None
+
+
+def _resolve_imported_name(
+    name: str,
+    *,
+    index: Mapping[str, Mapping[str, Sequence[_Signature]]],
+    from_imports: Mapping[str, tuple[str, str]],
+    local_names: set[str],
+) -> list[_Signature] | None:
+    if name in local_names:
+        return None
+    imported = from_imports.get(name)
+    if imported is None:
+        return None
+    module, original = imported
+    # ``from pkg import submodule`` 得到模块而非函数。
+    if f"{module}.{original}".strip(".") in index:
+        return None
+    return _module_function_signatures(module, original, index)
+
+
+def _resolve_imported_attribute(
+    value: ast.AST,
+    attribute: str,
+    *,
+    index: Mapping[str, Mapping[str, Sequence[_Signature]]],
+    from_imports: Mapping[str, tuple[str, str]],
+    module_imports: Mapping[str, str],
+) -> list[_Signature] | None:
+    dotted = _dotted_name(value)
+    if not dotted:
+        return None
+    candidates: list[str] = []
+    if dotted in module_imports:
+        candidates.append(module_imports[dotted])
+    for imported in module_imports.values():
+        if dotted == imported or dotted.startswith(imported + "."):
+            candidates.append(dotted)
+    if dotted in from_imports:
+        module, original = from_imports[dotted]
+        candidates.append(f"{module}.{original}".strip("."))
+    for candidate in candidates:
+        signatures = _module_function_signatures(candidate, attribute, index)
+        if signatures:
+            return signatures
+    return None
+
+
+def find_cross_module_call_arity_issues(
+    sources: Mapping[str, str],
+    *,
+    context_sources: Mapping[str, str],
+    report_paths: Iterable[object] | None = None,
+) -> tuple[ResolutionIssue, ...]:
+    """沿 import 关系检查跨文件调用参数，补足 QA 的 main 改签名场景。
+
+    ``sources`` 是本次改动文件；``context_sources`` 是仓库其余 Python 源码
+    （用于解析未在 diff 中出现的函数定义）。只检查能沿
+    ``from pkg.mod import foo`` / ``import pkg.mod as m`` / ``from pkg import mod``
+    唯一解析到模块级函数的调用；同名本地函数、装饰器函数、动态参数跳过。
+    """
+    normalized_sources: dict[str, str] = {}
+    for path, text in sources.items():
+        name = normalize_repo_path(path)
+        if name is not None and name.endswith(".py"):
+            normalized_sources[name] = text
+    if not normalized_sources:
+        return ()
+
+    merged: dict[str, str] = {}
+    for path, text in context_sources.items():
+        name = normalize_repo_path(path)
+        if name is not None and name.endswith(".py"):
+            merged[name] = text
+    merged.update(normalized_sources)
+    index = _module_signature_index(merged)
+
+    allowed_reports = None
+    if report_paths is not None:
+        allowed_reports = {
+            name
+            for name in (normalize_repo_path(path) for path in report_paths)
+            if name is not None
+        }
+
+    issues: list[ResolutionIssue] = []
+    for path, text in normalized_sources.items():
+        if allowed_reports is not None and path not in allowed_reports:
+            continue
+        current_module = _module_name_for_path(path)
+        if current_module is None:
+            continue
+        try:
+            tree = ast.parse(text, filename=path)
+        except SyntaxError:
+            continue
+        from_imports, module_imports = _import_bindings(tree, current_module)
+        local_names = {
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or _call_is_dynamic(node):
+                continue
+            if isinstance(node.func, ast.Name):
+                signature = _resolve_imported_name(
+                    node.func.id,
+                    index=index,
+                    from_imports=from_imports,
+                    local_names=local_names,
+                )
+                name = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                signature = _resolve_imported_attribute(
+                    node.func.value,
+                    node.func.attr,
+                    index=index,
+                    from_imports=from_imports,
+                    module_imports=module_imports,
+                )
+                name = node.func.attr
+            else:
+                continue
+            if not signature:
+                continue
+            issue = _arity_issue(node, name, signature, path=path)
+            if issue is not None:
+                issues.append(issue)
+    return tuple(_dedupe_issues(issues))
+
+
 def _call_argument_counts(text: str) -> dict[str, list[int]]:
     try:
         tree = ast.parse(text)
@@ -511,6 +732,7 @@ def validate_resolution(
     before_sources: Mapping[str, str] | None = None,
     changed_paths: Iterable[object] | None = None,
     allowed_paths: Iterable[object] | None = None,
+    context_sources: Mapping[str, str] | None = None,
     check_syntax: bool = True,
     check_call_arity: bool = True,
     check_call_regressions: bool = True,
@@ -596,6 +818,14 @@ def validate_resolution(
                 report_paths=changed,
             )
         )
+        if context_sources is not None:
+            issues.extend(
+                find_cross_module_call_arity_issues(
+                    normalized_sources,
+                    context_sources=context_sources,
+                    report_paths=changed,
+                )
+            )
     if check_call_regressions and before_sources is not None:
         issues.extend(
             find_call_argument_regressions(
