@@ -15,7 +15,7 @@ from pathlib import Path
 from ..config import Settings
 from ..db.repositories import Repos
 from ..errors import ConflictError, ValidationError
-from . import screening, sync as sync_service, tracking
+from . import backup as backup_service, screening, sync as sync_service, tracking
 
 log = logging.getLogger(__name__)
 
@@ -165,10 +165,7 @@ def run_job(job_id: int, name: str, *, repos: Repos, db, settings: Settings) -> 
         elif name == "dragon":
             result = tracking.dragon_tiger_sync(repos)
         elif name == "backup":
-            stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-            dest = settings.backup_dir / f"finhub-{stamp}.db"
-            db.backup(dest)
-            result = {"backup": str(dest)}
+            result = backup_service.create_backup(db, settings)
         elif name == "all":
             result = sync_service.sync_all(db, repos)
         else:  # pragma: no cover

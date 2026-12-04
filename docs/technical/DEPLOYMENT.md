@@ -20,7 +20,7 @@ systemctl list-timers --all 'finhub*'
 | `finhub-screen.timer` | 周一至周五 16:52 | 回填旧筛选器日K + 腾讯补新K线 → 重算四类资产筛选 |
 | `finhub-track.timer` | 周二至周六 08:45 | 旧 ashare 份额/净值/权重 → 重建 ETF 申赎信号与指数重叠 |
 | `finhub-dragon.timer` | 周一至周五 18:30 | fuyao 龙虎榜（全部/机构/游资） |
-| `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 7 份 |
+| `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3） |
 
 手动执行：
 
@@ -85,7 +85,8 @@ CHECK
 
 - 主库：`/srv/finhub/data/finhub.db`（WAL，约 0.9GB）
 - 5 分钟缓存：`/srv/finhub/data/intraday.sqlite3`（参数高原用；来自旧 grid 项目 `.cache/intraday.sqlite3`）
-- 备份：`/srv/finhub/backup/finhub-YYYYMMDD-HHMMSS.db` 与 `intraday-*.sqlite3`，自动清理到最近 7 份
+- 备份：`/srv/finhub/backup/finhub-YYYYMMDD-HHMMSS.db` 与 `intraday-*.sqlite3`，自动清理到最近
+  `FINHUB_BACKUP_KEEP` 份（默认 7；服务器设 3，约 3 天，主库 ~1GB/份）
 - 日志：`/srv/finhub/data/logs/`（手动同步）与 `journalctl -u finhub-*`
 - 数据表：`instrument`、`bar_daily`、`metric`、`screen_run/screen_result/screen_state`、
   `etf_share/etf_nav`、`index_weight/index_member`、`etf_flow_signal/etf_flow_day`、
@@ -169,7 +170,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 | 安装脚本 | `/srv/finhub/deploy/install-autodeploy.sh` |
 | 日志 | `/srv/finhub/data/logs/autodeploy.log`（另见 `journalctl -u finhub-autodeploy`） |
 | 状态 | `/srv/finhub/data/autodeploy.state`（上次部署失败的提交） |
-| 代码备份 | `/srv/finhub/backup/code-<时间戳>-autodeploy.tgz`（整仓快照，排除 `.git/.venv/data/backup`；保留最近 10 份） |
+| 代码备份 | `/srv/finhub/backup/code-<时间戳>-autodeploy.tgz`（整仓快照，排除 `.git/.venv/data/backup`；保留最近 5 份） |
 
 一次部署的顺序：`git fetch` → 比对 `HEAD` 与 `origin/main` → 备份代码（整仓快照）→ `git reset --hard` →
 `pip install -e .`（缺 `optuna` 时补装）→ 同步 `deploy/*.service|*.timer` 到 `/etc/systemd/system` 并

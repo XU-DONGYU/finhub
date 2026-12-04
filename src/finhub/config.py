@@ -70,6 +70,7 @@ class Settings:
     data_dir: Path = Path("data")
     db_path: Path = Path("data/finhub.db")
     backup_dir: Path = Path("data/backup")
+    backup_keep: int = 7
     web_root: Path = Path("finhub/web")
 
     request_timeout: float = 12.0
@@ -119,6 +120,7 @@ class Settings:
             data_dir=data_dir,
             db_path=Path(_env("FINHUB_DB", str(data_dir / "finhub.db"))).resolve(),
             backup_dir=Path(_env("FINHUB_BACKUP_DIR", str(data_dir / "backup"))).resolve(),
+            backup_keep=max(1, _env_int("FINHUB_BACKUP_KEEP", 7)),
             web_root=Path(_env("FINHUB_WEB_ROOT", str(base / "finhub" / "web"))).resolve(),
             request_timeout=_env_float("FINHUB_REQUEST_TIMEOUT", 12.0),
             quote_cache_ttl=_env_int("FINHUB_QUOTE_TTL", 30),

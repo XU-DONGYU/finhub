@@ -25,7 +25,7 @@ STATE="$REPO/data/autodeploy.state"
 HOLD="$REPO/data/autodeploy.hold"
 LOCK="/run/finhub-autodeploy.lock"
 HEALTH_URL="${FINHUB_HEALTH_URL:-http://127.0.0.1:8200/api/v1/health}"
-KEEP_BACKUPS=10
+KEEP_BACKUPS=5
 TS="$(date +%Y%m%d-%H%M%S)"
 
 MODE="deploy"

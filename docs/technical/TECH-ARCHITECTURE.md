@@ -118,7 +118,7 @@ flowchart LR
 | `finhub-screen.timer` | 交易日 16:52（随机延迟 ≤2 分钟） | 回填日 K → 重算四类资产筛选 |
 | `finhub-track.timer` | 周二至周六 08:45 | ETF 份额/净值/权重 → 申赎信号与重叠 |
 | `finhub-dragon.timer` | 交易日 18:30 | 龙虎榜（全部/机构/游资） |
-| `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 7 份 |
+| `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3） |
 
 ### 2.3 数据与日志位置（生产）
 
@@ -353,7 +353,7 @@ flowchart LR
 - 筛选/追踪结果写入「新 run」，完成后切换 `screen_state.active_run_id`，读路径只读已激活 run；
 - `job_run` 记录状态机（queued/running/success/failed/skipped）；
 - `source_status` 记录每个源的 `data_date / last_ok_at / stale / latency / error`；
-- 备份：`data/backup/finhub-YYYYMMDD-HHMMSS.db`，保留最近 7 份。
+- 备份：`data/backup/finhub-YYYYMMDD-HHMMSS.db`，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3）。
 
 ---
 
