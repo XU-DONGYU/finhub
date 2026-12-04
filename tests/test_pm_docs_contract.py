@@ -272,13 +272,15 @@ def test_issue_lint_accepts_web_alias_for_frontend_layer():
     assert lint_issue_body(body).ok is True
 
 
-def test_issue_lint_rejects_invalid_limits_and_non_text_body():
+def test_issue_lint_rejects_max_ac_out_of_range():
+    for value in (0, 6):
+        with pytest.raises(ValueError):
+            lint_issue_body(_make_issue(), max_ac=value)
+
+
+def test_issue_lint_rejects_non_str_body():
     with pytest.raises(TypeError):
         lint_issue_body(None)  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        lint_issue_body(_make_issue(), max_ac=0)
-    with pytest.raises(ValueError):
-        lint_issue_body(_make_issue(), max_ac=6)
 
 
 def test_issue_lint_reports_all_violations_in_one_pass():
@@ -287,6 +289,179 @@ def test_issue_lint_reports_all_violations_in_one_pass():
 
     assert result.ok is False
     assert {"ac-limit", "ac-unmapped", "regression-no-reason"} <= set(result.codes)
+
+
+def test_issue_lint_counts_ac_with_mapping_on_next_line():
+    """AC 标题行冒号后为空、映射在下一行时，该 AC 仍必须被计数。"""
+    body = """## 验收标准 (AC)
+- AC1:
+  tests/test_a.py::test_a
+- AC2: 回测 tests/test_b.py::test_b
+- AC3: 回测 tests/test_c.py::test_c
+- AC4: 回测 tests/test_d.py::test_d
+- AC5: 回测 tests/test_e.py::test_e
+- AC6: 回测 tests/test_f.py::test_f
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    # AC1 若被漏计，总数会变成 5 条而误放行；这里用 6 条边界反证它被计数。
+    assert result.ok is False
+    assert "ac-limit" in result.codes
+
+
+def test_issue_lint_detects_cross_layer_from_layer_declaration():
+    body = """## 验收标准 (AC)
+- AC1: 修改 core 与 services — `tests/test_core.py::test_a`
+
+涉及层：core、services
+
+## 测试清单
+- core: `tests/test_core.py::test_a`
+- services: `tests/test_services.py::test_b`
+- 新增用例：`tests/test_new.py::test_new`
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_ignores_layer_declaration_with_none():
+    body = """## 验收标准 (AC)
+- AC1: 仅改 core — `tests/test_core.py::test_a`
+
+涉及层：无
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_ignores_business_module_names_in_layer_declaration():
+    body = """## 验收标准 (AC)
+- AC1: 筛选页文案 — `tests/test_screener.py::test_copy`
+
+涉及模块：screener、backtest
+
+## 回归影响面
+无：仅文案
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_requires_new_test_inside_test_list_section():
+    body = _make_issue(changed_layers=("core", "services"), include_new_test=False)
+    body = body.replace(
+        "## 回归影响面",
+        "## 回归影响面\n新增用例：`tests/test_new.py::test_new`",
+    )
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "cross-layer-new-test-missing" in result.codes
+
+
+def test_issue_lint_does_not_borrow_test_ref_from_next_layer():
+    body = """## 验收标准 (AC)
+- AC1: 修改 core/services/api — `tests/test_core.py::test_a`
+
+## 改动范围
+- `src/finhub/core/x.py`
+- `src/finhub/services/y.py`
+- `src/finhub/api/z.py`
+
+## 测试清单
+- core: `tests/test_core.py::test_a`
+- services: `tests/test_services.py::test_b`
+- api:
+- 新增用例：`tests/test_api.py::test_new`
+
+## 回归影响面
+无（仅测试）
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "cross-layer-layer-missing" in result.codes
+    assert "api" in result.reason
+
+
+def test_issue_lint_does_not_treat_regression_section_as_cross_layer():
+    body = """## 验收标准 (AC)
+- AC1: 修正 core 复权因子 — `tests/test_core_adjust.py::test_adjust_factor`
+
+## 回归影响面
+- 可能影响 `src/finhub/services/backtest.py` 与 `src/finhub/api/routers/backtest.py`
+  的调用方，需人工：跑一遍 5 分钟回测
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_rejects_stacked_none_without_reason():
+    result = lint_issue_body(_make_issue(regression="无影响，无回归"))
+
+    assert result.ok is False
+    assert "regression-no-reason" in result.codes
+
+
+def test_issue_lint_reason_uses_effective_max_ac():
+    result = lint_issue_body(_make_issue(ac_count=4), max_ac=3)
+
+    assert result.ok is False
+    assert "AC 上限 ≤ 3 条" in result.reason
+    assert "≤3 条 AC 内闭环" in result.reason
+
+
+def test_web_prose_plus_api_word_not_cross_layer():
+    body = """## 验收标准 (AC)
+- AC1: web 页面调用 api 展示文案 — `tests/test_web_copy.py::test_copy`
+
+## 回归影响面
+无：仅文案
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
+def test_fenced_checkboxes_without_ac_heading_do_not_count():
+    body = """## 背景
+```markdown
+- [ ] 示例 1
+- [ ] 示例 2
+```
+
+## 回归影响面
+无：仅文档
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "验收标准" in result.reason
+
+
+def test_subheading_regression_not_counted_as_ac():
+    body = """## 验收标准 (AC)
+- AC1: 证据 `tests/test_a.py::test_a`
+
+### 回归影响面
+无：仅文档
+"""
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
 
 
 def test_technical_docs_document_pm_issue_lint_contract():

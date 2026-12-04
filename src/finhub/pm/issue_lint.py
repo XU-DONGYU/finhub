@@ -50,13 +50,14 @@ _LAYER_DECL_RE = re.compile(
 _LAYER_TOKEN_RE = re.compile(
     r"(?<![A-Za-z])(core|services|api|web|前端)(?![A-Za-z])", re.I
 )
+_NONE_TOKEN_RE = re.compile(r"(?:无影响|无回归|无风险|无)")
 
 _AC_ITEM_RE = re.compile(
     r"^(?P<indent>[ \t]*)"
     r"(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?"
     r"|\d+[.)、][ \t]+"
     r"|(?:\*\*)?AC\d+(?:\*\*)?[ \t]*[:：.\-]?[ \t]*)"
-    r"(?P<content>.+\S)[ \t]*$",
+    r"(?P<content>.*?)[ \t]*$",
     re.IGNORECASE,
 )
 
@@ -176,9 +177,15 @@ def _meaningful(text: str) -> str:
 
 
 def _only_none(text: str) -> bool:
-    """判断是否只是「无 / 无影响」而没有理由。"""
-    compact = re.sub(r"[\s。；;.!！,，]", "", text)
-    return compact in {"无", "无影响", "无回归", "无风险"}
+    """判断是否只是「无 / 无影响」的堆叠而没有理由。
+
+    例如「无」「无影响。」「无影响，无回归」都算没有理由；
+    「无，仅文档」「无（仅改提示词）」包含理由，应放行。
+    """
+    compact = re.sub(r"[\s。；;.!！,，、]", "", text)
+    if not compact:
+        return False
+    return _NONE_TOKEN_RE.sub("", compact) == ""
 
 
 def _detect_layers(body: str) -> tuple[str, ...]:
@@ -195,10 +202,9 @@ def _detect_layers(body: str) -> tuple[str, ...]:
     return tuple(layer for layer in _LAYER_ORDER if layer in layers)
 
 
-def _line_window_has_test_ref(lines: Sequence[str], index: int) -> bool:
-    """标题/用例名可能换行，检查当前行及后两行。"""
-    window = "\n".join(lines[index : index + 3])
-    return _TEST_REF_RE.search(window) is not None
+def _line_has_test_ref(line: str) -> bool:
+    """层名与测试引用必须同一行，避免借用下一层的用例。"""
+    return _TEST_REF_RE.search(line) is not None
 
 
 def _layer_aliases(layer: str) -> tuple[str, ...]:
@@ -208,10 +214,29 @@ def _layer_aliases(layer: str) -> tuple[str, ...]:
     return (layer,)
 
 
+def _line_has_layer(line: str, layer: str) -> bool:
+    """只认测试路径之前的层标签，避免 ``test_api.py`` 反推 api 层已覆盖。"""
+    head = line.split("tests/", 1)[0]
+    return any(
+        re.search(
+            rf"(?<![A-Za-z]){re.escape(alias)}(?![A-Za-z])",
+            head,
+            re.IGNORECASE,
+        )
+        for alias in _layer_aliases(layer)
+    )
+
+
 def _check_cross_layer(
     body: str, sections: Sequence[_Section]
 ) -> tuple[LintViolation, ...]:
-    layers = _detect_layers(body)
+    # 跨层判定只看「改动声明」，不扫描「回归影响面」：后者按提示词要求
+    # 列出可能被破坏的既有功能，出现 services/api 路径不代表本次改动跨层。
+    regression = _find_section(sections, _REGRESSION_HEADING_RE)
+    layer_source = body
+    if regression is not None and regression.body:
+        layer_source = body.replace(regression.body, "", 1)
+    layers = _detect_layers(layer_source)
     if len(layers) < 2:
         return ()
 
@@ -231,9 +256,8 @@ def _check_cross_layer(
         layer
         for layer in layers
         if not any(
-            any(alias in line for alias in _layer_aliases(layer))
-            and _line_window_has_test_ref(lines, index)
-            for index, line in enumerate(lines)
+            _line_has_layer(line, layer) and _line_has_test_ref(line)
+            for line in lines
         )
     ]
     if missing_layers:
@@ -245,10 +269,7 @@ def _check_cross_layer(
             )
         )
 
-    new_ref = any(
-        "新增" in line and _line_window_has_test_ref(lines, index)
-        for index, line in enumerate(lines)
-    )
+    new_ref = any("新增" in line and _line_has_test_ref(line) for line in lines)
     if not new_ref:
         violations.append(
             LintViolation(
@@ -316,7 +337,7 @@ def _check_ac(
             LintViolation(
                 "ac-limit",
                 f"AC 上限 ≤ {max_ac} 条：当前 {len(items)} 条；"
-                "一次交付无法在 ≤5 条 AC 内闭环时必须拆成可独立交付验收的小步迭代"
+                f"一次交付无法在 ≤{max_ac} 条 AC 内闭环时必须拆成可独立交付验收的小步迭代"
                 "（大需求拆小步）",
             )
         )

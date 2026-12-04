@@ -422,9 +422,9 @@ $ python -m pytest
 
 ---
 
-## PR #101 — `docs(pm): 补齐拆单口径的可机械校验判据（PR #99 QA 返工）`
+## PR #106 — `fix(pm): add behavioral issue-sizing linter for QA rework`
 
-**结论**：第 1/3 轮 QA 打回意见已处理。原先
+**结论**：PR #106 承接 PR #101 的第 1/3 轮 QA 打回意见。原先
 `test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` 只断言提示词
 文本里“出现过”判据，无法拦截 6 条 AC 或未映射 AC 的 Issue；本轮把判据落成
 标准库纯函数 `finhub.pm.issue_lint::lint_issue_body`，并新增行为级单测。
@@ -441,6 +441,9 @@ $ python -m pytest
 | P2 跨层测试清单 | 两个及以上 `src/finhub/{core,services,api,web}/` 路径或「涉及层」声明视为跨层；要求每层用例 + 新增用例落点 | `test_issue_lint_requires_test_list_for_cross_layer_changes`、`test_issue_lint_rejects_cross_layer_without_new_test_location`、`test_issue_lint_accepts_cross_layer_with_per_layer_and_new_test` |
 | 大需求拆小步 | 超限 `ac-limit` 的 `reason` 明确要求拆成小步迭代 | `test_issue_lint_rejects_six_acs_and_requires_small_steps` |
 | 文档同步 | `ARCHITECTURE.md` §13 记录 API、错误码、解析口径、CI 接线状态与测试锚点；`pm.md` 第 3 条写明可解析格式 | `test_technical_docs_document_pm_issue_lint_contract` |
+
+> 完整测试锚点（含本节未逐条列出的边界用例）见 `docs/technical/ARCHITECTURE.md`
+> §13.5；本节只列 QA 阻塞项的直接证据，避免两份文档各自维护一份用例清单。
 
 ### 覆盖率（判据维度）
 
@@ -473,3 +476,42 @@ $ python -m pytest -q
   `tests/test_pm_docs_contract.py` 作为离线门禁，不宣称生产 Issue 已被强制拦截。
   接线方式见 `docs/technical/ARCHITECTURE.md` §13.4。
 - `docs/product/USER_GUIDE.md` 无需更新：无用户可见 CLI/API/前端行为变更。
+
+---
+
+## PR #111 — `fix(pm): 修复 issue_lint 续行/跨层/「无」边界（PR #106 QA 返工）`
+
+**结论**：PR #106 的 P1 漏检与 P2 边界已修复。空 AC 标题行不再被丢弃；跨层判定
+不再扫描「回归影响面」，层标签与测试引用收紧到同一行；「无影响，无回归」不再
+被当作有理由；`max_ac` 文案与参数一致。完整测试锚点见
+`docs/technical/ARCHITECTURE.md` §13.5，本节只列阻塞项证据，避免双维护漂移。
+
+### QA 意见与修复映射
+
+| QA 项 | 修复 | 回归用例 |
+|---|---|---|
+| P1 空 AC 标题行漏计 | `- AC1:` 也计为 AC 起点，映射由缩进续行提供；空内容不再被正则丢弃 | `test_issue_lint_counts_ac_with_mapping_on_next_line` |
+| P2 跨层扫描回归影响面 | 跨层判定先排除「回归影响面」小节，只看改动声明 | `test_issue_lint_does_not_treat_regression_section_as_cross_layer` |
+| P2 「涉及层」口径 | 只认 `core/services/api/web/前端` token；业务模块名不触发跨层 | `test_issue_lint_detects_cross_layer_from_layer_declaration`、`test_issue_lint_ignores_layer_declaration_with_none`、`test_issue_lint_ignores_business_module_names_in_layer_declaration` |
+| P2 跨层窗口串味 | 层标签与 `tests/...::test_...` 必须同一行；新增用例必须在测试清单小节内 | `test_issue_lint_does_not_borrow_test_ref_from_next_layer`、`test_issue_lint_requires_new_test_inside_test_list_section` |
+| P2 「无」堆叠误放行 | 去标点后全部由「无 / 无影响 / 无回归 / 无风险」拼接而成才判缺理由 | `test_issue_lint_rejects_stacked_none_without_reason` |
+| P2 `max_ac` 文案硬编码 | `ac-limit` reason 使用实际 `max_ac` | `test_issue_lint_reason_uses_effective_max_ac` |
+| 补充边界 | 裸词 web/api 散文、围栏复选框、子标题归属 | `test_web_prose_plus_api_word_not_cross_layer`、`test_fenced_checkboxes_without_ac_heading_do_not_count`、`test_subheading_regression_not_counted_as_ac` |
+
+### 验证结果
+
+```text
+$ python -m compileall -q src tests
+(无输出，PASS)
+
+$ python -m pytest -o addopts="" -q tests/test_pm_docs_contract.py
+38 passed in 0.05s
+
+$ python -m pytest -o addopts="" -q
+1150 passed, 1 skipped, 1 warning in 16.44s
+```
+
+### 回归影响面
+
+无：仅 Agent 工作流校验器与文档/测试，不涉及 `src/finhub/` 运行时依赖链、API 契约、
+指标口径、前端行为或 PRD §2/§3 功能 AC。
