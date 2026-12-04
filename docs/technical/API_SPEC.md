@@ -25,10 +25,15 @@ HTTP 400 + `INVALID_ARGUMENT`：
 
 - `message` 用中文指出第一个不合法字段与可读原因，例如「代码不能为空」「页码必须大于等于 1」；
   多个字段同时不合法时在末尾追加「（共 N 项参数不合法）」。
-- 响应不包含 Pydantic `errors()` 的原始结构（`type`/`loc`/`input`/`ctx`），也不返回
-  `detail` 字段；查询参数、路径参数、请求体与非法 JSON 都走同一处理器。
+- 校验层响应的 `error` 只有 `code` + `message` 两个键；不包含 Pydantic `errors()` 的原始结构
+  （`type`/`loc`/`input`/`ctx`），也不返回 `detail` 字段。
+- 查询参数、路径参数、请求体与非法 JSON 都走同一处理器。路径参数示例：`GET
+  /ops/jobs/{job_id}/log` 的 `job_id` 非整数时返回「参数校验失败：任务编号必须是整数」。
+- 字段中文名集中在 `api/app.py` 的 `_FIELD_LABELS`。`fee`（`/backtest5m/*`，百分比）标为
+  「回测手续费率」，`fee_pct`（`/grid/*`，百分比）标为「网格佣金费率」，避免两套接口共用
+  「手续费率」而无法定位；两者语义都是费率，不合并字段。
 - 业务层的 `INVALID_ARGUMENT`（如 `asset` 白名单）仍由 `FinHubError` 处理器返回
-  `message` 和可选 `detail`。
+  `message` 和可选 `detail`；这是与校验层不同的出口。
 
 ## 通用
 
@@ -133,6 +138,30 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
  "stop_loss_pct":5,"max_positions":0,"slippage_pct":0.05,
  "price_limit_pct":9.9,"start":null,"end":null}
 ```
+
+请求模型在 API 边界先做与 `backtest5m.service` 运行时校验一致的约束，越界直接返回 400
+中文文案，不进入回测（`0` 是「关闭规则」的合法值，不要误传负值）：
+
+| 参数 | 范围 | 说明 |
+|---|---|---|
+| `capital` | `>= 0` | `0` 仅在 `single_lot=true` 自动资金模式有效 |
+| `fee` / `min_fee` | `>= 0` | `fee` 为百分比（0.025 = 0.025%） |
+| `k` | `0.05 ~ 5.0` | 网格密度系数 |
+| `stop_loss_pct` | `0 ~ 50` | 破网止损百分比；`0` 关闭 |
+| `max_positions` | `>= 0` | `0` 表示不限制 |
+| `slippage_pct` | `0 ~ 10` | 单边滑点百分比；`0` 关闭 |
+| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；默认 `9.9`，`0` 关闭 |
+| `stamp_tax_pct` / `transfer_fee_pct` | `0 ~ 1` | 卖出印花税 / 双边过户费百分比；`null` 用标的默认，ETF/可转债传 `0` |
+| `lower` / `upper` | `> 0` | 可选网格上下限 |
+| `start` / `end` | `YYYY-MM-DD` | 可选，`start <= end` 由 service 再校验 |
+
+`/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、
+`k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、
+`in_sample_ratio 0.1 ~ 0.95`、`final_blind_days 0 ~ 1000`、`min_oos_days >= 0`、
+`n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`。
+
+T+1、一字板涨跌停、停牌（`volume<=0`）不是请求参数，而是执行引擎按逐 bar 数据判断的规则；
+对应黄金用例见 `tests/test_backtest5m_rules.py`。
 
 返回 `context/config/summary/equity/trades`；`summary` 含总收益、年化、最大回撤、Sharpe、
 Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_engine` 标记指标口径：
