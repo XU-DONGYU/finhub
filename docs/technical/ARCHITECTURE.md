@@ -112,7 +112,8 @@ finhub/
 │  │  ├─ tracking.py       # ETF 申赎 + 龙虎榜 + 重叠发布
 │  │  ├─ sync.py           # 行情/筛选/追踪同步管线
 │  │  ├─ jobs.py           # 后台任务、锁、状态机
-│  │  └─ ops.py            # 健康检查、源状态、备份
+│  │  ├─ backup.py         # SQLite 备份 + 保留策略（CLI / Web 任务共用）
+│  │  └─ ops.py            # 健康检查、源状态
 │  ├─ api/
 │  │  ├─ app.py            # create_app、中间件、异常处理
 │  │  ├─ deps.py           # 依赖注入
@@ -230,7 +231,7 @@ finhub/
 | GET | `/overlap/members` | 交集/差集明细（代码、名称，不含权重） |
 | GET | `/ops/status` | 源状态、任务、数据日期 |
 | POST | `/ops/jobs/{name}` | 触发同步（CSRF + 限流） |
-| POST | `/ops/backup` | 触发 SQLite 备份 |
+| POST | `/ops/backup` | 触发 SQLite 备份（与 CLI 共用 `services/backup.py`，按 `FINHUB_BACKUP_KEEP` 清理） |
 
 写操作安全：
 - nginx 层 `/_kb_check` 登录门禁；应用层再校验 `X-CSRF-Token`（页面渲染时下发）与 `Origin`。

@@ -87,6 +87,11 @@ CHECK
 - 5 分钟缓存：`/srv/finhub/data/intraday.sqlite3`（参数高原用；来自旧 grid 项目 `.cache/intraday.sqlite3`）
 - 备份：`/srv/finhub/backup/finhub-YYYYMMDD-HHMMSS.db` 与 `intraday-*.sqlite3`，自动清理到最近
   `FINHUB_BACKUP_KEEP` 份（默认 7；服务器设 3，约 3 天，主库 ~1GB/份）
+  - `FINHUB_BACKUP_KEEP` 只接受正整数；`abc`、`0`、`-5` 等非法值会记 warning 并回退默认 7，
+    不会静默降为 1 份。
+  - 清理只识别标准命名 `finhub-YYYYMMDD-HHMMSS.db` / `intraday-YYYYMMDD-HHMMSS.sqlite3`；
+    手工恢复文件等非标准命名不参与保留计数，也不会被自动删除。
+  - 备份任一步失败（如磁盘满）会删除本次已写入的部分快照后报错，不留下"半份"文件。
 - 日志：`/srv/finhub/data/logs/`（手动同步）与 `journalctl -u finhub-*`
 - 数据表：`instrument`、`bar_daily`、`metric`、`screen_run/screen_result/screen_state`、
   `etf_share/etf_nav`、`index_weight/index_member`、`etf_flow_signal/etf_flow_day`、
@@ -170,7 +175,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 | 安装脚本 | `/srv/finhub/deploy/install-autodeploy.sh` |
 | 日志 | `/srv/finhub/data/logs/autodeploy.log`（另见 `journalctl -u finhub-autodeploy`） |
 | 状态 | `/srv/finhub/data/autodeploy.state`（上次部署失败的提交） |
-| 代码备份 | `/srv/finhub/backup/code-<时间戳>-autodeploy.tgz`（整仓快照，排除 `.git/.venv/data/backup`；保留最近 5 份） |
+| 代码备份 | `/srv/finhub/backup/code-<时间戳>-autodeploy.tgz`（整仓快照，排除 `.git/.venv/data/backup`；保留最近 5 份，由脚本内 `KEEP_BACKUPS` 控制，仅指代码快照；与 `FINHUB_BACKUP_KEEP`（数据库备份）独立，勿混淆） |
 
 一次部署的顺序：`git fetch` → 比对 `HEAD` 与 `origin/main` → 备份代码（整仓快照）→ `git reset --hard` →
 `pip install -e .`（缺 `optuna` 时补装）→ 同步 `deploy/*.service|*.timer` 到 `/etc/systemd/system` 并

@@ -172,3 +172,55 @@ e3839a2f83197b239313cbc7fc5e30739fe63905 Merge pull request #47 from XU-DONGYU/f
 4. **PRD 未覆盖 CI 授权模型（P2-2）**：本 PR 的 `scope: infra` 由
    `docs/technical/ARCHITECTURE.md` §10.4 独立治理，PRD §2 不覆盖；需 PM 在 PRD
    中补充“研发流程自动化 AC”或书面声明豁免。
+
+---
+
+## PR #52 — `fix(ops): make backup retention configurable (FINHUB_BACKUP_KEEP) and prune on web backup`
+
+**结论**：第 1/3 轮返工的 Blocker 1/2 与 Major 3/4/5 已修复。
+`services/backup.py` 的保留策略改为按标准文件名解析时间戳排序，备份失败会回滚
+本次已写入的部分快照；`FINHUB_BACKUP_KEEP` 的非法值改为告警后回退默认 7；
+`services/backup.py` 行/分支覆盖率均为 100%。
+
+### 修改点
+
+| 项 | 处理 |
+|---|---|
+| Blocker 1 字典序 | 只采集 `finhub-YYYYMMDD-HHMMSS.db` / `intraday-YYYYMMDD-HHMMSS.sqlite3`，解析 `datetime` 后排序；非法日期与非标准命名不参与保留计数 |
+| 非标准文件取舍 | **不自动删除**非标准命名（如手工恢复文件），避免误删无法重建的数据；它们也不占保留名额，因此不会挤掉最新标准备份。这是有意的保守取舍，已在 DEPLOYMENT 与模块 docstring 说明 |
+| Blocker 2 半份备份 | `create_backup` 用 `try/except` 包裹主库与 5m 拷贝，任一步失败按本次写入路径逆序 `unlink` 后重抛；主库 `db.backup` 写了一半才抛错也会清理 |
+| Major 3 非法 keep | 新增 `_env_positive_int`：非整数 / `< 1` 记 warning 并回退默认 7，不再静默变成 1 |
+| Major 4 配置混淆 | DEPLOYMENT 代码备份行注明 `KEEP_BACKUPS=5` 仅指代码快照，与 DB 备份 `FINHUB_BACKUP_KEEP` 独立；新增 `tests/test_deploy_config.py` 静态断言脚本与文档一致 |
+| Major 5 覆盖率 | 补 intraday 正常拷贝、删除失败计数、keep=1、keep 大于文件数、非法日期、目录同名、回滚二次失败等用例 |
+
+### 测试文件清单
+
+| 文件 | 用例数 | 覆盖点 |
+|---|---|---|
+| `tests/test_backup_retention.py` | 19 | 标准命名保留、非标准/非法日期忽略、删除失败计数、keep 边界、intraday 正常拷贝、两种失败回滚、非法/合法 env |
+| `tests/test_deploy_config.py` | 2 | `KEEP_BACKUPS=5` 与文档“保留最近 5 份”一致；代码快照与 DB 备份独立说明存在 |
+
+### 覆盖率（`coverage run --branch`）
+
+```text
+$ coverage run --branch --source=finhub.services.backup \
+    -m pytest -q tests/test_backup_retention.py tests/test_deploy_config.py
+Name                            Stmts   Miss Branch BrPart  Cover   Missing
+---------------------------------------------------------------------------
+src/finhub/services/backup.py      63      0     14      0   100%
+---------------------------------------------------------------------------
+TOTAL                              63      0     14      0   100%
+```
+
+### 验证结果
+
+- `python -m compileall -q src tests`：PASS
+- `python -m pytest -q`：719 collected / 718 passed / 1 skipped（skip 为既有用例）
+- 聚焦复核：`pytest -q tests/test_backup_retention.py tests/test_deploy_config.py`：21 passed
+
+### 行为口径
+
+- 保留窗口按文件名时间戳（`%Y%m%d-%H%M%S`）解析为 `datetime` 排序，跨年/跨月不再依赖字典序。
+- 删除失败（占用/权限）只告警；`removed` 只统计真正删除成功的文件。
+- 非标准命名既不参与计数也不删除；若运维希望清理，应手工确认后处理。
+- `FINHUB_BACKUP_KEEP=abc` / `0` / `-5` 均回退 7 并记 warning；合法正整数按配置生效。

@@ -170,7 +170,8 @@ flowchart LR
 | `market.py` | 实时快照、行情服务、数据源状态 |
 | `plateau.py` | ATR 归一化参数高原（旧实验模块迁移，任务化执行） |
 | `tracking.py` | 主力追踪：ETF 申赎信号、龙虎榜聚合 |
-| `jobs.py` / `ops.py` | 任务状态机、运维检查、备份 |
+| `jobs.py` / `ops.py` | 任务状态机、运维检查 |
+| `backup.py` | SQLite 备份 + 保留策略：CLI 与 Web 任务共用，失败回滚部分快照 |
 | `cache.py` | 行情快照 TTL 缓存、K 线中缓存（Cache-Aside） |
 
 ### 3.3 `core/` 核心计算层
@@ -353,7 +354,8 @@ flowchart LR
 - 筛选/追踪结果写入「新 run」，完成后切换 `screen_state.active_run_id`，读路径只读已激活 run；
 - `job_run` 记录状态机（queued/running/success/failed/skipped）；
 - `source_status` 记录每个源的 `data_date / last_ok_at / stale / latency / error`；
-- 备份：`data/backup/finhub-YYYYMMDD-HHMMSS.db`，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3）。
+- 备份：`data/backup/finhub-YYYYMMDD-HHMMSS.db`，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3）；
+  仅标准命名参与清理，非法值告警后回退 7，备份失败会清理本次半成品。
 
 ---
 

@@ -6,10 +6,13 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 def _env(name: str, default: str = "") -> str:
@@ -21,6 +24,22 @@ def _env_int(name: str, default: int) -> int:
         return int(os.environ.get(name, str(default)))
     except ValueError:
         return default
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    """读取正整数环境变量；非法值告警后回退默认值，绝不静默变成 1。"""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        log.warning("%s=%r 不是整数，回退默认值 %d", name, raw, default)
+        return default
+    if value < 1:
+        log.warning("%s=%r 必须 >= 1，回退默认值 %d", name, raw, default)
+        return default
+    return value
 
 
 def _env_float(name: str, default: float) -> float:
@@ -120,7 +139,7 @@ class Settings:
             data_dir=data_dir,
             db_path=Path(_env("FINHUB_DB", str(data_dir / "finhub.db"))).resolve(),
             backup_dir=Path(_env("FINHUB_BACKUP_DIR", str(data_dir / "backup"))).resolve(),
-            backup_keep=max(1, _env_int("FINHUB_BACKUP_KEEP", 7)),
+            backup_keep=_env_positive_int("FINHUB_BACKUP_KEEP", 7),
             web_root=Path(_env("FINHUB_WEB_ROOT", str(base / "finhub" / "web"))).resolve(),
             request_timeout=_env_float("FINHUB_REQUEST_TIMEOUT", 12.0),
             quote_cache_ttl=_env_int("FINHUB_QUOTE_TTL", 30),

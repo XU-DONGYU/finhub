@@ -276,6 +276,6 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 | GET | `/ops/sources` | 数据源状态 |
 | GET | `/ops/jobs` | 最近任务 |
 | POST | `/ops/jobs/{screen|track|dragon|backup|all}` | 触发后台任务（需 `X-CSRF-Token`，限频） |
-| POST | `/ops/backup` | 触发备份（同上） |
+| POST | `/ops/backup` | 触发备份（与 CLI 共用 `services/backup.py`，按 `FINHUB_BACKUP_KEEP` 清理旧快照） |
 
 写操作在 nginx 层复用 `/_kb_check` 登录门禁，应用层再校验 CSRF；两者缺一不可。
