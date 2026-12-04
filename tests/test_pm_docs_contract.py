@@ -8,6 +8,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
+from finhub.pm.issue_lint import lint_issue_body
+
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = ROOT / "docs" / "product"
 TECHNICAL = ROOT / "docs" / "technical"
@@ -66,7 +70,7 @@ def test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable():
     """拆单口径必须留下可被 CI 机械核对的判据，避免只靠主观「范围收敛」。"""
     text = _read(ROOT / ".agents" / "prompts" / "pm.md")
 
-    assert "1-2 个核心文件" not in text
+    assert re.search(r"1\s*[-~到至]\s*2\s*个核心文件", text) is None
     assert "AC 上限 ≤ 5 条" in text
     assert "tests/...::test_..." in text
     assert "人工：" in text
@@ -74,6 +78,227 @@ def test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable():
     assert "测试文件" in text
     assert "回归影响面" in text
     assert "不得打 `ready-for-dev`" in text
+    assert "lint_issue_body" in text
+
+
+def _make_issue(
+    *,
+    ac_count: int = 5,
+    mapped: bool = True,
+    regression: str = "无（仅改提示词与测试）",
+    changed_layers: tuple[str, ...] = (),
+    include_test_list: bool = True,
+    include_new_test: bool = True,
+    include_ac: bool = True,
+) -> str:
+    """构造一份符合 PM Issue 格式的正文，供 lint 行为级用例复用。"""
+    lines = [
+        "## 背景",
+        "验证 PM 拆单判据可以被机械校验。",
+        "",
+        "## 功能描述",
+        "把 AC 数量、映射、跨层测试清单与回归影响面落成纯函数。",
+        "",
+    ]
+    if include_ac:
+        lines.append("## 验收标准 (AC)")
+        for index in range(1, ac_count + 1):
+            mapping = (
+                f" — `tests/test_pm_docs_contract.py::test_case_{index}`"
+                if mapped
+                else ""
+            )
+            lines.append(f"- AC{index}：行为 {index}{mapping}")
+    if changed_layers:
+        lines += ["", "## 改动范围"]
+        for layer in changed_layers:
+            directory = "web" if layer == "前端" else layer
+            lines.append(f"- `src/finhub/{directory}/module.py`")
+    if include_test_list:
+        lines += ["", "## 测试清单"]
+        for layer in changed_layers or ("core",):
+            directory = "web" if layer == "前端" else layer
+            lines.append(
+                f"- {layer}: `tests/test_{directory}_contract.py::test_{directory}_regression`"
+            )
+        if include_new_test:
+            lines.append(
+                "- 新增用例：`tests/test_pm_docs_contract.py::test_new_case`"
+            )
+    lines += ["", "## 回归影响面", regression]
+    return "\n".join(lines)
+
+
+def test_issue_lint_accepts_exactly_five_mapped_acs():
+    result = lint_issue_body(_make_issue(ac_count=5))
+
+    assert result.ok is True
+    assert result.reason == "OK"
+    assert result.codes == ()
+
+
+def test_issue_lint_rejects_six_acs_and_requires_small_steps():
+    result = lint_issue_body(_make_issue(ac_count=6))
+
+    assert result.ok is False
+    assert "AC 上限" in result.reason
+    assert "拆小步" in result.reason
+    assert "ac-limit" in result.codes
+
+
+def test_issue_lint_rejects_acs_without_test_or_manual_mapping():
+    result = lint_issue_body(_make_issue(ac_count=3, mapped=False))
+
+    assert result.ok is False
+    assert "无法映射" in result.reason
+    assert "ac-unmapped" in result.codes
+
+
+def test_issue_lint_accepts_manual_acceptance_step_as_mapping():
+    body = _make_issue(ac_count=1, mapped=False).replace(
+        "- AC1：行为 1",
+        "- AC1：行为 1 — 人工：打开页面确认空态文案",
+    )
+
+    assert lint_issue_body(body).ok is True
+
+
+def test_issue_lint_requires_regression_section_to_be_present_and_non_empty():
+    missing = _make_issue().replace("## 回归影响面\n无（仅改提示词与测试）", "")
+    empty = _make_issue(regression="")
+
+    for body in (missing, empty):
+        result = lint_issue_body(body)
+        assert result.ok is False
+        assert "回归影响面" in result.reason
+
+
+def test_issue_lint_requires_reason_when_regression_is_none():
+    bare = lint_issue_body(_make_issue(regression="无"))
+    with_reason = lint_issue_body(_make_issue(regression="无（仅改提示词与测试）"))
+
+    assert bare.ok is False
+    assert "回归影响面" in bare.reason and "理由" in bare.reason
+    assert with_reason.ok is True
+
+
+def test_issue_lint_requires_test_list_for_cross_layer_changes():
+    body = _make_issue(
+        changed_layers=("core", "services"), include_test_list=False
+    )
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "跨层必列测试清单" in result.reason
+    assert "测试文件" in result.reason
+    assert "新增用例落点" in result.reason
+
+
+def test_issue_lint_rejects_cross_layer_missing_one_layer_case():
+    body = _make_issue(changed_layers=("core", "services")).replace(
+        "- services: `tests/test_services_contract.py::test_services_regression`\n",
+        "",
+    )
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "以下层缺少回归用例映射" in result.reason
+    assert "services" in result.reason
+
+
+def test_issue_lint_rejects_cross_layer_without_new_test_location():
+    body = _make_issue(
+        changed_layers=("core", "services"), include_new_test=False
+    )
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert "跨层必列测试清单" in result.reason
+    assert "新增用例落点" in result.reason
+
+
+def test_issue_lint_accepts_cross_layer_with_per_layer_and_new_test():
+    body = _make_issue(changed_layers=("core", "services", "api", "前端"))
+
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_rejects_missing_ac_section():
+    result = lint_issue_body(_make_issue(include_ac=False))
+
+    assert result.ok is False
+    assert "验收标准" in result.reason
+
+
+def test_issue_lint_supports_numbered_and_checkbox_ac_items():
+    body = """## 验收标准 (AC)
+1. [ ] AC1：行为 1 — `tests/test_pm_docs_contract.py::test_case_1`
+2. [x] AC2：行为 2 — 人工：打开页面确认空态文案
+
+## 回归影响面
+无（仅改提示词与测试）
+"""
+
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_does_not_count_nested_mapping_as_extra_ac():
+    body = _make_issue(ac_count=5, mapped=False).replace(
+        "- AC1：行为 1",
+        "- AC1：行为 1\n  - 验证：`tests/test_pm_docs_contract.py::test_case_1`",
+    )
+    for index in range(2, 6):
+        body = body.replace(
+            f"- AC{index}：行为 {index}",
+            f"- AC{index}：行为 {index} "
+            f"`tests/test_pm_docs_contract.py::test_case_{index}`",
+        )
+
+    result = lint_issue_body(body)
+
+    assert result.ok is True, result.reason
+
+
+def test_issue_lint_accepts_web_alias_for_frontend_layer():
+    body = _make_issue(changed_layers=("core", "前端")).replace(
+        "前端: `tests/test_web_contract.py::test_web_regression`",
+        "web: `tests/test_web_contract.py::test_web_regression`",
+    )
+
+    assert lint_issue_body(body).ok is True
+
+
+def test_issue_lint_rejects_invalid_limits_and_non_text_body():
+    with pytest.raises(TypeError):
+        lint_issue_body(None)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        lint_issue_body(_make_issue(), max_ac=0)
+    with pytest.raises(ValueError):
+        lint_issue_body(_make_issue(), max_ac=6)
+
+
+def test_issue_lint_reports_all_violations_in_one_pass():
+    body = _make_issue(ac_count=6, mapped=False, regression="无")
+    result = lint_issue_body(body)
+
+    assert result.ok is False
+    assert {"ac-limit", "ac-unmapped", "regression-no-reason"} <= set(result.codes)
+
+
+def test_technical_docs_document_pm_issue_lint_contract():
+    text = _read(TECHNICAL / "ARCHITECTURE.md")
+
+    assert "src/finhub/pm/issue_lint.py" in text
+    assert "lint_issue_body" in text
+    assert "ac-limit" in text
+    assert "回归影响面" in text
+    assert (
+        "test_issue_lint_rejects_six_acs_and_requires_small_steps" in text
+    )
 
 
 def test_technical_docs_min_oos_and_transfer_fee_are_aligned():
