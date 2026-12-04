@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
+import traceback
 
 from .api.deps import get_db, get_repos
 from .config import ensure_bind_allowed, get_settings
@@ -13,11 +13,53 @@ from .logging import configure_logging
 from .services import jobs as job_service
 from .services import screening, sync, tracking
 
-log = logging.getLogger(__name__)
+SYNC_TARGETS = ("screen", "track", "overlap", "dragon", "all")
 
 
 def _print_json(payload: object) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _sync_screen(db, repos) -> dict:
+    """CLI screen：先补齐已入库日 K，再重算全市场筛选（对齐 run_job）。"""
+    live = sync.sync_live_bars(db, repos)
+    result = screening.run_screen(repos, trigger="cli")
+    if isinstance(result, dict):
+        result["live_bars"] = live
+    return result
+
+
+def _sync_track(repos) -> dict:
+    """CLI track：补齐指数权重后重建 ETF 申赎与重叠物化结果。"""
+    weights = tracking.sync_overlap_weights(repos)
+    result = tracking.rebuild_all(repos)
+    if isinstance(result, dict):
+        result["overlap_weights"] = weights
+    return result
+
+
+def _sync_overlap(repos) -> dict:
+    """CLI overlap：只同步指数权重并重建重叠矩阵。"""
+    weights = tracking.sync_overlap_weights(repos)
+    result = tracking.rebuild_overlap(repos)
+    if isinstance(result, dict):
+        result["overlap_weights"] = weights
+    return result
+
+
+def _dispatch_sync(what: str, db, repos) -> dict:
+    if what == "screen":
+        return _sync_screen(db, repos)
+    if what == "track":
+        return _sync_track(repos)
+    if what == "overlap":
+        return _sync_overlap(repos)
+    if what == "dragon":
+        return tracking.dragon_tiger_sync(repos)
+    if what == "all":
+        # sync_all 自身按 screen/track/dragon 分阶段隔离异常。
+        return sync.sync_all(db, repos)
+    raise ValueError(f"未知同步目标：{what}")
 
 
 def _sync_error(what: str, exc: BaseException) -> int:
@@ -34,13 +76,17 @@ def _sync_error(what: str, exc: BaseException) -> int:
 
 
 def _run_sync(what: str, action, *, fail_on_stage_error: bool = False) -> int:
-    """执行一个同步分支：成功打印结果，失败打印结构化错误并返回非零。"""
+    """执行一个同步分支：成功打印结果，失败打印结构化错误并返回非零。
+
+    诊断信息只写 stderr，stdout 始终是一段可直接 ``json.loads`` 的 JSON，
+    便于 systemd/定时脚本消费。``sync all`` 可选地在任一阶段失败时返回 1。
+    """
     try:
         result = action()
     except FinHubError as exc:
         return _sync_error(what, exc)
     except Exception as exc:  # noqa: BLE001 - CLI 边界必须可诊断，不泄漏裸 traceback
-        log.exception("sync %s failed", what)
+        traceback.print_exc(file=sys.stderr)
         return _sync_error(what, exc)
     _print_json(result)
     if fail_on_stage_error and isinstance(result, dict):
@@ -61,8 +107,17 @@ def main(argv: list[str] | None = None) -> int:
     p_mig.add_argument("--ashare-db", default="/srv/ashare/state/ashare.db")
     p_mig.add_argument("--ashare-www", default="/srv/ashare/www/ashare/data")
 
-    p_sync = sub.add_parser("sync")
-    p_sync.add_argument("what", choices=["screen", "track", "overlap", "dragon", "all"])
+    p_sync = sub.add_parser(
+        "sync",
+        help="同步行情/筛选/追踪数据",
+        description=(
+            "按目标同步已入库数据并重建物化结果；空库或上游无数据时输出 "
+            "JSON 错误并以非零码退出。首次导入旧库请先用 migrate 子命令。"
+        ),
+    )
+    p_sync.add_argument("what", choices=SYNC_TARGETS,
+                        help="screen=行情+筛选；track=ETF申赎+重叠；"
+                             "overlap=仅指数权重+重叠；dragon=龙虎榜；all=全部")
 
     p_job = sub.add_parser("run-job")
     p_job.add_argument("--id", type=int, required=True)
@@ -98,34 +153,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "sync":
-        if args.what == "screen":
-            def action():
-                live = sync.sync_live_bars(db, repos)
-                result = screening.run_screen(repos, trigger="cli")
-                if isinstance(result, dict):
-                    result["live_bars"] = live
-                return result
-        elif args.what == "track":
-            def action():
-                weights = tracking.sync_overlap_weights(repos)
-                result = tracking.rebuild_all(repos)
-                if isinstance(result, dict):
-                    result["overlap_weights"] = weights
-                return result
-        elif args.what == "overlap":
-            def action():
-                weights = tracking.sync_overlap_weights(repos)
-                result = tracking.rebuild_overlap(repos)
-                if isinstance(result, dict):
-                    result["overlap_weights"] = weights
-                return result
-        elif args.what == "dragon":
-            def action():
-                return tracking.dragon_tiger_sync(repos)
-        else:
-            def action():
-                return sync.sync_all(db, repos)
-        return _run_sync(args.what, action, fail_on_stage_error=args.what == "all")
+        return _run_sync(
+            args.what,
+            lambda: _dispatch_sync(args.what, db, repos),
+            fail_on_stage_error=args.what == "all",
+        )
     if args.cmd == "run-job":
         result = job_service.run_job(args.id, args.name, repos=repos, db=db, settings=settings)
         print(json.dumps(result, ensure_ascii=False))
