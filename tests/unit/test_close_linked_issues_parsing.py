@@ -6,6 +6,7 @@ import pytest
 from finhub.ci.close_linked_issues import (
     extract_candidates,
     is_not_found_error,
+    is_pr_not_found_error,
     is_unsupported_json_field,
     parse_issue_view,
     sorted_candidates,
@@ -86,20 +87,57 @@ def test_is_not_found_error_false(stderr: str) -> None:
     assert is_not_found_error(stderr) is False
 
 
-def test_pr_view_miss_is_not_found() -> None:
-    """旧版 gh 用 pr view 探测时，纯 Issue 的 GraphQL 文案不含 “not found”。"""
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "GraphQL: Could not resolve to a PullRequest with the number of 55. "
+        "(repository.pullRequest)",
+        "could not resolve to a pullrequest",
+    ],
+)
+def test_is_pr_not_found_error_true(stderr: str) -> None:
+    """只有 GraphQL 的 PullRequest not-found 文案才能证明“编号不是 PR”。"""
+    assert is_pr_not_found_error(stderr) is True
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "HTTP 404: Not Found",
+        "gh: Not Found (HTTP 404)",
+        "HTTP 401: Bad credentials",
+        "API rate limit exceeded for user ID 1",
+        "could not resolve to an issue with the number 55",
+        "",
+    ],
+)
+def test_is_pr_not_found_error_false(stderr: str) -> None:
+    """网关/代理的 HTTP 404 与鉴权/限流错误不能被当成“不是 PR”。"""
+    assert is_pr_not_found_error(stderr) is False
+
+
+def test_issue_and_pr_not_found_markers_are_not_shared() -> None:
+    """P0 回归：PR 专用的 GraphQL 文案不能混入 ``gh issue view`` 的 not-found 集合。"""
     stderr = (
-        'GraphQL: Could not resolve to a PullRequest with the number of 55. '
+        "GraphQL: Could not resolve to a PullRequest with the number of 55. "
         "(repository.pullRequest)"
     )
-    assert is_not_found_error(stderr) is True
+    assert is_pr_not_found_error(stderr) is True
+    assert is_not_found_error(stderr) is False
 
 
 def test_unknown_json_field_is_not_a_missing_issue() -> None:
     stderr = 'Unknown JSON field: "isPullRequest"'
     assert is_unsupported_json_field(stderr) is True
     assert is_not_found_error(stderr) is False
+    assert is_pr_not_found_error(stderr) is False
     assert is_unsupported_json_field("API rate limit exceeded") is False
+
+
+def test_unknown_json_field_requires_is_pull_request() -> None:
+    """别的字段拼错不是版本兼容问题，不能触发降级重试。"""
+    assert is_unsupported_json_field('Unknown JSON field: "foo"') is False
+    assert is_unsupported_json_field("Unknown JSON field: \"labels\"") is False
 
 
 def test_parse_issue_view() -> None:

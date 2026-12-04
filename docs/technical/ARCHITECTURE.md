@@ -337,18 +337,28 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
 1. `gh issue view <n> --json number,state,title,isPullRequest`
    - `isPullRequest=true` → 跳过，绝不 `close`；
    - `state != OPEN` → 跳过；
-   - 退出码非零且 stderr 属于 not found（`not found` / `could not resolve to an issue` /
-     `could not resolve to a pullrequest` / `no issue with number` / HTTP 404）→ 视为非 Issue，跳过；
-   - stderr 含 `Unknown JSON field`（GitHub-hosted runner 的 `gh` 不认识
-     `isPullRequest`，整条命令失败，JSON 里不会出现该键）→ 用
+   - 退出码非零且 stderr 属于 `gh issue view` 的 not found
+     （`not found` / `could not resolve to an issue` / `no issue with number` / HTTP 404）
+     → 视为非 Issue，跳过；
+   - stderr 同时含 `Unknown JSON field` 与 `isPullRequest`（GitHub-hosted runner
+     的 `gh` 不认识 `isPullRequest`，整条命令失败，JSON 里不会出现该键）→ 用
      `number,state,title` 重试，再用 `gh pr view <n> --json number` 区分 PR：
-     PR 存在则跳过；`could not resolve to a PullRequest` 则按普通 Issue 继续；
-     鉴权/限流/网络则记失败，不关闭（fail-closed）；
+     - `gh pr view` 成功 → 编号是 PR，跳过；
+     - stderr 仅含 GraphQL 的 `Could not resolve to a PullRequest` → 编号是普通
+       Issue，继续关闭流程；
+     - 其它失败（含 HTTP 404、401、限流、无法执行 `gh`）→ 记录失败，不关闭
+       （fail-closed），避免把网关/代理 404 当成“不是 PR”；
    - 其它非零（限流、401、网络）→ 记录失败并继续处理其余候选，最终退出码 1，
      不再静默吞掉（P1-1）。
 2. `gh issue edit <n> --remove-label in-progress`：尽力而为，失败只告警，不阻断关闭。
 3. `gh issue close <n> --comment "已随 PR #<num> 合入 main，自动关闭。"`
    - 单个失败不中断循环，全部处理完后汇总失败编号并退出 1（P1-2）。
+
+`gh issue view` 与 `gh pr view` 的 not-found 判定是两个独立函数：
+`is_not_found_error()` 只服务前者，`is_pr_not_found_error()` 只认 GraphQL 的
+`Could not resolve to a PullRequest`，不共用宽泛 marker。`is_unsupported_json_field()`
+同时校验 `Unknown JSON field` 与 `isPullRequest`，避免把其它字段拼写错误误判为
+版本兼容而降级。
 
 退出码语义（区分“有权但无权关闭”和“无法校验授权”）：
 
@@ -377,8 +387,11 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
 - `parse_pr_metadata` 严格校验 `labels` 元素（必须是字符串或含非空 `name` 的对象）
   与 `mergedBy.login` 类型；`null`/缺失 `mergedBy` 按未合入处理，其它非法类型抛
   `ValueError`，由 `_load_pr_metadata` 转为退出码 1。
-- 已知限制：`isPullRequest` 依赖较新的 GitHub CLI；字段缺失时按 `false` 处理，
-  因此 CI 应固定/升级 `gh` 版本。代码块内关键字按设计不解析，需在正文外的
+- 兼容性：`isPullRequest` 依赖较新的 GitHub CLI。新版直接返回该字段；旧版返回
+  `Unknown JSON field: "isPullRequest"` 时自动降级为 `number,state,title`，再用
+  `gh pr view` 探测编号是否为 PR——不能把“字段缺失”简单按 `false` 处理。探测的
+  not-found 只认 GraphQL `Could not resolve to a PullRequest`；HTTP 404、401、
+  限流或无法执行 `gh` 均 fail-closed。代码块内关键字按设计不解析，需在正文外的
   显式 `Closes #N` 中声明关联。
 
 ### 10.4 授权模型（PR #47 P0-3）
