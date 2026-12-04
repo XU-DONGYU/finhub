@@ -16,6 +16,20 @@
 错误码：`INVALID_ARGUMENT`(400) / `FORBIDDEN`(403) / `NOT_FOUND`(404) / `CONFLICT`(409) /
 `SOURCE_RATE_LIMITED`(429) / `SOURCE_ERROR`(502) / `DATA_UNAVAILABLE`(503) / `INTERNAL`(500)。
 
+参数校验失败（FastAPI/Pydantic `RequestValidationError`）统一由 `api/app.py` 转换为
+HTTP 400 + `INVALID_ARGUMENT`：
+
+```json
+{"ok": false, "error": {"code": "INVALID_ARGUMENT", "message": "参数校验失败：代码不能为空"}}
+```
+
+- `message` 用中文指出第一个不合法字段与可读原因，例如「代码不能为空」「页码必须大于等于 1」；
+  多个字段同时不合法时在末尾追加「（共 N 项参数不合法）」。
+- 响应不包含 Pydantic `errors()` 的原始结构（`type`/`loc`/`input`/`ctx`），也不返回
+  `detail` 字段；查询参数、路径参数、请求体与非法 JSON 都走同一处理器。
+- 业务层的 `INVALID_ARGUMENT`（如 `asset` 白名单）仍由 `FinHubError` 处理器返回
+  `message` 和可选 `detail`。
+
 ## 通用
 
 | 方法 | 路径 | 说明 |

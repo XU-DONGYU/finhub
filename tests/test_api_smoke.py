@@ -117,3 +117,48 @@ def test_unknown_asset_is_400(client):
 def test_overlap_missing_is_404(client):
     r = client.get("/api/v1/overlap/pairs?a=000300&b=000905")
     assert r.status_code in (404, 503)
+
+
+def _assert_friendly_validation_error(response):
+    """参数校验失败必须是统一信封 + 中文说明，且不泄漏 pydantic 内部结构。"""
+    assert response.status_code == 400
+    payload = response.json()
+    assert payload["ok"] is False
+    error = payload["error"]
+    assert error["code"] == "INVALID_ARGUMENT"
+    assert error["message"].startswith("参数校验失败：")
+    assert "detail" not in error
+    for leaked in ("string_too_short", "string_too_long", "greater_than_equal",
+                   "less_than_equal", "loc", "input", "ctx"):
+        assert leaked not in response.text
+
+
+def test_backtest5m_empty_code_returns_friendly_message(client):
+    r = client.post("/api/v1/backtest5m/run", json={"code": ""})
+    _assert_friendly_validation_error(r)
+    message = r.json()["error"]["message"]
+    assert "代码" in message
+    assert "不能为空" in message
+
+
+def test_query_validation_is_friendly_across_endpoints(client):
+    r = client.get("/api/v1/screener/items", params={"asset": "stock", "page": 0})
+    _assert_friendly_validation_error(r)
+    message = r.json()["error"]["message"]
+    assert "页码" in message
+    assert "大于等于 1" in message
+
+
+def test_body_validation_is_friendly_across_endpoints(client):
+    r = client.post("/api/v1/grid/analyze", json={"code": "600000", "capital": 1})
+    _assert_friendly_validation_error(r)
+    message = r.json()["error"]["message"]
+    assert "资金" in message
+    assert "大于等于 1000" in message
+
+
+def test_malformed_json_body_is_friendly(client):
+    r = client.post("/api/v1/backtest5m/run", content=b"{",
+                    headers={"Content-Type": "application/json"})
+    _assert_friendly_validation_error(r)
+    assert "JSON" in r.json()["error"]["message"]
