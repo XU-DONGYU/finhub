@@ -25,7 +25,7 @@
 | GET | `/overview` | 首页聚合 |
 | GET | `/market/quote?code=&asset=` | 实时快照（腾讯优先，fuyao/iFinD 降级） |
 | GET | `/market/bars?code=&days=&asset=` | 日 K（本地 DB） |
-| GET | `/ops/notify/preview` | 周报预览；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK` |
+| GET | `/ops/notify/preview` | 周报预览；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK`；`digest.screen_status.has_run` 区分空库与筛选后无标的（见下） |
 | POST | `/ops/notify/send` | 只向 `FINHUB_NOTIFY_WEBHOOK` 发送。请求体里的 `webhook_url` 被忽略。地址必须是 `https`，解析结果不能是回环、链路本地、私网或云元数据。未配置环境变量时返回 400。需要 `X-CSRF-Token` |
 
 ## 网格筛选
@@ -36,6 +36,11 @@
 | GET | `/screener/items` | `asset=stock|etf|cb|us_etf`、`only_pass=true`、`q`、`sort`、`order`、`page`、`page_size`、`min_score` |
 | GET | `/screener/items/{asset}/{code}` | 详情 + 250 日序列 |
 | GET | `/screener/export` | 同列表参数，返回 CSV（UTF-8 BOM） |
+
+`/screener/assets` 与 `/screener/items` 额外返回 `has_run`：`false` 表示还没有成功完成过筛选
+（`initdb` 后的空库），`true` 表示至少有一次成功 run，此时 Top 0 才表示「筛选后没有标的通过」。
+周报的 `digest.screen_status.has_run` 同口径；旧库缺 `screen_run` 表或 `started_at` 为空时降级为
+`false`，不会让预览/发送失败。
 
 排序字段：`score/code/name/close/change_pct/vol_ann/atr_pct/amp20/adf_p/hurst/half_life/adx/ch_width/crossings/slope_ann/avg_amount/turnover/limit_ratio/suspend_ratio`，
 可转债额外 `premium_rate/pure_bond_premium/double_low/remain_years/issue_scale/rating_rank/redeem_progress/ytm/cb_price`。
@@ -88,6 +93,10 @@
 {"ok":true,"data":{"codes":[{"code":"sz.002541","name":"sz.002541","start":"2024-08-12","end":"2026-11-25","bars_5m":25712,"bars_daily":596}],"defaults":{...},"cache_available":true}}
 ```
 
+缓存缺失或没有达到 `min_bars_5m=2000` 的标的时，`codes=[]`、HTTP 仍为 200，
+`cache_available=false` 且 `message` 说明原因。空 `codes` 只表示本地缓存为空，不表示
+「市场上没有可回测标的」；该接口只读缓存，不会触发下载或补数。
+
 ### `POST /backtest5m/run`
 
 单次 5 分钟回测；网格区间与 ATR 只用测试窗开始日之前的日线（无未来函数），
@@ -106,7 +115,7 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 
 ### `POST /backtest5m/ensure`
 
-为独立回测补缓存（应用层编排；`backtest5m` 包本身仍只读）。默认补最近 3 年
+显式补缓存接口（应用层编排；`backtest5m` 包本身仍只读）。默认补最近 3 年
 5 分钟 + 2015 年以来日线，BaoStock 优先、腾讯兜底：
 
 ```json
@@ -114,7 +123,8 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 ```
 
 返回 `{code,bars_5m,bars_daily,start,end}`；之后 `/run` 可直接读取缓存。
-未缓存标的在独立回测页首次运行时，前端会自动调用该接口并显示“补数中”。
+该接口**不会**被独立回测页或 CLI 自动调用；页面/`/run` 在缓存缺失时直接失败并
+列出已有缓存代码，由运维显式决定是否补数。对应地，`/run` 不会自动下载。
 
 ### `POST /backtest5m/plateau`
 

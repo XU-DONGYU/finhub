@@ -334,11 +334,12 @@ function shell() {
 }
 
 function normalizeAssetsResponse(data) {
-  if (!isObj(data)) return { assets: [], as_of: null, run_id: null };
+  if (!isObj(data)) return { assets: [], as_of: null, run_id: null, has_run: false };
   return {
     assets: arr(data.assets),
     as_of: data.as_of || null,
     run_id: data.run_id != null ? data.run_id : null,
+    has_run: data.has_run === true,
   };
 }
 
@@ -686,7 +687,11 @@ export function mount(root, ctx) {
     }
     const rows = arr(state.data.items || state.data.rows);
     if (!rows.length) {
-      tableEl.innerHTML = stateEmpty('没有符合条件的标的', '试试关闭「只看通过」、清空搜索词或降低最低分。', emptyActions());
+      // 空库与「筛选后无标的通过」是两种状态：不能把 initdb 后的 Top 0 说成没有合格标的。
+      const hasRun = state.data.has_run === true || state.data.run_id != null;
+      tableEl.innerHTML = hasRun
+        ? stateEmpty('没有符合条件的标的', '本轮筛选已执行，但没有标的通过当前条件。试试关闭「只看通过」、清空搜索词或降低最低分。', emptyActions())
+        : stateEmpty('尚未执行筛选', '当前数据库还没有筛选结果，这不等于「市场上没有合格标的」。请先运行一次筛选，再回来查看。', [{ label: '重新加载', action: 'retry-items' }]);
       renderPager();
       return;
     }

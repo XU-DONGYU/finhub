@@ -24,15 +24,8 @@ import {
 import { backtestEquityChart, heatmap } from '../charts.js';
 import { installMemory, memoryFor, saveValue } from '../memory.js';
 
-const DATA_NOTE = '5 分钟数据优先读本地缓存（data/intraday.sqlite3）；缺失时由应用层补数，provider 链为 BaoStock 长历史 → 东方财富（约 31 个交易日）→ 腾讯（约 320 根），日线用于计算网格区间与 ATR（无未来函数）。';
+const DATA_NOTE = '5 分钟数据只读本地缓存（data/intraday.sqlite3）；缓存里没有该代码时回测直接失败并列出已缓存代码，不会在首次运行时自动联网补数。日线用于计算网格区间与 ATR（无未来函数）。';
 const FEATURE_NOTE = '涨跌停阈值用于跳过开盘即封板、无法成交的 5 分钟 bar（0 = 关闭）；绩效报告默认 auto（优先 quantstats，未安装或生成失败时自动回退内置自包含引擎）；参数搜索在样本内用 TPE（optuna 缺失时退化为网格穷举）选参，再到样本外验证；参数高原可选穷举（热力图完整）或 TPE（更快但热力图稀疏）。以上均为历史回测结果，不代表未来收益，也不构成任何投资建议。';
-const CACHE_MISS_RE = /缓存(中|里)?没有|缓存不存在|没有可用.*5 分钟|5 分钟历史只有|bar 数不足|不足\s*2000\s*根/;
-
-function isCacheMiss(error) {
-  const message = String((error && error.message) || '');
-  return !!error && (error.status === 400 || !error.status) && CACHE_MISS_RE.test(message);
-}
-
 const LONG_CODES = new Set(['600000', '601398', '002026', '002541', '300888']);
 
 const DEFAULTS = {
@@ -527,7 +520,7 @@ function limitationList(data) {
     : arr(summary.limitations).length ? arr(summary.limitations)
       : arr(data.limitations);
   const fallback = [
-    '5 分钟数据优先读本地 intraday.sqlite3 缓存；缺失时补数链为 BaoStock 长历史 → 东方财富（约 31 个交易日）→ 腾讯（约 320 根），长历史通常仅 600000 / 601398 / 002026 / 002541 / 300888 覆盖。',
+    '5 分钟数据只读本地 intraday.sqlite3 缓存；未缓存代码会直接失败并提示已缓存代码，不会自动联网补数。长历史通常仅 600000 / 601398 / 002026 / 002541 / 300888 覆盖。',
     '网格区间与 ATR 只用每个窗口开始日之前的日线计算（无未来函数）；5 分钟 K 线用于事件驱动撮合，最终盲测段不参与选参。',
     '撮合按 5 分钟 bar 判定触线，涨跌停阈值用于跳过开盘即封板、无法成交的 bar（0 = 关闭）。',
     '回测含双边佣金、最低佣金、卖出印花税与滑点；历史回测不代表未来收益，5 分钟撮合与实盘成交仍有差异。',
@@ -1507,7 +1500,7 @@ export function mount(root, ctx) {
       const status = state.plateau.error.status;
       const hint = status === 404
         ? '接口返回 404，请确认后端 api/v1/backtest5m/plateau 已挂载。'
-        : '5分钟历史不足/长历史拉取失败，请稍后重试或补充缓存。';
+        : '5 分钟历史不足或缓存缺少该标的；请先离线补充缓存，页面不会自动下载。';
       plateauResultEl.innerHTML = stateError(state.plateau.error, 'bt-plateau', '参数高原计算失败', hint);
       return;
     }
@@ -1718,21 +1711,7 @@ export function mount(root, ctx) {
     runSubmit.textContent = '回测中…';
     renderRunResult();
     try {
-      let data;
-      try {
-        data = (await api.backtest5mRun(payload, { signal: ctx.signal })).data;
-      } catch (error) {
-        if (!isCacheMiss(error)) throw error;
-        // 独立回测模块只读缓存；未缓存标的先由应用层 /ensure 通过 BaoStock 补数。
-        state.run.notice = '本地缓存没有 ' + payload.code + '，正在通过 BaoStock 拉取 5 分钟长历史…';
-        runSubmit.textContent = '补数中…';
-        renderRunResult();
-        await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
-        if (seq !== state.run.seq) return;
-        state.run.notice = '历史已补齐，正在逐笔回测…';
-        renderRunResult();
-        data = (await api.backtest5mRun(payload, { signal: ctx.signal })).data;
-      }
+      const data = (await api.backtest5mRun(payload, { signal: ctx.signal })).data;
       if (seq !== state.run.seq) return;
       state.run.data = isObj(data) ? data : {};
       state.run.error = null;
@@ -1777,21 +1756,10 @@ export function mount(root, ctx) {
       try {
         data = (await api.backtest5mPlateau(payload, { signal: ctx.signal })).data;
       } catch (error) {
-        if (isCacheMiss(error)) {
-          plateauResultEl.innerHTML = stateLoading(
-            '本地缓存没有 ' + esc(payload.code) + ' 的长历史，正在通过 BaoStock 自动补数…',
-            'cards',
-          );
-          await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
-          if (seq !== state.plateau.seq) return;
-          plateauResultEl.innerHTML = stateLoading('历史补数完成，正在扫描参数高原…', 'cards');
-          data = (await api.backtest5mPlateau(payload, { signal: ctx.signal })).data;
-        } else {
-          const adapted = adaptMinOos(payload, error, 'bt-min-oos');
-          if (!adapted) throw error;
-          state.plateau.payload = adapted;
-          data = (await api.backtest5mPlateau(adapted, { signal: ctx.signal })).data;
-        }
+        const adapted = adaptMinOos(payload, error, 'bt-min-oos');
+        if (!adapted) throw error;
+        state.plateau.payload = adapted;
+        data = (await api.backtest5mPlateau(adapted, { signal: ctx.signal })).data;
       }
       if (seq !== state.plateau.seq) return;
       state.plateau.data = isObj(data) ? data : {};
@@ -1866,21 +1834,10 @@ export function mount(root, ctx) {
       try {
         data = (await api.backtest5mOptimize(payload, { signal: ctx.signal })).data;
       } catch (error) {
-        if (isCacheMiss(error)) {
-          optimizeResultEl.innerHTML = stateLoading(
-            '本地缓存没有 ' + esc(payload.code) + ' 的长历史，正在通过 BaoStock 自动补数…',
-            'cards',
-          );
-          await api.backtest5mEnsure({ code: payload.code, start: payload.start || null }, { signal: ctx.signal });
-          if (seq !== state.optimize.seq) return;
-          optimizeResultEl.innerHTML = stateLoading('历史补数完成，正在运行 TPE 参数搜索…', 'cards');
-          data = (await api.backtest5mOptimize(payload, { signal: ctx.signal })).data;
-        } else {
-          const adapted = adaptMinOos(payload, error, 'bt-opt-min-oos');
-          if (!adapted) throw error;
-          state.optimize.payload = adapted;
-          data = (await api.backtest5mOptimize(adapted, { signal: ctx.signal })).data;
-        }
+        const adapted = adaptMinOos(payload, error, 'bt-opt-min-oos');
+        if (!adapted) throw error;
+        state.optimize.payload = adapted;
+        data = (await api.backtest5mOptimize(adapted, { signal: ctx.signal })).data;
       }
       if (seq !== state.optimize.seq) return;
       state.optimize.data = isObj(data) ? data : {};

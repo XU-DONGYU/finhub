@@ -264,7 +264,10 @@ def test_new_css_classes_exist_and_do_not_overflow():
 
 def test_page_copy_mentions_new_capabilities_without_promising_returns():
     page = _read(PAGE)
-    assert "BaoStock" in page and "东方财富（约 31 个交易日）" in page and "腾讯（约 320 根）" in page
+    # #29：页面只读本地缓存，不再承诺首次运行自动补数
+    assert "只读本地缓存" in page
+    assert "不会在首次运行时自动联网补数" in page
+    assert "backtest5mEnsure" not in page
     assert "涨跌停过滤" in page or "涨跌停阈值" in page
     assert "绩效 HTML 报告" in page or "生成绩效报告" in page
     assert "TPE" in page and "optuna" in page

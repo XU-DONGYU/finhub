@@ -145,6 +145,20 @@ def test_backtest_page_is_independent_and_uses_contract():
     assert "export function mount" in page
 
 
+def test_screener_empty_state_distinguishes_never_screened():
+    """空库（initdb 后未筛选）不能渲染成「没有符合条件的标的」。"""
+    page = _read(PAGES / "screener.js")
+    assert "has_run" in page, "screener.js 需要消费后端筛选运行状态 has_run"
+    assert "尚未执行筛选" in page
+    assert "没有符合条件的标的" in page
+    assert "state.data.has_run === true" in page
+    assert "这不等于「市场上没有合格标的」" in page
+    # 后端 items 契约必须提供 has_run，前端才可能区分两种空态
+    router = _read(Path(__file__).resolve().parents[1] / "src" / "finhub" / "api"
+                   / "routers" / "screener.py")
+    assert '"has_run": bool(state.get("run_id"))' in router
+
+
 def test_backtest_page_price_limit_report_and_tpe():
     """本轮新增能力的前端接线：涨跌停阈值 / 绩效报告 / TPE 参数搜索。"""
     page = _read(PAGES / "backtest.js")
@@ -180,9 +194,11 @@ def test_backtest_page_price_limit_report_and_tpe():
                   "baseline_grid", "matched_tpe_best", "n_trials", "sampler", "seed"):
         assert label in page, f"backtest.js 缺少参数搜索字段/文案：{label}"
 
-    # 数据链与限制文案更新，且不承诺收益
-    for label in ("BaoStock", "东方财富", "腾讯", "31 个交易日", "涨跌停", "optuna", "不代表未来收益"):
+    # 数据链与限制文案更新，且不承诺收益；#29 后不再承诺自动补数
+    for label in ("只读本地缓存", "不会在首次运行时自动联网补数", "涨跌停", "optuna",
+                  "不代表未来收益"):
         assert label in page, f"backtest.js 缺少说明文案：{label}"
+    assert "backtest5mEnsure" not in page
 
 
 def test_backtest_plateau_sampler_and_report_auto_defaults():
@@ -274,8 +290,8 @@ def test_grid_page_embedded_5m_backtest():
 def test_plateau_error_copy_no_baostock_disabled_wording():
     web_text = "\n".join(_read(path) for path in _all_text_files())
     assert "服务器未启用 BaoStock" not in web_text
-    assert "5分钟历史不足/长历史拉取失败，请稍后重试或补充缓存" in web_text, \
-        "参数高原错误提示应说明 5 分钟历史不足 / 长历史拉取失败"
+    assert "缓存缺少该标的" in web_text, "参数高原错误提示应说明缓存缺失"
+    assert "页面不会自动下载" in web_text, "错误提示不得承诺自动补数"
     assert "补充" in web_text and "缓存" in web_text
 
 

@@ -136,6 +136,13 @@ finhub/
   CLI 的所有子命令在分发前统一调用 `get_db()`（内部执行一次 `db.init()`），`serve` 的 FastAPI
   lifespan 还会再走同一条 `get_db().init()` 路径，因此 `initdb`、`weekly-notify`、`serve` 的
   可运行性都依赖打包内的 schema.sql。
+- 空态语义以 Run Ledger 为准：`ScreenRepository.latest_success_run()` 读取 `screen_run`
+  中最近一次 `status='success'` 且 `started_at` 非空的记录。周报的
+  `screen_status.has_run` 与筛选页的 `has_run` 都由它决定：
+  - 没有成功 run（刚 `initdb`）→ 周报写「尚未执行筛选」；筛选页写「尚未执行筛选」，不写「没有符合条件的标的」；
+  - 有成功 run 但 Top 0 → 才写「暂无通过筛选的标的」/「没有符合条件的标的」。
+  旧库缺 `screen_run` 表或 `started_at` 为空时该方法返回 `None`，调用方降级为空库语义，
+  不让周报预览或发送整体失败。读周报/列表不会为了「补齐状态」而写入新的 run。
 - API 单位：为兼容旧 screener 契约，`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
 - 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。

@@ -106,8 +106,9 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 可把 `FINHUB_INTRADAY_CACHE` 指向已有缓存文件；否则 `/options` 返回空列表，
 `/run` 会返回“缓存不存在”的错误。**
 
-未缓存标的只有在 `/grid/plateau` 首次成功拉取 BaoStock 后才会出现在本模块的
-`/options` 中；直接在独立回测页输入未缓存代码会因 bar 数不足被拒绝。
+未缓存标的只有在 `/grid/plateau` 或显式运维接口 `/backtest5m/ensure` 成功拉取
+BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测页输入未缓存代码会因
+缓存缺失/bar 数不足被拒绝，页面与 `/run` 都不会自动下载或补数。
 
 ---
 

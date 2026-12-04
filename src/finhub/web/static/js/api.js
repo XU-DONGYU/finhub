@@ -228,9 +228,6 @@ export const api = {
     return post('backtest5m/run', payload, { timeoutMs: 180000, ...options });
   },
 
-  backtest5mEnsure(payload, options) {
-    return post('backtest5m/ensure', payload, { timeoutMs: 300000, ...options });
-  },
 
   backtest5mPlateau(payload, options) {
     return post('backtest5m/plateau', payload, { timeoutMs: 900000, ...options });
