@@ -127,6 +127,18 @@ def test_retry_after_is_capped_and_jittered():
     assert sleeps == [MAX_DELAY + 0.5]
 
 
+def test_429_without_retry_after_uses_exponential_backoff():
+    """429 没有 Retry-After 时与 5xx 一样按 1/2/4/8s 退避。"""
+    session = _RecordingSession([_Response(429) for _ in range(MAX_ATTEMPTS)])
+    sleeps: list[float] = []
+
+    response = _post(session, sleeps=sleeps)
+
+    assert response.status_code == 429
+    assert len(session.calls) == MAX_ATTEMPTS
+    assert sleeps == [1.0, 2.0, 4.0, 8.0]
+
+
 def test_max_five_attempts_even_if_caller_asks_more():
     session = _RecordingSession([_Response(503) for _ in range(8)])
     sleeps: list[float] = []

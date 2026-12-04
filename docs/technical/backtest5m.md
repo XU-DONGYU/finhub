@@ -35,7 +35,9 @@ finhub/backtest5m/
 测试：`tests/test_backtest5m_data.py`、`test_backtest5m_engine.py`、
 `test_backtest5m_metrics.py`、`test_backtest5m_service.py`、
 `test_backtest5m_router.py`、`test_backtest5m_rules.py`（A 股规则黄金用例）、
-`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`（离线，使用临时 SQLite）。
+`test_backtest5m_limit_pct.py`（板块涨跌停推导）、`test_config_defaults.py`（默认值）、
+`test_fees.py`（过户费口径）、`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`
+（离线，使用临时 SQLite）。
 
 ---
 
@@ -183,7 +185,7 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 | `window_days` | 126 | 单窗口长度（约 6 个月） |
 | `in_sample_ratio` | 0.70 | 前 70% 样本内选参，后 30% 样本外验证 |
 | `final_blind_days` | 63 | 最后约 3 个月完全留作盲测 |
-| `min_oos_days` | 252 | 样本外累计覆盖至少约 12 个月 |
+| `min_oos_days` | 30 | 样本外累计覆盖至少 30 个交易日（约 6 周）；可按数据量调整 |
 | `k_start/k_end/k_step` | 0.5 / 1.5 / 0.05 | 21 个 K 扫描点 |
 | `stop_losses` | `[0, 3, 5, 8]` | 破网止损（%，0 表示不止损） |
 | `primary_metric` | `total_return_pct` | 选参主指标；可选 `realized_annual_pct`、`sharpe`、`calmar`、`max_drawdown_pct` 等；`annual_pct` 会映射为 `total_annual_pct` |
@@ -232,7 +234,7 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 数据不足时返回明确错误，例如：
 
 - `5 分钟历史仅 320 根，至少需要 2000 根`；
-- `样本外覆盖不足：需要 252 个交易日，实际 ...`；
+- `样本外覆盖不足：需要 30 个交易日，实际 ...`；
 - `窗口开始前的日线只有 N 根，至少需要 20 根`。
 
 ---
@@ -264,7 +266,7 @@ curl http://127.0.0.1:8200/api/v1/backtest5m/options
       "plateau": {
         "k_start": 0.5, "k_end": 1.5, "k_step": 0.05,
         "stop_losses": [0, 3, 5, 8], "window_days": 126,
-        "in_sample_ratio": 0.7, "final_blind_days": 63, "min_oos_days": 252,
+        "in_sample_ratio": 0.7, "final_blind_days": 63, "min_oos_days": 30,
         "primary_metric": "total_return_pct"
       }
     },
@@ -366,7 +368,7 @@ curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/plateau \
   -H 'Content-Type: application/json' \
   -d '{"code":"600000","capital":100000,"k_start":0.5,"k_end":1.5,
        "k_step":0.05,"stop_losses":[0,3,5,8],"window_days":126,
-       "in_sample_ratio":0.7,"final_blind_days":63,"min_oos_days":252,
+       "in_sample_ratio":0.7,"final_blind_days":63,"min_oos_days":30,
        "primary_metric":"total_return_pct"}'
 
 # 快速模式：TPE 采样（21×4 网格约省 70% 回测次数，热力图稀疏）
@@ -375,7 +377,7 @@ curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/plateau \
   -d '{"code":"600000","k_start":0.5,"k_end":1.5,"k_step":0.05,
        "stop_losses":[0,3,5,8],"sampler":"tpe","n_trials":24,"seed":42,
        "startup_trials":8,"window_days":126,"in_sample_ratio":0.7,
-       "final_blind_days":63,"min_oos_days":252}'
+       "final_blind_days":63,"min_oos_days":30}'
 ```
 
 响应 `data` 顶层：`context, config, k_values, stop_losses, in_sample_days,
@@ -409,7 +411,7 @@ oos_days, folds, cells, parameter_stability, locked, summary, data_snapshot`。
 curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/optimize \
   -H 'Content-Type: application/json' \
   -d '{"code":"600000","k_start":0.5,"k_end":1.5,"k_step":0.05,
-       "stop_losses":[0,3,5,8],"in_sample_ratio":0.7,"min_oos_days":126,
+       "stop_losses":[0,3,5,8],"in_sample_ratio":0.7,"min_oos_days":30,
        "n_trials":40,"seed":42,"sampler":"tpe","primary_metric":"total_return_pct"}'
 ```
 
@@ -514,7 +516,7 @@ python -m pytest tests -q
 | 参数高原 `002541` | 25,392 根 5m | 约 13.1 s |
 
 云服务器实测（2026-11-26，`600000`，26,592 根 5m / 554 日；21 K × 4 止损、10 窗口、
-`min_oos_days=252`、63 天盲测）：
+`min_oos_days=252`（历史实测参数；当前默认 `30`）、63 天盲测）：
 
 | 扫描方式 | 回测次数 | 覆盖 cells | 墙钟耗时 | 锁定参数 |
 |---|---:|---:|---:|---|
@@ -547,8 +549,10 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
    涨跌停仅识别「一字板」（`high == low` 且相对前收达阈值；未指定阈值时按标的板块
    自动取 9.9% / 19.9% / 29.9%，显式 0 关闭），
    盘中触及后打开的封板/开板不建模。
-6. **费用固定**：佣金率、最低佣金、印花税、滑点均为用户输入常量；实际券商的过户费
-   （沪市万 0.1，ETF 免）、规费等未建模，跨 2023-08-28 之前的历史区间会低估印花税。
+6. **费用口径**：佣金率、最低佣金、印花税、滑点均为用户输入常量；过户费由
+   `transfer_fee_pct` 显式控制（沪深股票默认单边 `0.001%`，ETF/可转债 `0.0%`），
+   买入、卖出各计一次；显式传 `transfer_fee_pct=0` 可关闭。规费、经手费等未建模；
+   跨 2023-08-28 之前的历史区间会低估印花税。
 7. **参数高原的统计意义有限**：默认只有 9 个滚动窗口、342 天样本外，
    且窗口互相重叠（步长 38 天），`plateau_score` 不是收益保证；
    锁定参数只是历史样本上的众数，盲测只评估一次。
@@ -577,5 +581,23 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 - 新增 A 股规则黄金用例与 `scripts/crosscheck_rules.py`，
   并把 RQAlpha 对齐步骤记录在 `docs/RQALPHA-CHECKLIST.md`。
 
-## 2026-12-03 口径对齐
-- `PlateauRequest.min_oos_days` 与 `OptimizeRequest.min_oos_days` 默认值已与 `service.DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS` 对齐为 `30` 个交易日。
+## 验收证据（可复跑）
+
+| 口径 | 测试用例 |
+|---|---|
+| 未指定 `price_limit_pct` 时按板块推导（主板 / 创业板 / 科创板 / ETF / 可转债 / 北交所） | `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board` |
+| 板块未知时降级为主板 `9.9%`，不关闭规则 | `tests/test_backtest5m_limit_pct.py::test_unknown_board_falls_back_to_main_board` |
+| ST 无法仅凭代码识别，需显式 `price_limit_pct=5.0` | `tests/test_backtest5m_limit_pct.py::test_st_limit_requires_explicit_override` |
+| 显式 `0` 关闭涨跌停，不被板块默认值覆盖 | `tests/test_backtest5m_limit_pct.py::test_explicit_zero_disables_limit_even_for_growth_board` |
+| 默认 `min_oos_days=30` 且可覆盖 | `tests/test_config_defaults.py::test_min_oos_days_default_30`、`::test_min_oos_days_can_be_overridden` |
+| 过户费单边 `0.001%`、买卖各计一次 | `tests/test_fees.py::test_transfer_fee_single_side`、`::test_transfer_fee_is_not_charged_on_stamp_tax` |
+| 429 / 5xx / 超时退避与 `Retry-After` 上限 | `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered`、`::test_429_without_retry_after_uses_exponential_backoff` |
+| T+1、一字板、停牌、滑点与止损 | `tests/test_backtest5m_rules.py`（README 与 API_SPEC 的映射表） |
+
+## 口径对齐（2026-12-04 复核）
+
+- `PlateauRequest.min_oos_days` / `OptimizeRequest.min_oos_days` 与
+  `service.DEFAULT_PLATEAU_PARAMS` / `DEFAULT_OPTIMIZE_PARAMS` 统一为 `30` 个交易日；
+- 本文与 `API_SPEC.md` 的示例已把过时的 `252` / `126` 改为 `30`；
+- 性能表中的 `min_oos_days=252` 是当时实测参数，不代表当前默认值；
+- 过户费以 `transfer_fee_pct` 为每边费率，默认口径见 §9.6 与 `TECHNICAL-MANUAL.md`。

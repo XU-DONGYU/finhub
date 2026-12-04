@@ -214,7 +214,9 @@ finhub/
 「关闭规则」的合法语义。`price_limit_pct` 缺省为 `None`，service 按标的代码调用
 `_instrument_trade_rules()` 推导真实板块阈值（主板/普通 ETF 9.9%、创业板/科创板/
 科创 ETF/可转债 19.9%、北交所 29.9%），并回填到响应的 `context/config`；显式传
-`0` 仍关闭涨跌停判断。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
+`0` 仍关闭涨跌停判断。ST 无法仅凭代码前缀识别，默认按主板 `9.9`，需要时显式传
+`5.0`；未知板块同样降级为主板 `9.9`，不会静默关闭规则。`backtest5m` 仍只依赖自身包，
+不 import `core/services/sources/web`。
 
 5 分钟回测的进程内任务边界：`api/routers/backtest.py::_ENSURE_LOCK` 保证
 `POST /backtest5m/ensure` 同一时刻只跑一个补数任务，重复请求返回 400
@@ -312,6 +314,22 @@ finhub/
   覆盖关联 Issue 解析、`gh` 失败分类与部分失败退出码；`tests/scripts/test_close_linked_issues.py`
   覆盖 workflow 接线、owner/标签授权护栏、授权退出码矩阵与 7 个端到端场景；`tests/frontend/test_workflow_yaml.py`
   静态校验工作流最小权限与同仓库 head 门禁。工作流文件本身受保护，需维护者审批后修改。
+
+### 9.1 5 分钟回测关键口径的测试锚点
+
+| 口径 | 测试用例 |
+|---|---|
+| 未指定 `price_limit_pct` 时按板块推导 | `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board` |
+| 未知板块降级为主板 9.9% | `tests/test_backtest5m_limit_pct.py::test_unknown_board_falls_back_to_main_board` |
+| ST 显式覆盖为 5.0% | `tests/test_backtest5m_limit_pct.py::test_st_limit_requires_explicit_override` |
+| 显式 0 关闭涨跌停 | `tests/test_backtest5m_limit_pct.py::test_explicit_zero_disables_limit_even_for_growth_board` |
+| 默认 `min_oos_days=30` | `tests/test_config_defaults.py::test_min_oos_days_default_30` |
+| 过户费单边 0.001% | `tests/test_fees.py::test_transfer_fee_single_side` |
+| 429/5xx/超时退避 | `tests/unit/test_backoff.py::test_retry_matrix`、`::test_retry_after_is_capped_and_jittered` |
+| T+1 / 一字板 / 停牌 / 滑点 / 止损 | `tests/test_backtest5m_rules.py`（用例名见 `API_SPEC.md` 映射表） |
+
+ROADMAP 的「已完成」项、`BACKLOG.md` 的「已合入项」都必须引用上表或等价测试；
+只有文档、没有可复跑证据的条目不得勾选完成。
 
 ## 10. CI 辅助：PR 合并后关闭关联 Issue
 
