@@ -294,6 +294,34 @@ finhub/
 - 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。
 - 旧服务（grid / screener / ashare）保留不动，作为回滚路径。
 
+### 8.1 CLI 同步与任务命令
+
+`python -m finhub.cli sync <what>` 的 `<what>` 为 `screen|track|overlap|dragon|all`，
+与 `services/jobs.py::JOBS` 对齐，且只调用 `services/sync.py`、`screening.py`、
+`tracking.py` 中当前存在的函数：
+
+| `what` | 调用链 |
+|---|---|
+| `screen` | `sync.sync_live_bars(db, repos)` → `screening.run_screen(repos, trigger="cli")`，结果附 `live_bars` |
+| `track` | `tracking.sync_overlap_weights(repos)` → `tracking.rebuild_all(repos)`，结果附 `overlap_weights` |
+| `overlap` | `tracking.sync_overlap_weights(repos)` → `tracking.rebuild_overlap(repos)`，结果附 `overlap_weights` |
+| `dragon` | `tracking.dragon_tiger_sync(repos)` |
+| `all` | `sync.sync_all(db, repos)`；内部按 screen / track / dragon 分阶段隔离异常 |
+
+`sync` 不再接受旧库参数 `--screener-db` / `--ashare-db` / `--ashare-www`；
+旧 screener / ashare 数据迁移仍走 `migrate` 子命令，其同名参数保留。
+分支成功时 stdout 输出该分支结果 JSON；领域异常（如 `SourceError`、
+`DataUnavailableError`）输出
+`{"ok": false, "command": "sync", "what": "<what>", "error": {"code": ..., "message": ..., "detail": ...}}`
+并以退出码 1 结束，其它异常映射为 `INTERNAL_ERROR`，CLI 边界不再泄漏裸
+`AttributeError` / `TypeError`。`sync all` 在任一阶段返回 `error` 时仍输出
+各阶段摘要，但退出码为 1，便于 systemd 定时器发现部分失败。
+
+`python -m finhub.cli run-job --id <id> --name <name>` 供 Web 后台任务进程调用，
+`--id` 与 `--name` 均必填，`name` 必须是 `JOBS` 之一；返回
+`{"ok": true, "result": ...}` 或 `{"ok": false, "error": ...}`，失败时退出码 1。
+相关回归用例在 `tests/test_cli_sync.py`。
+
 ## 9. 验收
 
 - `pytest -q` 全绿（离线，不访问真实网络）。

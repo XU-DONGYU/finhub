@@ -29,6 +29,7 @@ cd /srv/finhub
 set -a; . /etc/finhub/finhub.env; set +a
 .venv/bin/python -m finhub.cli sync screen
 .venv/bin/python -m finhub.cli sync track
+.venv/bin/python -m finhub.cli sync overlap
 .venv/bin/python -m finhub.cli sync dragon
 .venv/bin/python -m finhub.cli sync all
 .venv/bin/python -m finhub.cli backup

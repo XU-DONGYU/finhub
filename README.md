@@ -57,6 +57,7 @@ python -m venv .venv
 ```bash
 .venv/bin/python -m finhub.cli sync screen   # 增量日K → 重算筛选
 .venv/bin/python -m finhub.cli sync track    # 增量份额/净值/权重 → 重建信号
+.venv/bin/python -m finhub.cli sync overlap  # 指数权重 → 重建重叠矩阵
 .venv/bin/python -m finhub.cli sync dragon   # 龙虎榜
 .venv/bin/python -m finhub.cli sync all
 .venv/bin/python -m finhub.cli backup
