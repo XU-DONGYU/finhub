@@ -1,0 +1,298 @@
+"""PR 合入 main 后关闭关联 Issue 的可测试实现。
+
+该模块把原先塞在 GitHub Actions YAML 里的内联 Python 抽出来，供
+``scripts/close_linked_issues.py`` 与 ``.github/workflows``（由维护者接线）复用。
+它只依赖标准库，属于工程基建，不在 ``api -> services -> core -> parsing/sources -> db``
+运行时依赖链上。
+
+候选 Issue 的解析规则（与 ``docs/technical/ARCHITECTURE.md`` §10 保持一致）：
+
+* 分支名只认 ``issue-<id>`` / ``<prefix>/issue-<id>``，且 ``<id>`` 后必须是
+  ``-``、``_``、``/`` 或字符串结尾；``hotfix-issue-99`` 不会被误匹配。
+* 标题/正文只认 ``close/closes/closed``、``fix/fixes/fixed``、
+  ``resolve/resolves/resolved`` 后紧跟的 ``#<id>``，支持
+  ``Closes #1, fixes #2``、``fixes: #3``、``closes #1, #2``。
+* 代码块（``` / ~~~ 围栏）与行内代码里的关键字不解析，避免示例文本误关 Issue。
+* 不再解析标题末尾的 ``(#38)``：GitHub squash-merge 会把 PR 自身编号放在这里，
+  解析它会把 PR 当成 Issue。
+
+对 ``gh`` 失败的处理：
+
+* ``not found`` 类错误视为“不是 Issue”，跳过；
+* 限流、鉴权、网络等其它错误会让最终退出码为 1，避免静默漏关；
+* 单个 Issue 关闭失败不会中断后续 Issue，最后统一返回非零。
+
+已知限制：``gh issue view`` 的 ``isPullRequest`` 字段需要较新的 GitHub CLI；
+若字段缺失则按 ``false`` 处理，此时仍依赖 Issue 编号空间语义，建议在 CI 中
+固定 ``gh`` 版本或升级到支持该字段的版本。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import Callable, Iterable, Mapping, Sequence
+
+# ``issue-42`` / ``feat/issue-42-fix`` 可匹配；``hotfix-issue-99`` 不匹配。
+_BRANCH_ISSUE_RE = re.compile(
+    r"(?:^|/)issue-(\d+)(?=$|[-_/])",
+    re.IGNORECASE,
+)
+
+# 关键字后允许可选的冒号；只消费紧邻的 #N 列表，避免把正文里无关的 #N 全部关闭。
+_KEYWORD_ISSUES_RE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*"
+    r"(#\d+(?:\s*(?:,|&|and)\s*#\d+)*)",
+    re.IGNORECASE,
+)
+_ISSUE_NUMBER_RE = re.compile(r"#(\d+)")
+_FENCE_PAIR_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
+_UNCLOSED_FENCE_RE = re.compile(r"(?ms)^[ \t]*(?:```|~~~).*$")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+
+# ``gh`` 在 Issue 不存在时的常见输出。全部转小写后做包含匹配。
+_NOT_FOUND_MARKERS = (
+    "not found",
+    "could not resolve to an issue",
+    "no issue with number",
+    "http 404",
+    "http: 404",
+)
+
+_OUTPUT = Callable[[str], None]
+_Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+@dataclass(frozen=True)
+class IssueView:
+    """``gh issue view`` 返回的最小字段集。"""
+
+    number: str
+    state: str
+    title: str
+    is_pull_request: bool
+
+
+def _canonical_number(raw: str) -> str:
+    """去掉前导零，保证 ``#007`` 与 ``#7`` 不会重复处理。"""
+    return str(int(raw))
+
+
+def _strip_code_blocks(text: str) -> str:
+    """移除 Markdown 围栏代码块、未闭合围栏与行内代码。
+
+    QA 用例要求 `` ```closes #9``` `` 不产生候选；这里先把成对围栏替换为空格，
+    再把未闭合围栏一直删到文末，最后删除单反引号行内代码。
+    """
+    if not text:
+        return ""
+    cleaned = _FENCE_PAIR_RE.sub(" ", text)
+    cleaned = _UNCLOSED_FENCE_RE.sub(" ", cleaned)
+    return _INLINE_CODE_RE.sub(" ", cleaned)
+
+
+def extract_candidates(head_ref: str, title: str, body: str) -> set[str]:
+    """从分支名、标题、正文提取待关闭的 Issue 编号（字符串、无前导零）。"""
+    candidates: set[str] = set()
+
+    for match in _BRANCH_ISSUE_RE.finditer(head_ref or ""):
+        candidates.add(_canonical_number(match.group(1)))
+
+    for text in (title or "", body or ""):
+        cleaned = _strip_code_blocks(text)
+        for match in _KEYWORD_ISSUES_RE.finditer(cleaned):
+            for raw in _ISSUE_NUMBER_RE.findall(match.group(1)):
+                candidates.add(_canonical_number(raw))
+
+    return candidates
+
+
+def sorted_candidates(candidates: Iterable[str]) -> list[str]:
+    """按数值而非字符串排序：``{"10", "2"}`` -> ``["2", "10"]``。"""
+    return sorted(candidates, key=int)
+
+
+def is_not_found_error(stderr: str) -> bool:
+    """判断 ``gh`` 失败是否属于“Issue 不存在”，而不是限流/鉴权/网络故障。"""
+    text = (stderr or "").lower()
+    return any(marker in text for marker in _NOT_FOUND_MARKERS)
+
+
+def parse_issue_view(stdout: str) -> IssueView:
+    """解析 ``gh issue view --json ...`` 的 JSON 输出。
+
+    Raises:
+        ValueError: 输出为空、不是 JSON 对象或 JSON 结构非法。
+    """
+    try:
+        data = json.loads(stdout or "")
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"gh issue view 返回了非法 JSON：{exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("gh issue view 返回的 JSON 不是对象")
+    return IssueView(
+        number=str(data.get("number", "")),
+        state=str(data.get("state", "")),
+        title=str(data.get("title", "")),
+        is_pull_request=bool(data.get("isPullRequest", False)),
+    )
+
+
+def _invoke(
+    runner: _Runner,
+    command: Sequence[str],
+) -> subprocess.CompletedProcess[str]:
+    return runner(list(command), capture_output=True, text=True)
+
+
+def _stderr_excerpt(stderr: str) -> str:
+    text = (stderr or "").strip()
+    if not text:
+        return "无 stderr"
+    return text.splitlines()[0][:300]
+
+
+def close_linked_issues(
+    head_ref: str,
+    title: str,
+    body: str,
+    pr_number: str,
+    *,
+    runner: _Runner | None = None,
+    out: _OUTPUT = print,
+) -> int:
+    """查询并关闭候选 Issue，返回进程退出码。
+
+    ``runner`` 默认使用 :func:`subprocess.run`；测试可注入假实现，也可直接
+    ``unittest.mock.patch("subprocess.run")``。``out`` 用于注入日志收集器。
+    """
+    run = runner or subprocess.run
+    candidates = extract_candidates(head_ref, title, body)
+    if not candidates:
+        out("[INFO] 未在分支名或 PR 标题/正文中发现关联 Issue。")
+        return 0
+
+    failures: list[str] = []
+    for number in sorted_candidates(candidates):
+        try:
+            viewed = _invoke(
+                run,
+                [
+                    "gh",
+                    "issue",
+                    "view",
+                    number,
+                    "--json",
+                    "number,state,title,isPullRequest",
+                ],
+            )
+        except OSError as exc:
+            out(f"[ERROR] 无法执行 gh issue view #{number}：{exc}")
+            failures.append(number)
+            continue
+
+        if viewed.returncode != 0:
+            if is_not_found_error(viewed.stderr):
+                out(f"[SKIP] #{number} 不是有效 Issue（{_stderr_excerpt(viewed.stderr)}）。")
+                continue
+            out(
+                f"[ERROR] 查询 Issue #{number} 失败：{_stderr_excerpt(viewed.stderr)}；"
+                "请检查 token、权限或 API 限流。"
+            )
+            failures.append(number)
+            continue
+
+        try:
+            info = parse_issue_view(viewed.stdout)
+        except ValueError as exc:
+            out(f"[ERROR] 解析 Issue #{number} 失败：{exc}")
+            failures.append(number)
+            continue
+
+        if info.is_pull_request:
+            out(f"[SKIP] #{number} 是 Pull Request，不是 Issue，拒绝关闭。")
+            continue
+        if info.state.upper() != "OPEN":
+            out(f"[SKIP] Issue #{number} 已处于 {info.state or 'UNKNOWN'} 状态。")
+            continue
+
+        # 标签移除是尽力而为：label 不存在或无权修改不应阻止关闭 Issue。
+        try:
+            edited = _invoke(
+                run,
+                ["gh", "issue", "edit", number, "--remove-label", "in-progress"],
+            )
+        except OSError as exc:
+            out(f"[WARN] Issue #{number} 移除 in-progress 标签失败：{exc}（继续关闭）")
+        else:
+            if edited.returncode != 0:
+                out(
+                    f"[WARN] Issue #{number} 移除 in-progress 标签失败："
+                    f"{_stderr_excerpt(edited.stderr)}（继续关闭）"
+                )
+
+        try:
+            closed = _invoke(
+                run,
+                [
+                    "gh",
+                    "issue",
+                    "close",
+                    number,
+                    "--comment",
+                    f"已随 PR #{pr_number} 合入 main，自动关闭。",
+                ],
+            )
+        except OSError as exc:
+            out(f"[ERROR] 关闭 Issue #{number} 失败：{exc}")
+            failures.append(number)
+            continue
+
+        if closed.returncode != 0:
+            out(
+                f"[ERROR] 关闭 Issue #{number} 失败：{_stderr_excerpt(closed.stderr)}"
+            )
+            failures.append(number)
+            continue
+
+        out(f"[OK] 已自动关闭 Issue #{number}。")
+
+    if failures:
+        out(f"[FAIL] 共 {len(failures)} 个 Issue 处理失败：{', '.join(f'#{n}' for n in failures)}")
+        return 1
+    return 0
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    runner: _Runner | None = None,
+    out: _OUTPUT = print,
+) -> int:
+    """从环境变量读取 PR 元数据并执行关闭流程。
+
+    只使用 ``PR_NUM`` / ``HEAD_REF`` / ``PR_TITLE`` / ``PR_BODY``，与 GitHub
+    Actions 的 ``env`` 注入方式一致；缺少 ``PR_NUM`` 时返回 2。
+    """
+    del argv  # 保留参数以便未来扩展 CLI 参数，同时兼容 ``python -m`` 调用。
+    env = os.environ if environ is None else environ
+    pr_number = (env.get("PR_NUM") or "").strip()
+    if not pr_number:
+        out("[ERROR] 缺少 PR_NUM 环境变量。")
+        return 2
+    return close_linked_issues(
+        env.get("HEAD_REF", ""),
+        env.get("PR_TITLE", ""),
+        env.get("PR_BODY", ""),
+        pr_number,
+        runner=runner,
+        out=out,
+    )
+
+
+if __name__ == "__main__":  # pragma: no cover - 入口由 scripts/ 包装
+    raise SystemExit(main(sys.argv[1:]))
