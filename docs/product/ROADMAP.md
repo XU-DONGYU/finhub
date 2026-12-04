@@ -22,4 +22,4 @@
 
 ## Sprint 3 (金融真实性与可靠性提升)
 - [x] 按虚拟用户 #54 补齐 5 分钟缓存结构、串行预热、并发边界与 429 指数退避指引（#57）
-- [ ] 5 分钟回测未指定 `price_limit_pct` 时按标的板块自动使用 `default_limit_pct`（#55）
+- [x] 5 分钟回测未指定 `price_limit_pct` 时按标的板块自动使用 `default_limit_pct`（#55，PR #61）
