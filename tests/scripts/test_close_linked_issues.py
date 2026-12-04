@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import subprocess
@@ -385,6 +386,14 @@ def test_repository_owner_edges(repository: str, expected: str) -> None:
     assert repository_owner(repository) == expected
 
 
+def test_main_does_not_accept_authorization_injection() -> None:
+    """P0-1 回归：main() 不接受 labels/merged_by，非 owner 必须走 gh pr view。"""
+    params = inspect.signature(main).parameters
+
+    assert "labels" not in params
+    assert "merged_by" not in params
+
+
 def test_authorization_is_pure_and_case_insensitive() -> None:
     allowed = authorize_close(
         actor="ALICE", repository="alice/finhub", labels=()
@@ -393,6 +402,19 @@ def test_authorization_is_pure_and_case_insensitive() -> None:
 
     assert allowed.allowed is True
     assert denied.allowed is False
+
+
+def test_authorize_close_local_true_with_repository_still_checks_owner() -> None:
+    """``local=True`` 仅在 repository 缺失时生效，不能绕过已提供仓库的 owner 校验。"""
+    authorization = authorize_close(
+        actor="collaborator",
+        repository="owner/repo",
+        labels=(),
+        merged_by="",
+        local=True,
+    )
+
+    assert authorization.allowed is False
 
 
 def test_parse_pr_metadata_accepts_labels_and_merged_by() -> None:
@@ -410,6 +432,14 @@ def test_parse_pr_metadata_accepts_string_merged_by() -> None:
     assert merged_by == "alice"
 
 
+def test_parse_pr_metadata_accepts_string_labels() -> None:
+    """兼容部分 gh/API 版本把 labels 序列化为字符串数组。"""
+    labels, merged_by = parse_pr_metadata('{"labels": ["auto-close"], "mergedBy": null}')
+
+    assert labels == frozenset({"auto-close"})
+    assert merged_by == ""
+
+
 def test_parse_pr_metadata_rejects_malformed_payload() -> None:
     with pytest.raises(ValueError):
         parse_pr_metadata("not-json")
@@ -417,24 +447,28 @@ def test_parse_pr_metadata_rejects_malformed_payload() -> None:
         parse_pr_metadata('{"labels": "oops"}')
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        '{"labels": [null], "mergedBy": null}',  # labels 含 null
-        '{"labels": [{"name": 123}], "mergedBy": null}',  # name 非 str
-        '{"labels": [], "mergedBy": {"login": null}}',  # login 为 null
-    ],
-)
-def test_parse_pr_metadata_tolerates_nullish_fields(payload: str) -> None:
-    labels, merged_by = parse_pr_metadata(payload)
+def test_parse_pr_metadata_tolerates_null_merged_by_login() -> None:
+    labels, merged_by = parse_pr_metadata('{"labels": [], "mergedBy": {"login": null}}')
 
     assert labels == frozenset()
     assert merged_by == ""
 
 
+def test_parse_pr_metadata_missing_and_null_merged_by_are_both_unmerged() -> None:
+    """字段缺失与显式 null 都按“未合入”处理；缺失时退回标签授权，不放行。"""
+    for payload in ('{"labels": []}', '{"labels": [], "mergedBy": null}'):
+        labels, merged_by = parse_pr_metadata(payload)
+
+        assert labels == frozenset()
+        assert merged_by == ""
+
+
 @pytest.mark.parametrize(
     "payload",
     [
+        '{"labels": [null], "mergedBy": null}',  # labels 元素非 dict/str
+        '{"labels": [{"name": 123}], "mergedBy": null}',  # name 非 str
+        '{"labels": [{"name": ""}], "mergedBy": null}',  # name 空串
         '{"labels": [], "mergedBy": 42}',  # mergedBy 类型非法
         "[]",  # 顶层非 dict
         "",  # 空串

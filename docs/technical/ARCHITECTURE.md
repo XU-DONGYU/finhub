@@ -361,8 +361,11 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
 - `auto-merge.yml` 需要 `contents: write` + `pull-requests: write` 才能开启
   auto-merge；`tests/scripts/test_close_linked_issues.py` 对其做静态断言。
 - 执行器可注入：`close_linked_issues(..., runner=...)`、`main(..., actor=...,
-  repository=..., labels=..., merged_by=...)`，默认读环境变量 / `subprocess.run`；
-  测试用 `unittest.mock.patch("subprocess.run")` 模拟 `gh`，不访问网络。
+  repository=...)`，默认读环境变量 / `subprocess.run`；测试用
+  `unittest.mock.patch("subprocess.run")` 模拟 `gh`，不访问网络。
+- **禁止注入授权依据**：`main()` 不接受 `labels` / `merged_by` 参数；非 owner
+  的标签与合入者信息只能由 `_load_pr_metadata()` 调用 `gh pr view` 获得，
+  防止测试或调用方用注入值绕过 fail-closed 分支。
 - 已知限制：`isPullRequest` 依赖较新的 GitHub CLI；字段缺失时按 `false` 处理，
   因此 CI 应固定/升级 `gh` 版本。代码块内关键字按设计不解析，需在正文外的
   显式 `Closes #N` 中声明关联。

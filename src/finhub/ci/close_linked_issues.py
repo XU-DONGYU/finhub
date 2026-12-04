@@ -123,10 +123,12 @@ def parse_pr_metadata(stdout: str) -> tuple[frozenset[str], str]:
 
     Returns:
         ``(labels, merged_by_login)``；``labels`` 已去空白，``merged_by_login``
-        在 PR 未合入时为空串。
+        在 PR 未合入时为空串。字段**缺失**与显式 ``null`` 都按“未合入”处理：
+        当前只依赖 ``mergedBy`` 区分“owner 代合入”，缺失时退回标签授权，
+        不会因此放行（安全降级）。
 
     Raises:
-        ValueError: 输出为空、不是 JSON 对象或字段类型非法。
+        ValueError: 输出为空、不是 JSON 对象、``labels`` 元素/字段类型非法。
     """
     try:
         data = json.loads(stdout or "")
@@ -140,9 +142,16 @@ def parse_pr_metadata(stdout: str) -> tuple[frozenset[str], str]:
     if not isinstance(raw_labels, list):
         raise ValueError("gh pr view 的 labels 字段不是数组")
     for item in raw_labels:
-        name = item.get("name") if isinstance(item, dict) else item
-        if isinstance(name, str) and name.strip():
-            labels.add(name.strip())
+        if isinstance(item, dict):
+            name = item.get("name")
+        elif isinstance(item, str):
+            name = item
+        else:
+            raise ValueError("gh pr view 的 labels 元素类型非法")
+        if not isinstance(name, str) or not name.strip():
+            # fail-closed：非法标签视为元数据损坏，不猜测 auto-close 是否存在。
+            raise ValueError("gh pr view 的 labels.name 必须是非空字符串")
+        labels.add(name.strip())
 
     raw_merged = data.get("mergedBy")
     if raw_merged is None:
@@ -171,7 +180,8 @@ def authorize_close(
     1. 合入者（``GITHUB_ACTOR``）是仓库 owner → 允许；
     2. PR 的 ``mergedBy`` 是仓库 owner → 允许（兼容 Auto-Merge 机器人替 owner 合入）；
     3. PR 显式带 :data:`AUTO_CLOSE_LABEL` 标签 → 允许（协作者需显式 opt-in）；
-    4. 其余一律拒绝；缺少仓库/身份信息时 fail-closed，``local=True`` 时放行并告警。
+    4. 其余一律拒绝；``repository`` 缺失时 fail-closed，仅 ``local=True``（本地排障）
+       才放行并告警——``local=True`` 不能绕过已提供 repository 的 owner 校验。
     """
     owner = repository_owner(repository)
     actor_login = (actor or "").strip()
@@ -452,8 +462,6 @@ def main(
     out: _OUTPUT = print,
     actor: str | None = None,
     repository: str | None = None,
-    labels: Iterable[str] | None = None,
-    merged_by: str | None = None,
 ) -> int:
     """从环境变量读取 PR 元数据、校验授权并执行关闭流程。
 
@@ -462,8 +470,10 @@ def main(
     与 ``GITHUB_REPOSITORY`` 做 owner 授权（PR #47 P0-3）。缺少 ``PR_NUM``
     时返回 2；授权不通过且无法降级为“跳过”时返回 1。
 
-    ``actor`` / ``repository`` / ``labels`` / ``merged_by`` 显式传入时优先于
-    环境变量，供测试与本地排障注入，不需要真实 GitHub 凭据。
+    ``actor`` / ``repository`` 显式传入时优先于环境变量，供测试与本地排障注入。
+    **不接受** ``labels`` / ``merged_by`` 注入：非 owner 的标签/合入者信息一律
+    通过 ``gh pr view`` 读取，避免测试注入路径绕过 ``_load_pr_metadata`` 的
+    fail-closed 分支（PR #48 复审 P0-1）。
     """
     del argv  # 保留参数以便未来扩展 CLI 参数，同时兼容 ``python -m`` 调用。
     env = os.environ if environ is None else environ
@@ -481,20 +491,16 @@ def main(
     local = not is_ci and not actor_login and not repository_name
 
     owner = repository_owner(repository_name)
-    metadata_labels = labels
-    metadata_merged_by = merged_by
+    metadata_labels: frozenset[str] = frozenset()
+    metadata_merged_by = ""
     if owner and not local:
         provisional = authorize_close(
             actor=actor_login,
             repository=repository_name,
-            labels=metadata_labels or (),
-            merged_by=metadata_merged_by or "",
+            labels=metadata_labels,
+            merged_by=metadata_merged_by,
         )
-        if (
-            not provisional.allowed
-            and metadata_labels is None
-            and metadata_merged_by is None
-        ):
+        if not provisional.allowed:
             loaded = _load_pr_metadata(run, pr_number, out)
             if loaded is None:
                 return 1
@@ -503,8 +509,8 @@ def main(
     authorization = authorize_close(
         actor=actor_login,
         repository=repository_name,
-        labels=metadata_labels or (),
-        merged_by=metadata_merged_by or "",
+        labels=metadata_labels,
+        merged_by=metadata_merged_by,
         local=local,
     )
     if not authorization.allowed:
