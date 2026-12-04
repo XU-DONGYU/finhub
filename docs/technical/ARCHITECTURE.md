@@ -272,8 +272,10 @@ finhub/
   `initdb` 幂等、`weekly-notify --dry-run` 全表逐行无写库、真实 `serve` 健康探测与
   active run 读路径，以及 schema 缺失时 `initdb`/`weekly-notify`/`serve` 的负向失败。
 - CI 辅助：`tests/unit/test_close_linked_issues.py`、`tests/integration/test_gh_issue_close.py`
-  覆盖关联 Issue 解析、`gh` 失败分类与部分失败退出码；`tests/frontend/test_workflow_yaml.py`
-  静态校验工作流最小权限。工作流文件本身受保护，需维护者审批后接线。
+  覆盖关联 Issue 解析、`gh` 失败分类、部分失败退出码、`isPullRequest` 缺失安全拒绝、
+  未闭合围栏告警、超长编号与 `stderr=""` 兜底；`tests/frontend/test_workflow_yaml.py`
+  静态校验工作流最小权限。工作流文件本身受保护，P0-1 以 `xfail(strict=True)` 标记，
+  需维护者审批后接线。
 
 ## 10. CI 辅助：PR 合并后关闭关联 Issue
 
@@ -299,8 +301,13 @@ finhub/
    `fixes: #3`、`closes #1, #2`、`closes #10 and #2`，大小写不敏感。
 3. **不解析** `(#38)`：GitHub squash-merge 会在标题末尾放 PR 自身编号，把它当 Issue
    会误关 PR（安全缺陷 P0-2）。
-4. **代码块**：三反引号 / 三波浪号围栏（含未闭合围栏）与行内反引号内容不解析，避免示例文本误关。
+4. **代码块**：三反引号 / 三波浪号围栏与行内反引号内容不解析，避免示例文本误关。
+   未闭合围栏按设计一直忽略到文末，但会输出 `[WARN] 检测到未闭合代码围栏，已忽略其后内容`
+   （`extract_candidates(..., warn=...)`；未注入回调时退化为 `warnings.warn`），
+   提示围栏之后可能还有 `Closes #N` 被漏关，不再静默。
 5. 编号去前导零后按整数排序（`{"10","2"}` → `["2","10"]`）。
+6. **超长编号防御**：超过 18 位的数字（分支名或 `#N`）直接忽略，避免 Python 3.11+
+   的 `int` 字符串转换上限让 CI 崩溃；GitHub Issue 编号远小于该上限。
 
 ### 10.2 `gh` 调用与失败语义
 
@@ -308,6 +315,8 @@ finhub/
 
 1. `gh issue view <n> --json number,state,title,isPullRequest`
    - `isPullRequest=true` → 跳过，绝不 `close`；
+   - `isPullRequest` 字段缺失/类型异常 → 视为“未知”，输出 WARN 并拒绝关闭
+     （安全默认值：不确定就不动），避免旧版 `gh` 把同编号 PR 当 Issue 误关；
    - `state != OPEN` → 跳过；
    - 退出码非零且 stderr 属于 not found（`not found` / `could not resolve to an issue` /
      `no issue with number` / HTTP 404）→ 视为非 Issue，跳过；
@@ -326,6 +335,15 @@ finhub/
   需要由维护者增加 `actions/checkout` 并显式声明 `contents: read`。
 - 执行器可注入：`close_linked_issues(..., runner=...)`，默认 `subprocess.run`；
   测试用 `unittest.mock.patch("subprocess.run")` 模拟 `gh`，不访问网络。
-- 已知限制：`isPullRequest` 依赖较新的 GitHub CLI；字段缺失时按 `false` 处理，
-  因此 CI 应固定/升级 `gh` 版本。代码块内关键字按设计不解析，需在正文外的
-  显式 `Closes #N` 中声明关联。
+- 数据类 `IssueView.is_pull_request: bool | None`：`True` = PR，`False` = Issue，
+  `None` = `gh` 未返回该字段或类型异常；`close_linked_issues` 对 `None` 只 WARN，
+  不执行 `close`。`extract_candidates(..., *, warn=None) -> set[str]` 的 `warn`
+  用于接收未闭合围栏告警，未注入时退化为 `warnings.warn`。
+- 已知限制：`isPullRequest` 依赖较新的 GitHub CLI；字段缺失时脚本会 WARN 并
+  拒绝关闭（不会误关，但会漏关），因此 CI 应固定/升级 `gh` 版本。代码块内
+  关键字按设计不解析；未闭合围栏会 WARN 并忽略其后内容，需修复正文围栏后
+  在围栏外写显式 `Closes #N`。
+- 未闭合围栏告警与超长编号忽略均有单元/集成回归：
+  `test_unclosed_fence_swallows_trailing_closes_but_warns`、
+  `test_extract_candidates_rejects_absurdly_long_number`、
+  `test_missing_is_pull_request_field_refuses_to_close`。

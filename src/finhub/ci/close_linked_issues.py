@@ -22,9 +22,13 @@
 * 限流、鉴权、网络等其它错误会让最终退出码为 1，避免静默漏关；
 * 单个 Issue 关闭失败不会中断后续 Issue，最后统一返回非零。
 
-已知限制：``gh issue view`` 的 ``isPullRequest`` 字段需要较新的 GitHub CLI；
-若字段缺失则按 ``false`` 处理，此时仍依赖 Issue 编号空间语义，建议在 CI 中
-固定 ``gh`` 版本或升级到支持该字段的版本。
+安全默认值：
+
+* ``gh issue view`` 的 ``isPullRequest`` 字段缺失时无法区分 Issue 与 PR，
+  此时拒绝关闭并输出 WARN（“不确定就不动”），而不是默认按 ``false`` 关闭；
+* 未闭合的 Markdown 围栏会吞掉其后正文，此时输出 WARN，提示可能漏关；
+* 超长 Issue 编号（超过 18 位）直接忽略，避免 Python 3.11 的
+  ``int`` 字符串转换上限让 CI 崩溃。
 """
 from __future__ import annotations
 
@@ -33,8 +37,10 @@ import os
 import re
 import subprocess
 import sys
+import warnings
 from dataclasses import dataclass
 from typing import Callable, Iterable, Mapping, Sequence
+
 
 # ``issue-42`` / ``feat/issue-42-fix`` 可匹配；``hotfix-issue-99`` 不匹配。
 _BRANCH_ISSUE_RE = re.compile(
@@ -52,6 +58,10 @@ _ISSUE_NUMBER_RE = re.compile(r"#(\d+)")
 _FENCE_PAIR_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
 _UNCLOSED_FENCE_RE = re.compile(r"(?ms)^[ \t]*(?:```|~~~).*$")
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+
+# GitHub 的 Issue 编号远小于此值；限制位数既符合业务，也避免 Python 3.11+
+# 对超长数字字符串调用 int() 时触发 sys.set_int_max_str_digits 限制。
+_MAX_ISSUE_DIGITS = 18
 
 # ``gh`` 在 Issue 不存在时的常见输出。全部转小写后做包含匹配。
 _NOT_FOUND_MARKERS = (
@@ -73,46 +83,82 @@ class IssueView:
     number: str
     state: str
     title: str
-    is_pull_request: bool
+    # None 表示 gh 输出缺少 isPullRequest，无法确认对象类型；调用方应拒绝关闭。
+    is_pull_request: bool | None
 
 
-def _canonical_number(raw: str) -> str:
-    """去掉前导零，保证 ``#007`` 与 ``#7`` 不会重复处理。"""
-    return str(int(raw))
+def _canonical_number(raw: str) -> str | None:
+    """去掉前导零；超过 ``_MAX_ISSUE_DIGITS`` 位的编号返回 ``None``。
+
+    返回 ``None`` 而不是抛异常，避免外部 PR 的分支名/正文让 CI 进程崩溃。
+    """
+    canonical = raw.lstrip("0") or "0"
+    if len(canonical) > _MAX_ISSUE_DIGITS:
+        return None
+    return canonical
 
 
-def _strip_code_blocks(text: str) -> str:
+def _strip_code_blocks(text: str) -> tuple[str, bool]:
     """移除 Markdown 围栏代码块、未闭合围栏与行内代码。
 
-    QA 用例要求 `` ```closes #9``` `` 不产生候选；这里先把成对围栏替换为空格，
-    再把未闭合围栏一直删到文末，最后删除单反引号行内代码。
+    返回 ``(清洗后的文本, 是否存在未闭合围栏)``。未闭合围栏按设计一直删到
+    文末，因此调用方需要据此告警，避免静默漏关围栏之后的 ``Closes #N``。
     """
     if not text:
-        return ""
+        return "", False
     cleaned = _FENCE_PAIR_RE.sub(" ", text)
+    has_unclosed_fence = _UNCLOSED_FENCE_RE.search(cleaned) is not None
     cleaned = _UNCLOSED_FENCE_RE.sub(" ", cleaned)
-    return _INLINE_CODE_RE.sub(" ", cleaned)
+    return _INLINE_CODE_RE.sub(" ", cleaned), has_unclosed_fence
 
 
-def extract_candidates(head_ref: str, title: str, body: str) -> set[str]:
-    """从分支名、标题、正文提取待关闭的 Issue 编号（字符串、无前导零）。"""
+def extract_candidates(
+    head_ref: str,
+    title: str,
+    body: str,
+    *,
+    warn: _OUTPUT | None = None,
+) -> set[str]:
+    """从分支名、标题、正文提取待关闭的 Issue 编号（字符串、无前导零）。
+
+    ``warn`` 用于接收未闭合围栏等告警；不传入时退化为 :func:`warnings.warn`，
+    保证直接调用本函数的脚本也能看到告警。
+    """
     candidates: set[str] = set()
 
     for match in _BRANCH_ISSUE_RE.finditer(head_ref or ""):
-        candidates.add(_canonical_number(match.group(1)))
+        number = _canonical_number(match.group(1))
+        if number is not None:
+            candidates.add(number)
 
-    for text in (title or "", body or ""):
-        cleaned = _strip_code_blocks(text)
+    for label, text in (("标题", title or ""), ("正文", body or "")):
+        cleaned, has_unclosed_fence = _strip_code_blocks(text)
+        if has_unclosed_fence:
+            message = (
+                f"[WARN] 检测到未闭合代码围栏，已忽略其后内容（PR {label}）；"
+                "请检查围栏之后是否还有 Closes #N，避免漏关。"
+            )
+            if warn is not None:
+                warn(message)
+            else:
+                warnings.warn(message, UserWarning, stacklevel=2)
         for match in _KEYWORD_ISSUES_RE.finditer(cleaned):
             for raw in _ISSUE_NUMBER_RE.findall(match.group(1)):
-                candidates.add(_canonical_number(raw))
+                number = _canonical_number(raw)
+                if number is not None:
+                    candidates.add(number)
 
     return candidates
 
 
 def sorted_candidates(candidates: Iterable[str]) -> list[str]:
-    """按数值而非字符串排序：``{"10", "2"}`` -> ``["2", "10"]``。"""
-    return sorted(candidates, key=int)
+    """按数值而非字符串排序：``{"10", "2"}`` -> ``["2", "10"]``。
+
+    超过 ``_MAX_ISSUE_DIGITS`` 位的输入会被过滤，保证即使调用方绕过
+    :func:`extract_candidates` 直接传入超长字符串也不会崩溃。
+    """
+    valid = [value for value in candidates if _canonical_number(value) is not None]
+    return sorted(valid, key=int)
 
 
 def is_not_found_error(stderr: str) -> bool:
@@ -133,11 +179,14 @@ def parse_issue_view(stdout: str) -> IssueView:
         raise ValueError(f"gh issue view 返回了非法 JSON：{exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("gh issue view 返回的 JSON 不是对象")
+    raw_is_pr = data.get("isPullRequest")
+    # 字段缺失或类型异常都视为“未知”（None），让调用方拒绝关闭而不是误关 PR。
+    is_pull_request = raw_is_pr if isinstance(raw_is_pr, bool) else None
     return IssueView(
         number=str(data.get("number", "")),
         state=str(data.get("state", "")),
         title=str(data.get("title", "")),
-        is_pull_request=bool(data.get("isPullRequest", False)),
+        is_pull_request=is_pull_request,
     )
 
 
@@ -170,7 +219,7 @@ def close_linked_issues(
     ``unittest.mock.patch("subprocess.run")``。``out`` 用于注入日志收集器。
     """
     run = runner or subprocess.run
-    candidates = extract_candidates(head_ref, title, body)
+    candidates = extract_candidates(head_ref, title, body, warn=out)
     if not candidates:
         out("[INFO] 未在分支名或 PR 标题/正文中发现关联 Issue。")
         return 0
@@ -212,6 +261,12 @@ def close_linked_issues(
             failures.append(number)
             continue
 
+        if info.is_pull_request is None:
+            out(
+                f"[WARN] Issue #{number} 的 gh 输出缺少 isPullRequest 字段，"
+                "无法确认对象类型；为安全起见拒绝关闭。请升级 gh 到支持该字段的版本。"
+            )
+            continue
         if info.is_pull_request:
             out(f"[SKIP] #{number} 是 Pull Request，不是 Issue，拒绝关闭。")
             continue

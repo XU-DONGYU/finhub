@@ -31,16 +31,19 @@ def test_permissions_include_issues_write() -> None:
     assert "issues: write" in text
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "P0-1 阻塞：.github/workflows/ 受保护，需维护者删除 "
+        f"`{ACTOR_GATE}` 或改用 github.event.pull_request.merged_by。"
+        "strict=True 保证修复后本标记会 XPASS 报警，提醒同步解除 xfail。"
+    ),
+)
 def test_if_condition_does_not_gate_on_merger_identity() -> None:
     """P0-1：``github.actor`` 是点 Merge 的人，不是 PR 作者。
 
     仓库宪法禁止开发 Agent 修改 ``.github/workflows/``，因此该条件目前由
-    维护者修复；在修复前用 xfail 明确标记，避免把已知缺陷伪装成通过。
+    维护者修复。这里用 ``xfail(strict=True)``：缺陷存在时预期失败，维护者
+    意外修复后 XPASS 会让测试失败，必须回来解除标记，避免“修好了也没人知道”。
     """
-    text = _text()
-    if ACTOR_GATE in text:
-        pytest.xfail(
-            "P0-1 待维护者修复：.github/workflows/ 受保护，需删除 "
-            f"`{ACTOR_GATE}` 或改用 github.event.pull_request.merged_by"
-        )
-    assert ACTOR_GATE not in text
+    assert ACTOR_GATE not in _text()

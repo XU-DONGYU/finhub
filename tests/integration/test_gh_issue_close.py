@@ -6,12 +6,17 @@
 from __future__ import annotations
 
 import json
+import runpy
 import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from finhub.ci.close_linked_issues import close_linked_issues, main
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def completed(returncode: int = 0, stdout: str = "", stderr: str = ""):
@@ -56,6 +61,28 @@ def test_pull_request_number_is_never_closed() -> None:
     assert calls[0][:3] == ["gh", "issue", "view"]
     assert _subcommand(calls, "close") == []
     assert any("Pull Request" in line for line in out)
+
+
+def test_missing_is_pull_request_field_refuses_to_close() -> None:
+    """P1-B：无法确认对象类型时安全默认“不动”，并输出 WARN。"""
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        return completed(
+            stdout=json.dumps({"number": 42, "state": "OPEN", "title": "x"})
+        )
+
+    out = _logs()
+    with patch("subprocess.run", side_effect=fake_run):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 0
+    assert _subcommand(calls, "close") == []
+    assert any(
+        "[WARN]" in line and "isPullRequest" in line and "拒绝关闭" in line
+        for line in out
+    )
 
 
 def test_squash_merge_title_number_is_not_a_candidate() -> None:
@@ -116,6 +143,16 @@ def test_view_rate_limit_fails_loudly() -> None:
     assert rc == 1
     assert _subcommand(calls, "close") == []
     assert any("限流" in line for line in out)
+
+
+def test_view_failure_with_empty_stderr_uses_fallback_excerpt() -> None:
+    """覆盖 ``_stderr_excerpt`` 的空 stderr 兜底分支。"""
+    out = _logs()
+    with patch("subprocess.run", return_value=completed(returncode=1, stderr="")):
+        rc = close_linked_issues("issue-42", "", "", "7", out=out.append)
+
+    assert rc == 1
+    assert any("无 stderr" in line for line in out)
 
 
 def test_close_failure_does_not_stop_later_issues() -> None:
@@ -225,6 +262,21 @@ def test_no_candidates_is_noop() -> None:
     assert any("未在分支名" in line for line in out)
 
 
+def test_unclosed_fence_warns_and_makes_no_gh_calls() -> None:
+    """P1-C：未闭合围栏吞掉尾部 Closes 时，日志必须出现 WARN。"""
+    with patch("subprocess.run") as run:
+        out = _logs()
+        rc = close_linked_issues(
+            "", "", "```python\nprint(1)\n\nCloses #42", "7", out=out.append
+        )
+
+    assert rc == 0
+    run.assert_not_called()
+    assert any(
+        "未闭合代码围栏" in line and "已忽略其后内容" in line for line in out
+    )
+
+
 def test_main_reads_github_actions_env() -> None:
     calls: list[list[str]] = []
 
@@ -264,3 +316,31 @@ def test_script_wrapper_reexports_public_api() -> None:
 
     assert wrapper.extract_candidates("issue-42", "", "") == {"42"}
     assert wrapper.main is main
+
+
+def test_script_wrapper_main_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """覆盖 ``scripts/close_linked_issues.py`` 的 ``__main__`` 分支。"""
+
+    def fake_run(command, **_kwargs):
+        if command[:3] == ["gh", "issue", "view"]:
+            return completed(stdout=issue_json(command[3]))
+        return completed()
+
+    monkeypatch.setenv("PR_NUM", "7")
+    monkeypatch.setenv("HEAD_REF", "issue-42-fix")
+    # 移除 pytest 注入的 src 路径，覆盖 wrapper 自己的 sys.path 引导分支。
+    src_path = (ROOT / "src").resolve()
+    monkeypatch.setattr(
+        sys,
+        "path",
+        [entry for entry in sys.path if Path(entry).resolve() != src_path],
+    )
+
+    with patch("subprocess.run", side_effect=fake_run):
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(
+                str(ROOT / "scripts" / "close_linked_issues.py"),
+                run_name="__main__",
+            )
+
+    assert exc_info.value.code == 0
