@@ -50,4 +50,7 @@ finhub = ["db/schema.sql"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-q"
+# importlib 模式允许 tests/unit 与 tests/scripts 下存在同名测试文件
+# （如 test_close_linked_issues.py），且不把测试目录插入 sys.path 遮蔽顶层
+# scripts/ 包；不影响用例本身，也不改变覆盖率门槛。
+addopts = "-q --import-mode=importlib"

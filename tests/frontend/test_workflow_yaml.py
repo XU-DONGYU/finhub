@@ -1,4 +1,4 @@
-"""前端/CI 静态断言：close-linked-issues 工作流的最小权限与 P0-1 回归。
+"""前端/CI 静态断言：close-linked-issues 工作流的最小权限与 PR #47 接线回归。
 
 不依赖 PyYAML（dev extra 未声明），只做文本级断言，避免 CI 额外安装依赖。
 """
@@ -34,8 +34,8 @@ def test_permissions_include_issues_write() -> None:
 def test_if_condition_does_not_gate_on_merger_identity() -> None:
     """P0-1：``github.actor`` 是点 Merge 的人，不是 PR 作者。
 
-    仓库宪法禁止开发 Agent 修改 ``.github/workflows/``，因此该条件目前由
-    维护者修复；在修复前用 xfail 明确标记，避免把已知缺陷伪装成通过。
+    PR #47 已移除该门禁，改为同仓库 head 校验；越权关闭风险由脚本侧
+    ``authorize_close``（owner / auto-close label）兜底。
     """
     text = _text()
     if ACTOR_GATE in text:
@@ -44,3 +44,17 @@ def test_if_condition_does_not_gate_on_merger_identity() -> None:
             f"`{ACTOR_GATE}` 或改用 github.event.pull_request.merged_by"
         )
     assert ACTOR_GATE not in text
+
+
+def test_same_repo_head_gate_is_present() -> None:
+    text = _text()
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository" in text
+    )
+
+
+def test_workflow_executes_checked_in_script() -> None:
+    text = _text()
+    assert "actions/checkout@v4" in text
+    assert "python3 scripts/close_linked_issues.py" in text
+    assert "contents: read" in text

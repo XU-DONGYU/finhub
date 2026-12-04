@@ -241,6 +241,10 @@ def test_main_reads_github_actions_env() -> None:
         "HEAD_REF": "issue-42-fix",
         "PR_TITLE": "feat: fix",
         "PR_BODY": "Closes #43",
+        # PR #47 P0-3：main() 现在要求 owner 身份，Actions 会自动注入这两个变量。
+        "GITHUB_ACTOR": "alice",
+        "GITHUB_REPOSITORY": "alice/finhub",
+        "CI": "true",
     }
     with patch("subprocess.run", side_effect=fake_run):
         rc = main(["ignored"], environ=env, out=_logs().append)
