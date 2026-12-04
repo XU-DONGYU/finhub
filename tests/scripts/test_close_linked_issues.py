@@ -85,6 +85,7 @@ def fake_runner(
     merged_by: str = "alice",
     view_rc: int = 0,
     pr_view_rc: int = 0,
+    pr_view_stdout: str | None = None,
 ):
     """模拟 ``gh``，同时记录调用顺序；默认 Issue 为 OPEN 且合入者是 owner。"""
 
@@ -97,6 +98,8 @@ def fake_runner(
                 )
             return completed(stdout=issue_json(command[3], state=state, is_pr=is_pr))
         if command[:3] == ["gh", "pr", "view"]:
+            if pr_view_stdout is not None:
+                return completed(stdout=pr_view_stdout)
             if pr_view_rc != 0:
                 return completed(returncode=pr_view_rc, stderr="HTTP 403: Resource not accessible")
             return completed(stdout=pr_json(labels=labels, merged_by=merged_by))
@@ -268,7 +271,7 @@ def test_non_owner_without_label_cannot_close_issue() -> None:
 
 
 def test_non_owner_with_auto_close_label_can_close() -> None:
-    rc, calls, _ = run_main(
+    rc, calls, logs = run_main(
         {**COLLABORATOR_ENV, "PR_BODY": "closes #123"},
         labels=[AUTO_CLOSE_LABEL],
         merged_by="bob",
@@ -276,20 +279,23 @@ def test_non_owner_with_auto_close_label_can_close() -> None:
 
     assert rc == 0
     assert closed(calls) == ["123"]
+    assert any("允许自动关闭" in line for line in logs)
 
 
 def test_bot_merge_whose_merged_by_is_owner_can_close() -> None:
     """Auto-Merge 机器人替 owner 合入时，mergedBy 仍是 owner。"""
-    rc, calls, _ = run_main(
+    rc, calls, logs = run_main(
         {**OWNER_ENV, "GITHUB_ACTOR": "github-actions[bot]", "HEAD_REF": "fix/issue-123"},
         merged_by="alice",
     )
 
     assert rc == 0
     assert closed(calls) == ["123"]
+    assert any("merged_by=alice 是仓库 owner" in line for line in logs)
 
 
 def test_pr_metadata_failure_fails_closed() -> None:
+    """``pr_view_rc`` 实际触发：gh pr view 非零退出时不得关闭任何 Issue。"""
     rc, calls, logs = run_main(
         {**COLLABORATOR_ENV, "PR_BODY": "closes #123"},
         pr_view_rc=1,
@@ -297,7 +303,18 @@ def test_pr_metadata_failure_fails_closed() -> None:
 
     assert rc == 1
     assert closed(calls) == []
-    assert any("不关闭任何 Issue" in line for line in logs)
+    assert any("本次不关闭任何 Issue" in line for line in logs)
+
+
+def test_pr_metadata_invalid_json_fails_closed() -> None:
+    rc, calls, logs = run_main(
+        {**COLLABORATOR_ENV, "PR_BODY": "closes #123"},
+        pr_view_stdout="not json",
+    )
+
+    assert rc == 1
+    assert closed(calls) == []
+    assert any("解析 PR" in line for line in logs)
 
 
 def test_missing_repository_fails_closed() -> None:
@@ -343,8 +360,34 @@ def test_parse_pr_metadata_rejects_malformed_payload() -> None:
         parse_pr_metadata("not-json")
     with pytest.raises(ValueError):
         parse_pr_metadata('{"labels": "oops"}')
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"labels": [null], "mergedBy": null}',  # labels 含 null
+        '{"labels": [{"name": 123}], "mergedBy": null}',  # name 非 str
+        '{"labels": [], "mergedBy": {"login": null}}',  # login 为 null
+    ],
+)
+def test_parse_pr_metadata_tolerates_nullish_fields(payload: str) -> None:
+    labels, merged_by = parse_pr_metadata(payload)
+
+    assert labels == frozenset()
+    assert merged_by == ""
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"labels": [], "mergedBy": 42}',  # mergedBy 类型非法
+        "[]",  # 顶层非 dict
+        "",  # 空串
+    ],
+)
+def test_parse_pr_metadata_rejects_invalid_edge_cases(payload: str) -> None:
     with pytest.raises(ValueError):
-        parse_pr_metadata('{"labels": [], "mergedBy": 1}')
+        parse_pr_metadata(payload)
 
 
 def test_missing_identity_is_denied() -> None:

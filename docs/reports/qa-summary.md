@@ -47,3 +47,79 @@ QA 门槛（新增脚本 line ≥ 90%、branch ≥ 80%）已满足。
    `scripts/close_linked_issues.py` 的修复才会在生产生效。接线时需
    `actions/checkout` + `contents: read`。
 3. `isPullRequest` 依赖较新的 `gh`；字段缺失按 `false` 处理，建议 CI 固定/升级版本。
+
+---
+
+## PR #48 — `fix(ci): rework #47 owner guard and script contract tests`
+
+**结论**：PR #47 已于 2026-12-04 合入 main（merge commit `e3839a2`），已合入 PR 无法
+再更新审查状态；本 PR 在同一分支提交返工补丁。`scope: infra`：不涉及 PRD §2 的
+网格筛选/回测/主力追踪/运维面板 AC，验收对象是研发流程自动化（关联 Issue 生命周期）
+的授权护栏与可测性。PR #47 的 QA P0-3/P1-1/P1-2/P1-3 已在本 PR 修复；P0-2 的
+workflow 注释受 `.github/` 保护，需维护者落地（策略已归档，见下）。
+
+### 修改点
+
+| 项 | 处理 |
+|---|---|
+| P0-1 脚本缺失 | `scripts/close_linked_issues.py` 自 #38（`fa978c7`）起已在 main；本 PR 补齐授权 API 导出，并用脚本存在性 + 真实子进程测试锁定 |
+| P0-3 越权关闭 | 新增 `authorize_close`：owner / `mergedBy == owner` / PR 带 `auto-close` 标签才允许；否则跳过，元数据读取失败 fail-closed |
+| P0-2 GH_PAT | `.github/` 受保护，开发 Agent 不修改；`docs/technical/ARCHITECTURE.md` §10.5 记录 PAT 原因、最小 scope、回退与可直接粘贴的 workflow 注释 |
+| P1-1 测试 | 新增 `tests/scripts/test_close_linked_issues.py`，36 个用例 |
+| P1-2 checkout | 保留并说明：workflow 执行仓库内脚本，脚本通过 `Path(__file__)` 导入 `src/finhub/ci/...`，不 checkout 时文件不存在 |
+| P1-3 权限 | 静态断言 `issues: write`、`pull-requests: read`、`contents: read`，以及 auto-merge 的 `contents: write` + `pull-requests: write` |
+| P1-4 importlib | `--import-mode=importlib` 仅为解决 `tests/unit` 与 `tests/scripts` 同名文件；收集数对比见下 |
+
+### 测试文件清单
+
+| 文件 | 类型 | 覆盖点 |
+|---|---|---|
+| `tests/scripts/test_close_linked_issues.py` | 脚本契约（mock + 真实子进程） | QA 7 场景、owner/`auto-close`/`mergedBy`/fail-closed 授权、metadata 边界、workflow 权限与 checkout 一致性 |
+| `tests/unit/test_close_linked_issues.py` | 单元 | 候选解析、not-found 分类、JSON 解析（沿用 #38） |
+| `tests/integration/test_gh_issue_close.py` | 集成 | `isPullRequest`/已关闭/限流/部分失败/包装 re-export（沿用 #38，main 用例补 owner 身份） |
+| `tests/frontend/test_workflow_yaml.py` | 静态 | 同仓库 head 门禁、checkout + 脚本接线、最小权限 |
+
+### 授权退出码场景（QA P0-2 七项）
+
+| 场景 | 期望 rc | 日志关键字 | 状态 |
+|---|---|---|---|
+| 缺 `GITHUB_REPOSITORY` 且 `CI=true` | 1 | `缺少 GITHUB_REPOSITORY` | PASS |
+| 缺 `GITHUB_REPOSITORY` 且本地 | 0 | `本地运行` | PASS |
+| 协作者无标签 | 0 | `拒绝自动关闭` | PASS |
+| 协作者有 `auto-close` | 0 | `允许自动关闭` | PASS |
+| `gh pr view` 非零 | 1 | `本次不关闭任何 Issue` | PASS |
+| `gh pr view` 非法 JSON | 1 | `解析 PR` | PASS |
+| `mergedBy` 为 owner（机器人合入） | 0 | `merged_by=alice 是仓库 owner` | PASS |
+
+### 覆盖率（`coverage run --branch --source=src/finhub/ci`）
+
+```text
+src/finhub/ci/__init__.py                 3 stmts,  0 miss,  0 branch, 100%
+src/finhub/ci/close_linked_issues.py    217 stmts,  3 miss, 74 branch,  98%
+  missing: 107 (repository_owner 非法分隔符), 150 (mergedBy 字符串分支),
+           329 (_stderr_excerpt 空 stderr 兜底)
+TOTAL                                   220 stmts,  3 miss, 74 branch,  98%
+```
+
+新增脚本 line/branch 均 ≥ 90%/80% 门槛。
+
+### 收集数与回归验证
+
+```text
+origin/main（改动前）: 644 tests collected
+本分支（改动后）:     682 tests collected
+增量: 36 (tests/scripts) + 2 (tests/frontend 静态) = 38，无测试被静默丢弃
+```
+
+- `python -m compileall -q src tests`：PASS
+- `python -m pytest -q`：682 collected / 681 passed / 1 skipped
+- CI：Build & QA Coverage、Docs-as-Code Sync Gate、Security SAST (CodeQL)、
+  QA Async PR Review 全部 PASS
+
+### 已知限制 / 待维护者动作
+
+1. **GH_PAT 注释待落地**：`auto-merge.yml` 的用途/scope 注释需维护者粘贴（模板在
+   `docs/technical/ARCHITECTURE.md` §10.5），并定期轮换 fine-grained PAT。
+2. `isPullRequest` 依赖较新的 `gh`；字段缺失按 `false` 处理，建议 CI 固定/升级版本。
+3. `(#N)` 仍按设计不解析（squash-merge 的 PR 编号误关风险），需在正文用显式
+   `Closes #N` 声明关联。
