@@ -338,7 +338,12 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
    - `isPullRequest=true` → 跳过，绝不 `close`；
    - `state != OPEN` → 跳过；
    - 退出码非零且 stderr 属于 not found（`not found` / `could not resolve to an issue` /
-     `no issue with number` / HTTP 404）→ 视为非 Issue，跳过；
+     `could not resolve to a pullrequest` / `no issue with number` / HTTP 404）→ 视为非 Issue，跳过；
+   - stderr 含 `Unknown JSON field`（GitHub-hosted runner 的 `gh` 不认识
+     `isPullRequest`，整条命令失败，JSON 里不会出现该键）→ 用
+     `number,state,title` 重试，再用 `gh pr view <n> --json number` 区分 PR：
+     PR 存在则跳过；`could not resolve to a PullRequest` 则按普通 Issue 继续；
+     鉴权/限流/网络则记失败，不关闭（fail-closed）；
    - 其它非零（限流、401、网络）→ 记录失败并继续处理其余候选，最终退出码 1，
      不再静默吞掉（P1-1）。
 2. `gh issue edit <n> --remove-label in-progress`：尽力而为，失败只告警，不阻断关闭。
