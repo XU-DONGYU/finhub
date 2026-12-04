@@ -91,7 +91,26 @@ python -m finhub.cli initdb
 ### 第三步：参数 K 获取与 5 分钟回测工作台
 三个模块均直接继承左侧账户费率、代码、区间与单网格 1 手规则。本地没有该标的的 5 分钟缓存时，回测会直接失败，并提示缓存里已有哪些代码；不会在首次运行时自动从数据源补齐。`GET /api/v1/backtest5m/options` 的 `codes` 为空时，响应里的 `message` 会说明要补本地缓存或设置 `FINHUB_INTRADAY_CACHE`。
 
-一次只提交一个代码，没有批量回测入口。可以同时发多个「一个代码」的请求：应用本身不排队，也没有单独的并发配额。经仓库自带的 nginx 时，同一地址大约每秒 10 次、允许突发 30 次，超出返回 429。空的 `code` 目前会返回难读的校验原文，对外文案见 #40。
+- **本地 5 分钟缓存位置与结构（`FINHUB_INTRADAY_CACHE`）**：
+  - `FINHUB_INTRADAY_CACHE` 指向**单个 SQLite 数据库文件路径**（不是目录），默认为 `<FINHUB_DATA_DIR>/intraday.sqlite3`（通常即 `data/intraday.sqlite3`）。
+  - 库内 `bars` 表以 `(code, frequency, adjustflag, timestamp)` 为主键：`code` 归一为 `sh.600000` / `sz.002541` 格式（当前只覆盖沪深 `sh`/`sz`，不支持 `bj`）；`frequency` 取 `"5"`（5 分钟线）或 `"d"`（日线）；`adjustflag` 默认 `"2"`（前复权）；其余列为 `trading_day`（`YYYY-MM-DD`）、`open`、`high`、`low`、`close`、`volume`、`amount`。单个标的至少需 `2000` 根 5 分钟 K 线才会在 `options.codes` 中展示。
+- **批量预热多个代码（需串行执行）**：
+  - 可通过显式补数接口 `POST /api/v1/backtest5m/ensure` 拉取最近 3 年 5 分钟线与 2015 年以来日线（BaoStock 优先、东财/腾讯兜底）并写入缓存。该接口内部使用互斥锁，**同一时刻只允许 1 个补数任务**，并发提交会返回 HTTP 400（`已有回测数据补数任务在运行，请稍后重试`）。请按串行循环逐个预热后再查询 `options`：
+    ```bash
+    export FINHUB_INTRADAY_CACHE=/path/to/intraday.sqlite3
+    for code in 600000 601398 002541; do
+      curl -sS -X POST http://127.0.0.1:8200/api/v1/backtest5m/ensure \
+        -H "Content-Type: application/json" \
+        -d "{\"code\":\"$code\"}"
+      echo
+    done
+    curl -sS http://127.0.0.1:8200/api/v1/backtest5m/options
+    ```
+- **并发上限、应用锁与 nginx 429 重试建议**：
+  - 一次只提交一个代码，没有批量回测入口。
+  - **`POST /api/v1/backtest5m/run` 与 `/report`**：应用层不加锁，以默认单进程 Uvicorn 线程池（默认上限 40 线程）并发运行只读回测；默认部署配置为单进程且内存上限 `700M`（`MemoryMax=700M`），建议客户端将并发度控制在 **4~8 路**，兼顾吞吐与单进程内存余量。
+  - **`POST /api/v1/backtest5m/plateau` 与 `/optimize`**：应用层共用互斥锁，单进程同一时刻**只允许运行 1 个**参数高原或 TPE 搜索任务；并发提交会立即返回 **HTTP 409**（`已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成`），多标的请串行排队执行。
+  - **经仓库 nginx（`/hub/`）限流与退避**：同一来源 IP 受速率 `10 次/秒`（允许突发 `30` 次）与并发连接数 `20` 双重限制，超出均返回 **HTTP 429**；单次请求超时上限为 `600s`。批量并发调用 `/run` 建议控制并发 $\le 8$、平均速率 $\le 8\text{ 次/秒}$；遇到 **429** 时采用**指数退避 + 随机抖动**重试（例如 `0.5s → 1s → 2s → 4s` 加 `0~0.3s` 抖动，最多 4~5 次）；遇到 **409** 时等待当前重计算完成再提交；遇到 **400**（如空 `code` 返回 `参数校验失败：代码不能为空`）属于输入错误，按 `error.message` 修正参数后重试即可（详见第 7 节第 4 条）。
 
 1. **① 单次回测（按当前 K 值）**：给定固定 `k`（默认 `0.7`，即格距 = `0.7 × ATR%`），输出 5 分钟逐笔撮合的收益率、Sharpe/Calmar、最大回撤、权益曲线与逐笔成交明细，并支持一键生成自包含 HTML 绩效报告。
 2. **② 参数高原（寻找稳健 K 区间）**：
