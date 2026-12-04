@@ -43,6 +43,9 @@ def test_baostock_session_restores_global_socket_timeout(monkeypatch):
 
 def test_weekly_digest_and_webhook_payloads(monkeypatch):
     class _FakeScreen:
+        def latest_run(self):
+            return {"id": 1, "status": "success", "finished_at": "2026-11-26T16:45:00+08:00"}
+
         def list_items(self, asset, **_kw):
             if asset == "etf":
                 return 1, [
@@ -59,6 +62,9 @@ def test_weekly_digest_and_webhook_payloads(monkeypatch):
             return 0, []
 
     class _FakeOps:
+        def last_success(self, job):
+            return None
+
         def sources(self):
             return [
                 {"source_id": "tencent", "name": "腾讯", "stale": False, "error": None, "data_date": "2026-11-26"},
@@ -67,6 +73,7 @@ def test_weekly_digest_and_webhook_payloads(monkeypatch):
 
     fake_repos = SimpleNamespace(screen=_FakeScreen(), ops=_FakeOps())
     digest = notify.build_weekly_digest(fake_repos, assets=("etf", "stock"), top_n=5)
+    assert digest["screen_has_run"] is True
     assert len(digest["top_picks"]["etf"]) == 1
     assert len(digest["anomalies"]) == 1
     assert "跌破下轨" in digest["anomalies"][0]["reasons"][0]
@@ -76,6 +83,9 @@ def test_weekly_digest_and_webhook_payloads(monkeypatch):
     text = notify.format_digest_markdown(digest)
     assert "510300" in text
     assert "BaoStock" in text
+    # 已有筛选运行、股票通过数为 0：仍写“暂无通过筛选的标的”。
+    assert "暂无通过筛选的标的" in text
+    assert "尚未执行筛选" not in text
 
     captured = {}
 
@@ -117,3 +127,57 @@ def test_webhook_rejects_unsafe_targets(monkeypatch):
     ])
     with pytest.raises(ValidationError):
         notify.send_webhook("https://hooks.example/hook", digest)
+
+
+def test_weekly_digest_empty_db_marks_screen_not_run():
+    """空库没有任何 screen_run 时，周报不能写成“暂无通过筛选的标的”。"""
+
+    class _EmptyScreen:
+        def latest_run(self):
+            return None
+
+        def list_items(self, _asset, **_kw):
+            return 0, []
+
+    class _EmptyOps:
+        def last_success(self, _job):
+            return None
+
+        def sources(self):
+            return []
+
+    digest = notify.build_weekly_digest(
+        SimpleNamespace(screen=_EmptyScreen(), ops=_EmptyOps()), assets=("etf", "stock")
+    )
+    assert digest["screen_has_run"] is False
+
+    text = notify.format_digest_markdown(digest)
+    assert "尚未执行筛选" in text
+    assert "暂无通过筛选的标的" not in text
+
+
+def test_weekly_digest_successful_job_marks_screen_has_run():
+    """有成功 screen 任务但 latest_run 为空时，仍视为已执行过筛选。"""
+
+    class _EmptyScreen:
+        def latest_run(self):
+            return None
+
+        def list_items(self, _asset, **_kw):
+            return 0, []
+
+    class _Ops:
+        def last_success(self, job):
+            assert job == "screen"
+            return {"job": "screen", "status": "success", "finished_at": "2026-11-26T16:45:00+08:00"}
+
+        def sources(self):
+            return []
+
+    digest = notify.build_weekly_digest(
+        SimpleNamespace(screen=_EmptyScreen(), ops=_Ops()), assets=("etf",)
+    )
+    assert digest["screen_has_run"] is True
+    text = notify.format_digest_markdown(digest)
+    assert "暂无通过筛选的标的" in text
+    assert "尚未执行筛选" not in text
