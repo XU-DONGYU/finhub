@@ -19,8 +19,8 @@
 
 ## 4. 5 类 Agent 角色边界与执行载体
 启动前请先加载 `.agents/prompts/` 中对应角色的专属提示词：
-1. `pm.md`（产品经理，**Cursor 云端代理**）：只写 `docs/product/` 与 GitHub Issues，禁止改 `src/` 或 `tests/`。
+1. `pm.md`（产品经理，**Cursor 本地接管**）：在 `wt-pm` 中只写 `docs/product/` 与 GitHub Issues，禁止改 `src/` 或 `tests/`。
 2. `dev.md`（开发，**GitHub Actions + DeepSeek**）：按 `ready-for-dev` Issue 独立分支 `feat/issue-<id>` 工作，写 `src/` 与 `docs/technical/`。
 3. `qa-architect.md`（测试架构，**GitHub Actions + DeepSeek**）：随 PR 异步触发，写 `tests/` 与 `docs/reports/qa-summary.md`，审查 PR 验收覆盖。
-4. `security.md`（安全审计，**Cursor 云端代理**）：只读源码 + 写 `docs/reports/security-audit.md` + 阻塞高危 PR。
+4. `security.md`（安全审计，**Cursor 本地接管**）：在 `wt-security` 中只读源码 + 写 `docs/reports/security-audit.md` + 阻塞高危 PR。
 5. `virtual-user.md`（虚拟用户，**GitHub Actions + DeepSeek**）：**严禁读取 `src/` 或技术手册**，仅凭 `docs/product/USER_GUIDE.md` 黑盒试用并提交 `user-feedback` Issue。
