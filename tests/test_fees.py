@@ -32,7 +32,13 @@ def test_transfer_fee_defaults_by_instrument():
 
 
 def test_transfer_fee_is_not_charged_on_stamp_tax():
-    """过户费与印花税是两个独立科目：股票往返成本 = 佣金×2 + 印花税 + 过户费×2。"""
+    """过户费与印花税是两个独立科目：股票往返成本 = 佣金×2 + 印花税 + 每边过户费×2。
+
+    本用例的硬编码期望值 ``0.102`` 依赖 ``STAMP_TAX == 0.0005``（2023-08-28 后
+    的 A 股卖出印花税口径）；若印花税口径变更，必须同步更新下方显式前提断言、
+    ``0.102`` 以及 ``docs/technical`` 中的费用说明，避免公式断言与数值断言互相打架。
+    """
+    assert engine.STAMP_TAX == 0.0005, "印花税口径已变更：请同步更新本用例与 docs/technical"
     amount = 100_000.0
     cost = engine.round_trip_cost_pct(
         amount,
@@ -47,4 +53,5 @@ def test_transfer_fee_is_not_charged_on_stamp_tax():
     transfer = amount * 0.001 / 100.0 * 2
 
     assert cost == pytest.approx((commission + stamp + transfer) / amount * 100.0)
+    # 50（佣金）+ 50（印花税）+ 2（过户费）= 102 元 → 0.102%。
     assert cost == pytest.approx(0.102)

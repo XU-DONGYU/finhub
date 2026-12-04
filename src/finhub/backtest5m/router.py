@@ -115,7 +115,10 @@ class PlateauRequest(_CommonRequest):
     window_days: int = Field(126, ge=20, le=1000)
     in_sample_ratio: float = Field(0.70, ge=0.1, le=0.95)
     final_blind_days: int = Field(63, ge=0, le=1000)
-    min_oos_days: int = Field(30, ge=0, le=100_000)
+    # 默认值只引用 service 常量，避免 API 契约与回测实现维护第二套数字。
+    min_oos_days: int = Field(
+        service.DEFAULT_PLATEAU_PARAMS["min_oos_days"], ge=0, le=100_000
+    )
     primary_metric: str = "total_return_pct"
     sampler: str = "tpe"
     n_trials: int = Field(24, ge=1, le=500)
@@ -133,7 +136,9 @@ class OptimizeRequest(_CommonRequest):
         default_factory=lambda: [0.0, 3.0, 5.0, 8.0], min_length=1
     )
     in_sample_ratio: float = Field(0.70, ge=0.1, le=0.95)
-    min_oos_days: int = Field(30, ge=0, le=100_000)
+    min_oos_days: int = Field(
+        service.DEFAULT_OPTIMIZE_PARAMS["min_oos_days"], ge=0, le=100_000
+    )
     primary_metric: str = "total_return_pct"
     n_trials: int = Field(40, ge=1, le=500)
     seed: int = Field(42, ge=0)

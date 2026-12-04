@@ -45,12 +45,12 @@ class _TimeoutSession:
 
 
 def _post(session, *, sleeps: list[float] | None = None, **kwargs):
+    kwargs.setdefault("jitter", lambda: 0.0)
     return post_with_backoff(
         "http://127.0.0.1:8200/api/v1/backtest5m/run",
         {"code": "600000"},
         session=session,
         sleep=(sleeps.append if sleeps is not None else (lambda _delay: None)),
-        jitter=lambda: 0.0,
         **kwargs,
     )
 
@@ -128,15 +128,18 @@ def test_retry_after_is_capped_and_jittered():
 
 
 def test_429_without_retry_after_uses_exponential_backoff():
-    """429 没有 Retry-After 时与 5xx 一样按 1/2/4/8s 退避。"""
+    """429 没有 Retry-After 时与 5xx 一样按 1/2/4/8s 退避，并叠加 0~0.5s 抖动。"""
     session = _RecordingSession([_Response(429) for _ in range(MAX_ATTEMPTS)])
     sleeps: list[float] = []
 
-    response = _post(session, sleeps=sleeps)
+    # 注入固定 0.25s 抖动，既锁定指数底数，又验证抖动确实叠加在每次退避上。
+    response = _post(session, sleeps=sleeps, jitter=lambda: 0.25)
 
     assert response.status_code == 429
     assert len(session.calls) == MAX_ATTEMPTS
-    assert sleeps == [1.0, 2.0, 4.0, 8.0]
+    assert sleeps == [1.25, 2.25, 4.25, 8.25]
+    for base, delay in zip([1.0, 2.0, 4.0, 8.0], sleeps):
+        assert base <= delay <= base + JITTER_MAX
 
 
 def test_max_five_attempts_even_if_caller_asks_more():
@@ -232,3 +235,11 @@ def test_parse_retry_after_invalid_values(value, expected):
 )
 def test_is_retryable_status(status, expected):
     assert is_retryable_status(status) is expected
+
+
+def test_429_without_retry_after_jitter_stays_within_prd_range():
+    """真实随机路径也必须满足 PRD：无 Retry-After 时基线退避 + 0~0.5s。"""
+    for attempt, base in zip(range(1, 5), [1.0, 2.0, 4.0, 8.0]):
+        for _ in range(50):
+            delay = backoff_delay(attempt)
+            assert base <= delay <= base + JITTER_MAX

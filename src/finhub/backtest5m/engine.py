@@ -42,7 +42,7 @@ def round_trip_cost_pct(
     stamp_tax_rate: float = STAMP_TAX,
     transfer_fee_pct: float = 0.0,
 ) -> float:
-    """每格往返成本率（%）= (买入佣金 + 卖出佣金 + 卖出印花税 + 双边过户费) / 金额 × 100。"""
+    """每格往返成本率（%）= (买入佣金 + 卖出佣金 + 卖出印花税 + 每边过户费 × 2) / 金额 × 100。"""
     if amount <= 0:
         return 0.0
     buy = commission(amount, fee_pct, min_fee)
@@ -143,7 +143,8 @@ def run_backtest(
     - ``price_limit_pct``：涨跌停阈值（%），<=0 关闭；一字板锁死的 bar 不撮合；
     - ``volume``：bar 成交量为 0/负值时视为停牌/无成交，该 bar 只记权益不撮合；
     - ``stamp_tax_rate``：卖出印花税率（小数，默认 A 股股票 0.0005；ETF/可转债传 0.0）；
-    - ``transfer_fee_pct``：单边过户费率（%，沪深股票 0.001，买卖各收一次；ETF/可转债传 0.0）；
+    - ``transfer_fee_pct``：每边过户费率（%），买入、卖出各计一次；A 股股票 0.001，
+      ETF/可转债传 0.0；
     - 返回字段与 ``finhub/core/backtest.py`` 保持一致，并新增 ``trades`` 明细。
     """
     out = _empty_backtest()
