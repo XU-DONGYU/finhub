@@ -799,11 +799,11 @@ git push --force-with-lease origin HEAD:<head_ref>
 | 文件 | 覆盖 |
 |---|---|
 | `test_conflict_marker_absent.py` | 四类标记、行号、CRLF、字符串内标记、干净文件放行 |
-| `test_protected_paths.py` | `.github`/`.github/`/`AGENTS.md` 与 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 边界；NFC/NFD 归一化与全角兼容字符；非法路径 fail-closed；agent diff 白名单/删除/越界 |
+| `test_protected_paths.py` | `.github`/`.github/`/`AGENTS.md` 与 `.githubx`、`AGENTS.md.bak`、`docs/AGENTS.md` 边界；NFC/NFD 归一化、全角兼容字符与全角路径分隔符；NFKC 后的边界路径不得误判；非法路径 fail-closed；agent diff 白名单/删除/越界 |
 | `test_circuit_breaker.py` | label 计数、评论删除、评论失败、写 label 失败、旧 label 清理、熔断评论 |
 | `test_push_lease_failure.py` | stale/拒绝/未知分类、lease 命令、失败评论、评论失败仍退出 1、非法输入不执行 git |
 | `test_pr_number_validation.py` | 纯数字/注入/空串/前导零、触发门禁、bot 排除、`main()` 计划输出 |
-| `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、同名多签名“任一兼容即放行”、`@staticmethod` 参数检查、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
+| `test_conflict_resolution.py` | QA 的 `foo(a,b)` / `foo(x)` 复现、默认参数下的参数回退、同名多签名“任一兼容即放行”与“全部不兼容仍报错”、`@staticmethod` 参数检查（含显式 `self`、关键字、实例调用、`*args`）、常规/非常规 `classmethod`、标记/语法/越界组合、dsh 锁版本、prompt 白名单 |
 | `test_cross_module_call_contract.py` | main 改签名/分支改调用点的跨文件 import 解析；clean/本地同名/装饰器跳过；`validate_resolution(context_sources=...)` 接线 |
 
 ```bash
@@ -811,3 +811,8 @@ python -m compileall -q src tests
 python -m pytest -q tests/ci
 python -m pytest -q
 ```
+
+> **Issue #85 后续回归加固**：#86 已合入 AC1～AC3 的实现；本分支 rebase 后保留该实现，
+> 并补充上述边界回归（`staticmethod` 显式 `self`、常规 `classmethod`、全角路径分隔符、
+> NFKC 后的 `.githubx` / `AGENTS.md.bak` / `docs/AGENTS.md`）。这些用例只加强
+> 回归覆盖，不改变 §12.2 的判定语义。
