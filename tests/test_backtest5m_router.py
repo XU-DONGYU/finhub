@@ -35,6 +35,13 @@ def test_request_defaults_match_service_defaults():
         assert actual == expected
 
 
+def test_run_request_price_limit_is_optional_and_zero_is_preserved():
+    assert router.RunRequest(code="600000").price_limit_pct is None
+    assert router.RunRequest(code="300750").price_limit_pct is None
+    assert router.RunRequest(code="600000", price_limit_pct=0).price_limit_pct == 0
+    assert router.RunRequest(code="300750", price_limit_pct=19.9).price_limit_pct == 19.9
+
+
 def test_options_endpoint_lists_cached_codes(client):
     response = client.get("/api/v1/backtest5m/options")
     assert response.status_code == 200
@@ -57,6 +64,7 @@ def test_options_endpoint_lists_cached_codes(client):
         assert key in defaults
     assert defaults["min_bars_5m"] == 2000
     assert defaults["max_positions"] >= 1
+    assert defaults["price_limit_pct"] is None, "未指定时由 service 按标的板块取默认"
     assert len(defaults["plateau"]["stop_losses"]) == 4
     assert defaults["plateau"]["primary_metric"] in {
         "total_return_pct", "sharpe", "calmar", "annual_pct",
@@ -97,6 +105,8 @@ def test_run_endpoint_returns_full_payload(client):
     assert set(result) == {"context", "config", "summary", "equity", "trades"}
     assert result["context"]["code"] == "sh.600000"
     assert result["context"]["lookahead_free"] is True
+    assert result["context"]["price_limit_pct"] == 9.9
+    assert result["context"]["price_limit_source"] == "instrument_default"
     assert result["summary"]["trade_count"] >= 1
     assert len(result["equity"]) == result["context"]["trading_days"]
     assert result["trades"]

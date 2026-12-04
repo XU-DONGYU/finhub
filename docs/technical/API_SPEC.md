@@ -136,7 +136,7 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 ```json
 {"code":"002541","capital":100000,"fee":0.025,"min_fee":5,"k":0.7,
  "stop_loss_pct":5,"max_positions":0,"slippage_pct":0.05,
- "price_limit_pct":9.9,"start":null,"end":null}
+ "start":null,"end":null}
 ```
 
 请求模型在 API 边界先做与 `backtest5m.service` 运行时校验一致的约束，越界直接返回 400
@@ -150,7 +150,7 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 | `stop_loss_pct` | `0 ~ 50` | 破网止损百分比；`0` 关闭 |
 | `max_positions` | `>= 0` | `0` 表示不限制 |
 | `slippage_pct` | `0 ~ 10` | 单边滑点百分比；`0` 关闭 |
-| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；默认 `9.9`，`0` 关闭。上限 50 覆盖主板 10%、科创板/创业板 20%、北交所 30% 及历史特殊标的，留出余量 |
+| `price_limit_pct` | `0 ~ 50` | 涨跌停阈值百分比；**未指定/`null` 时按标的板块取 `default_limit_pct`**（沪深主板 9.9、创业板/科创板 19.9、北交所 29.9（当前缓存仅沪深）、ETF 9.9、科创 ETF 19.9、可转债 19.9），`0` 关闭，显式值覆盖默认。上限 50 覆盖主板 10%、科创板/创业板 20%、北交所 30% 及历史特殊标的，留出余量。ST 无缓存元数据，需显式传 `5` |
 | `stamp_tax_pct` / `transfer_fee_pct` | `0 ~ 1` | 卖出印花税 / 双边过户费百分比；`null` 用标的默认，ETF/可转债传 `0` |
 | `lower` / `upper` | `>= 0.001` | 可选网格上下限；覆盖股票 0.01、ETF/可转债 0.001 的最小变动单位，`0.0005` 会被拒绝 |
 | `start` / `end` | `YYYY-MM-DD` | 可选，`start <= end` 由 service 再校验 |
@@ -161,6 +161,10 @@ Top 0 才表示「筛选后没有标的通过」。旧库缺 `screen_run`/`job_r
 `n_trials 1 ~ 500`、`startup_trials 1 ~ 200`、`seed >= 0`。
 `/backtest5m/report` 的 `ReportRequest` 继承 `RunRequest`，因此 `k`、`stop_loss_pct` 等
 边界同样生效。
+
+响应中的 `context.price_limit_pct` 是最终生效值，`context.price_limit_source` 为
+`instrument_default`（按板块默认）或 `explicit`（调用方显式传入）；`config` 中同样带这两个字段。
+ST 的 5% 涨跌停无法从仅有 bar 的 5 分钟缓存推断，必须显式传 `price_limit_pct=5`。
 
 T+1、一字板涨跌停、停牌（`volume<=0`）不是请求参数，而是执行引擎按逐 bar 数据判断的规则。
 PRD §2.2 验收项与 `tests/test_backtest5m_rules.py` 黄金用例的映射：

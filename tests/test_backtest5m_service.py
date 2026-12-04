@@ -317,10 +317,11 @@ def test_plateau_tpe_mode_is_sparse_and_speeds_up(tmp_path, monkeypatch):
     )
 
 def test_default_params_price_limit_and_plateau_sampler():
+    # 未指定 price_limit_pct 时保留 None，由 run_single/run_plateau 按标的板块回填。
     run_cfg = service.resolve_run_params({})
-    assert run_cfg["price_limit_pct"] == 9.9
+    assert run_cfg["price_limit_pct"] is None
     plateau_cfg = service.resolve_plateau_params({})
-    assert plateau_cfg["price_limit_pct"] == 9.9
+    assert plateau_cfg["price_limit_pct"] is None
     assert plateau_cfg["sampler"] == "tpe"
 
 

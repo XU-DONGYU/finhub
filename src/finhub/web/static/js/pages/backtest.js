@@ -9,7 +9,8 @@
  * - POST api/v1/backtest5m/report   -> {path, file_name, engine, bytes, generated_at, summary, warnings}
  * - GET  api/v1/backtest5m/report/<file_name>（同源下载 / 直接打开）
  * - POST api/v1/backtest5m/optimize -> {search, best, baseline_grid, top, summary, context, data_snapshot}
- * 三个 POST 的 body 都支持可选的 price_limit_pct（涨跌停阈值%，0=关闭）。
+ * 三个 POST 的 body 都支持可选的 price_limit_pct（涨跌停阈值%，0=关闭；
+ * 留空则不发送该字段，由后端按标的板块使用 default_limit_pct）。
  * 页面只展示后端数值，不做任何回测/净值计算；接口未就绪时给出可操作的提示而不是白屏。
  */
 
@@ -36,7 +37,8 @@ const DEFAULTS = {
   stop_loss_pct: 5,
   max_positions: 0,
   slippage_pct: 0.05,
-  price_limit_pct: 9.9,
+  // 留空 = 未指定，由后端按标的板块取 default_limit_pct
+  price_limit_pct: '',
   start: '',
   end: '',
   k_start: 0.5,
@@ -188,6 +190,15 @@ function firstNum(source, keys) {
     if (isNum(source[key])) return source[key];
   }
   return null;
+}
+
+/**
+ * 涨跌停阈值是可选字段：留空时不把 key 放进请求体，交由后端按标的板块取
+ * default_limit_pct；显式 0 仍表示关闭该规则。返回可展开的对象。
+ */
+function optionalPriceLimit(raw) {
+  const textValue = String(raw == null ? '' : raw).trim();
+  return textValue === '' ? {} : { price_limit_pct: Number(textValue) };
 }
 
 function firstValue(source, keys) {
@@ -959,7 +970,7 @@ export function mount(root, ctx) {
     '            <input id="bt-max-pos" class="input" type="number" min="0" max="50" step="1"></div>' +
     '          <div class="field"><label class="field-label" for="bt-slippage">单边滑点（%）</label>' +
     '            <input id="bt-slippage" class="input" type="number" min="0" max="5" step="0.01"></div>' +
-    '          <div class="field"><label class="field-label" for="bt-price-limit">涨跌停阈值（%，0=关闭）</label>' +
+    '          <div class="field"><label class="field-label" for="bt-price-limit">涨跌停阈值（%，0=关闭，留空=按板块自动）</label>' +
     '            <input id="bt-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
     '          <div class="field"><label class="field-label" for="bt-start">开始日期（留空=全部）</label>' +
     '            <input id="bt-start" class="input" type="date"></div>' +
@@ -1019,7 +1030,7 @@ export function mount(root, ctx) {
     '            <input id="bt-blind" class="input" type="number" min="0" max="1000" step="1"></div>' +
     '          <div class="field"><label class="field-label" for="bt-min-oos">最小样本外天数</label>' +
     '            <input id="bt-min-oos" class="input" type="number" min="0" max="2000" step="1"></div>' +
-    '          <div class="field"><label class="field-label" for="bt-plateau-price-limit">涨跌停阈值（%，0=关闭）</label>' +
+    '          <div class="field"><label class="field-label" for="bt-plateau-price-limit">涨跌停阈值（%，0=关闭，留空=按板块自动）</label>' +
     '            <input id="bt-plateau-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
     '        </div>' +
     '      </details>' +
@@ -1071,7 +1082,7 @@ export function mount(root, ctx) {
     '              <option value="tpe">TPE（贝叶斯）</option>' +
     '              <option value="grid">网格穷举（确定性）</option>' +
     '            </select></div>' +
-    '          <div class="field"><label class="field-label" for="bt-opt-price-limit">涨跌停阈值（%，0=关闭）</label>' +
+    '          <div class="field"><label class="field-label" for="bt-opt-price-limit">涨跌停阈值（%，0=关闭，留空=按板块自动）</label>' +
     '            <input id="bt-opt-price-limit" class="input" type="number" min="0" max="50" step="1"></div>' +
     '          <label class="bt-check-field" for="bt-opt-compare">' +
     '            <input id="bt-opt-compare" type="checkbox" checked><span>同时跑网格穷举对照</span></label>' +
@@ -1283,7 +1294,7 @@ export function mount(root, ctx) {
       stop_loss_pct: asNum('bt-stop'),
       max_positions: asNum('bt-max-pos'),
       slippage_pct: asNum('bt-slippage'),
-      price_limit_pct: asNum('bt-price-limit'),
+      ...optionalPriceLimit(value('bt-price-limit')),
       start: value('bt-start') || null,
       end: value('bt-end') || null,
     });
@@ -1316,7 +1327,7 @@ export function mount(root, ctx) {
       in_sample_ratio: asNum('bt-in-ratio'),
       final_blind_days: asNum('bt-blind'),
       min_oos_days: asNum('bt-min-oos'),
-      price_limit_pct: asNum('bt-plateau-price-limit'),
+      ...optionalPriceLimit(value('bt-plateau-price-limit')),
       primary_metric: value('bt-primary') || DEFAULTS.primary_metric,
     });
   }
@@ -1349,7 +1360,7 @@ export function mount(root, ctx) {
       sampler: value('bt-opt-sampler') || DEFAULTS.sampler,
       startup_trials: asNum('bt-opt-startup'),
       compare_grid: !!(compare && compare.checked),
-      price_limit_pct: asNum('bt-opt-price-limit'),
+      ...optionalPriceLimit(value('bt-opt-price-limit')),
       start: value('bt-start') || null,
       end: value('bt-end') || null,
     });
@@ -1364,7 +1375,7 @@ export function mount(root, ctx) {
     if (!isNum(payload.stop_loss_pct) || payload.stop_loss_pct < 0) return '止损不能为负';
     if (!isNum(payload.max_positions) || payload.max_positions < 0) return '最大持仓格需 ≥ 0（0 = 不限）';
     if (!isNum(payload.slippage_pct) || payload.slippage_pct < 0) return '滑点不能为负';
-    if (!isNum(payload.price_limit_pct) || payload.price_limit_pct < 0 || payload.price_limit_pct > 50) return '涨跌停阈值需在 0–50% 之间（0 = 关闭）';
+    if (payload.price_limit_pct != null && (!isNum(payload.price_limit_pct) || payload.price_limit_pct < 0 || payload.price_limit_pct > 50)) return '涨跌停阈值需在 0–50% 之间（0 = 关闭，留空 = 按板块自动）';
     return '';
   }
 
@@ -1382,7 +1393,7 @@ export function mount(root, ctx) {
     if (!isNum(payload.n_trials) || payload.n_trials < 1 || payload.n_trials > 500 || !Number.isInteger(payload.n_trials)) return 'TPE 搜索预算 n_trials 需为 1–500 的整数';
     if (!isNum(payload.seed) || payload.seed < 0 || payload.seed > 2147483647 || !Number.isInteger(payload.seed)) return '随机种子需为 0–2147483647 的整数';
     if (!isNum(payload.startup_trials) || payload.startup_trials < 1 || payload.startup_trials > 200 || !Number.isInteger(payload.startup_trials)) return '启动随机试验数需为 1–200 的整数';
-    if (!isNum(payload.price_limit_pct) || payload.price_limit_pct < 0 || payload.price_limit_pct > 50) return '涨跌停阈值需在 0–50% 之间（0 = 关闭）';
+    if (payload.price_limit_pct != null && (!isNum(payload.price_limit_pct) || payload.price_limit_pct < 0 || payload.price_limit_pct > 50)) return '涨跌停阈值需在 0–50% 之间（0 = 关闭，留空 = 按板块自动）';
     return '';
   }
 
@@ -1401,7 +1412,7 @@ export function mount(root, ctx) {
     if (!isNum(payload.startup_trials) || payload.startup_trials < 1 || payload.startup_trials > 200 || !Number.isInteger(payload.startup_trials)) return '启动随机试验数需在 1–200 之间';
     if (payload.startup_trials > payload.n_trials) return '启动随机试验数不能大于搜索预算 n_trials';
     if (!['tpe', 'grid'].includes(payload.sampler)) return '采样器只能是 TPE 或网格穷举';
-    if (!isNum(payload.price_limit_pct) || payload.price_limit_pct < 0 || payload.price_limit_pct > 50) return '涨跌停阈值需在 0–50% 之间（0 = 关闭）';
+    if (payload.price_limit_pct != null && (!isNum(payload.price_limit_pct) || payload.price_limit_pct < 0 || payload.price_limit_pct > 50)) return '涨跌停阈值需在 0–50% 之间（0 = 关闭，留空 = 按板块自动）';
     return '';
   }
 

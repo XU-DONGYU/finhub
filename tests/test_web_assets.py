@@ -182,7 +182,8 @@ def test_backtest_page_price_limit_report_and_tpe():
     assert 'id="bt-price-limit"' in page, "单次回测缺少涨跌停阈值输入"
     assert 'id="bt-plateau-price-limit"' in page, "参数高原缺少涨跌停阈值输入"
     assert 'id="bt-opt-price-limit"' in page, "参数搜索缺少涨跌停阈值输入"
-    assert page.count("price_limit_pct: asNum(") == 3, "三个 POST body 都应携带 price_limit_pct"
+    assert page.count("...optionalPriceLimit(value('") == 3, \
+        "三个 POST body 只在填写时携带 price_limit_pct，留空交给后端按板块取默认"
 
     # 绩效报告区块
     for label in ("生成绩效报告", "打开报告", "内置（自包含）", "quantstats", "warnings", "bt-report-engine"):

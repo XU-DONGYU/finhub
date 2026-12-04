@@ -135,9 +135,15 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 - 路径近似：开盘 → 最低/最高 → 最高/最低 → 收盘（按阳线/阴线决定中间顺序）；
 - 跳空：开盘价已穿越的档位按开盘价成交，不假设能在中间价成交；
 - T+1：按 `trading_day` 判断，当日买入仓位当日不可卖；
-- 涨跌停：`price_limit_pct`（默认 9.9，0=关闭）> 0 时，若某根 bar 高开低收完全走平
+- 涨跌停：`price_limit_pct`（`0`=关闭）> 0 时，若某根 bar 高开低收完全走平
   （`high == low`）且相对**前一交易日收盘**涨跌幅达到阈值，视为一字板锁死，该 bar 不撮合，
-  计入 `limit_locked_bars` / `limit_locked_days`；主板 10%、创业板/科创板 20%、ST 5%；
+  计入 `limit_locked_bars` / `limit_locked_days`。**未显式传 `price_limit_pct` 时**，
+  service 按标的代码自动取 `_instrument_trade_rules().default_limit_pct`：
+  沪深主板/中小板 9.9、创业板/科创板 19.9、北交所 29.9（当前 5 分钟缓存仅支持沪深，
+  该档位为后续缓存扩展预留）、ETF 9.9（科创 ETF `588xxx` 19.9）、可转债 19.9；
+  显式传值（含 `0`）始终优先，结果写在 `price_limit_source`
+  （`instrument_default` / `explicit`）。5 分钟缓存只有 bar、没有 ST 名称/元数据，
+  ST 的 5% 需显式传 `price_limit_pct=5`，不会被自动识别；
 - 停牌/无成交：`volume <= 0` 的 bar 只记录权益，不撮合买卖，也不会触发止损清仓；
   复牌后的 bar 恢复正常撮合；`volume` 字段缺失时按正常 bar 处理，兼容历史调用方；
 - 现金约束：买入必须由可用现金支付，不足则跳过并计入 `skipped_buys`；
@@ -258,6 +264,7 @@ curl http://127.0.0.1:8200/api/v1/backtest5m/options
     "defaults": {
       "capital": 100000, "fee": 0.025, "min_fee": 5.0, "k": 0.7,
       "stop_loss_pct": 5.0, "max_positions": 8, "slippage_pct": 0.05,
+      "price_limit_pct": null,
       "min_bars_5m": 2000, "daily_context_min": 20,
       "plateau": {
         "k_start": 0.5, "k_end": 1.5, "k_step": 0.05,
@@ -298,12 +305,13 @@ curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/run \
       "anchor_date": "2024-12-31", "anchor_price": 9.5,
       "atr14": 0.18, "atr_pct": 1.9,
       "range_low": 8.4, "range_high": 10.6,
+      "price_limit_pct": 9.9, "price_limit_source": "instrument_default",
       "min_bars_5m": 2000, "lookahead_free": true
     },
     "config": {
       "code": "sh.600000", "capital": 100000, "fee": 0.025, "min_fee": 5,
       "k": 0.7, "stop_loss_pct": 5, "max_positions": 8, "slippage_pct": 0.05,
-      "price_limit_pct": 9.9,
+      "price_limit_pct": 9.9, "price_limit_source": "instrument_default",
       "start": "2025-01-02", "end": "2025-06-30",
       "grid_lower": 8.4, "grid_upper": 10.6, "gap_pct": 1.4,
       "gap_target_pct": 1.33, "min_gap_pct": 0.25,
@@ -540,6 +548,10 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 - 新增长历史兜底链：BaoStock → 东方财富（近 31 个交易日）→ 腾讯（近 320 根），
   并在缓存缺失时给出可操作的错误提示。
 - 新增 `price_limit_pct` 一字板涨跌停约束与 `limit_locked_bars/days` 诊断字段。
+- 未指定 `price_limit_pct` 时按标的板块/品种自动使用 `default_limit_pct`
+  （#55）：主板 9.9、创业板/科创板 19.9、北交所 29.9、ETF 9.9（科创 ETF 19.9）、
+  可转债 19.9；显式 `0` 仍关闭，显式其他值覆盖默认，`price_limit_source` 记录来源。
+  ST 无缓存元数据，需显式传 `5`。
 - 新增 `optimizer.py`（optuna TPE，可退化网格）与 `/optimize` 接口；
   新增 `report.py`（自包含 HTML，可选 quantstats）与 `/report` 接口。
 - 新增 A 股规则黄金用例与 `scripts/crosscheck_rules.py`，

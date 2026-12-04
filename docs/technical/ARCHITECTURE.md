@@ -201,7 +201,10 @@ finhub/
 （`grid`）都是百分比费率但分属不同接口，分别显示为「回测手续费率」「网格佣金费率」。
 `backtest5m/router.py` 的请求模型在 API 边界先做与 `service` 一致的 `ge/le` 约束
 （资金、K、滑点、涨跌停、印花税、过户费、止损等），非法值不再进入回测；`0` 保留为
-「关闭规则」的合法语义。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
+「关闭规则」的合法语义。`price_limit_pct` 省略或传 `null` 时，service 按标的代码取
+`default_limit_pct`（主板 9.9、创业板/科创板 19.9、北交所 29.9、ETF 9.9/科创 ETF 19.9、
+可转债 19.9），显式值优先，并在 `context.price_limit_source` 标记来源；ST 无缓存元数据，
+需显式传 `5`。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

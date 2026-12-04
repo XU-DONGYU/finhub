@@ -38,7 +38,8 @@ DEFAULT_RUN_PARAMS: dict[str, Any] = {
     "stop_loss_pct": 5.0,
     "max_positions": 8,
     "slippage_pct": 0.05,
-    "price_limit_pct": 9.9,
+    # None = 未指定：按标的板块/品种取 _instrument_trade_rules() 的 default_limit_pct
+    "price_limit_pct": None,
 }
 
 DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
@@ -56,7 +57,7 @@ DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
     "primary_metric": "total_return_pct",
     "slippage_pct": 0.05,
     "max_positions": 8,
-    "price_limit_pct": 9.9,
+    "price_limit_pct": None,
     "sampler": "tpe",
     "n_trials": 24,
     "seed": 42,
@@ -225,9 +226,8 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
         "max_positions": _integer(
             params, "max_positions", default_max_pos, minimum=0
         ),
-        "price_limit_pct": _number(
-            params, "price_limit_pct", DEFAULT_RUN_PARAMS["price_limit_pct"],
-            minimum=0.0, maximum=50.0,
+        "price_limit_pct": _optional_number(
+            params, "price_limit_pct", minimum=0.0, maximum=50.0
         ),
         "stamp_tax_pct": _optional_number(params, "stamp_tax_pct", minimum=0.0, maximum=1.0),
         "transfer_fee_pct": _optional_number(params, "transfer_fee_pct", minimum=0.0, maximum=1.0),
@@ -493,6 +493,28 @@ def _instrument_trade_rules(code: str) -> dict[str, Any]:
     }
 
 
+def _apply_price_limit_default(code: str, config: dict[str, Any]) -> dict[str, Any]:
+    """未显式指定 ``price_limit_pct`` 时，按标的板块/品种回填 ``default_limit_pct``。
+
+    - 显式传入（含 ``0``）始终优先，``0`` 表示关闭涨跌停规则；
+    - 未指定（``None`` / 空串）时使用 :func:`_instrument_trade_rules` 的
+      ``default_limit_pct``：沪深主板 9.9、创业板/科创板 19.9、北交所 29.9、
+      ETF 9.9（科创 ETF 588xxx 为 19.9）、可转债 19.9；
+    - 5 分钟缓存只有 bar、没有 ST 名称/元数据，ST 的 5% 需显式传
+      ``price_limit_pct=5``；有效值会写入 ``price_limit_source`` 便于诊断。
+    """
+    explicit = config.get("price_limit_pct")
+    if explicit is None:
+        config["price_limit_pct"] = float(
+            _instrument_trade_rules(code)["default_limit_pct"]
+        )
+        config["price_limit_source"] = "instrument_default"
+    else:
+        config["price_limit_pct"] = float(explicit)
+        config["price_limit_source"] = "explicit"
+    return config
+
+
 def _effective_trade_rules(code: str, config: Mapping[str, Any]) -> dict[str, Any]:
     rules = _instrument_trade_rules(code)
     if config.get("stamp_tax_pct") is not None:
@@ -673,6 +695,7 @@ def run_single(
     normalized, bars_5m, daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
+    config = _apply_price_limit_default(normalized, config)
 
     effective_start = str(bars_5m[0]["trading_day"])
     effective_end = str(bars_5m[-1]["trading_day"])
@@ -789,6 +812,7 @@ def run_single(
         "range_source": grid_dict["range_source"],
         "min_bars_5m": MIN_BARS_5M,
         "price_limit_pct": config["price_limit_pct"],
+        "price_limit_source": config.get("price_limit_source"),
         "limit_locked_bars": backtest["limit_locked_bars"],
         "limit_locked_days": backtest["limit_locked_days"],
         "lookahead_free": True,
@@ -977,6 +1001,7 @@ def run_plateau(
     normalized, bars_5m, daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
+    config = _apply_price_limit_default(normalized, config)
     trade_rules = _effective_trade_rules(normalized, config)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
@@ -1463,6 +1488,7 @@ def run_optimize(
     normalized, bars_5m, daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
+    config = _apply_price_limit_default(normalized, config)
     trade_rules = _effective_trade_rules(normalized, config)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
