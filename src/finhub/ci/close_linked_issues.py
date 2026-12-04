@@ -69,13 +69,12 @@ _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 #: 非 owner 合入时唯一允许自动关闭的 PR 标签（显式 opt-in，便于审计）。
 AUTO_CLOSE_LABEL = "auto-close"
 
-# ``gh`` 在 Issue / Pull Request 不存在时的常见输出。全部转小写后做包含匹配。
-# ``could not resolve to a pullrequest`` 是 ``gh pr view`` 打到纯 Issue 时的 GraphQL 文案，
-# 不含 “not found”，必须单独识别，否则兼容路径会把正常 Issue 当成查询失败。
+# ``gh issue view`` 在 Issue 不存在时的常见输出。全部转小写后做包含匹配。
+# 不要把这些宽泛标记用于 ``gh pr view``：网关或代理的 “HTTP 404: Not Found”
+# 不是 “这个编号不是 Pull Request”，复用会导致兼容路径误关 PR。
 _NOT_FOUND_MARKERS = (
     "not found",
     "could not resolve to an issue",
-    "could not resolve to a pullrequest",
     "no issue with number",
     "http 404",
     "http: 404",
@@ -322,18 +321,28 @@ def sorted_candidates(candidates: Iterable[str]) -> list[str]:
 
 
 def is_not_found_error(stderr: str) -> bool:
-    """判断 ``gh`` 失败是否属于“Issue 或 Pull Request 不存在”，而不是限流/鉴权/网络故障。"""
+    """判断 ``gh issue view`` 失败是否属于“Issue 不存在”，而不是限流/鉴权/网络故障。"""
     text = (stderr or "").lower()
     return any(marker in text for marker in _NOT_FOUND_MARKERS)
 
 
-def is_unsupported_json_field(stderr: str) -> bool:
-    """``gh --json`` 请求了当前 CLI 不认识的字段。
+def is_pr_not_found_error(stderr: str) -> bool:
+    """判断 ``gh pr view`` 失败是否表示“这个编号不是 Pull Request”。
 
-    GitHub-hosted runner 对 ``isPullRequest`` 返回
-    ``Unknown JSON field: "isPullRequest"``。这不是限流、鉴权或网络故障。
+    只认 GraphQL 的 ``Could not resolve to a PullRequest``。
+    ``HTTP 404: Not Found`` 可能是网关或代理页面，不能当成“不是 PR”。
     """
-    return "unknown json field" in (stderr or "").lower()
+    return "could not resolve to a pullrequest" in (stderr or "").lower()
+
+
+def is_unsupported_json_field(stderr: str) -> bool:
+    """当前 ``gh`` 是否拒绝了 ``isPullRequest`` 这个 JSON 字段。
+
+    必须同时看到 ``Unknown JSON field`` 和字段名。其它字段的拼写错误
+    不能走兼容降级，否则会被当成 runner 版本问题。
+    """
+    text = (stderr or "").lower()
+    return "unknown json field" in text and "ispullrequest" in text
 
 
 def parse_issue_view(stdout: str) -> IssueView:
@@ -454,7 +463,7 @@ def close_linked_issues(
                     title=info.title,
                     is_pull_request=True,
                 )
-            elif not is_not_found_error(pr_view.stderr):
+            elif not is_pr_not_found_error(pr_view.stderr):
                 out(
                     f"[ERROR] 无法判断 #{number} 是不是 Pull Request："
                     f"{_stderr_excerpt(pr_view.stderr)}；请检查 token、权限或 API 限流。"
