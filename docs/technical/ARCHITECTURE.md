@@ -336,7 +336,8 @@ finhub/
   别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
-- 所有页面共享 `AppShell`：可折叠左侧边栏、顶部数据日期状态条与代码快速跳转、日/夜主题切换、
+- 所有页面共享 `AppShell`：可折叠左侧边栏（默认紧凑 `172px`）、顶部数据日期状态条与代码快速跳转、日/夜主题切换、
+  `Inter` + `tabular-nums` 等宽数字排版（`@fontsource/inter` 离线打包）、健康检查版本与 `finhub.__version__` 同步、
   加载骨架、错误提示与空状态引导。空态引导与错误态严格分离：筛选页用 `has_run`、
   主力追踪页与 ETF 重叠页用 `has_sync`；空库提示「尚未执行/同步」并给出入口（`#/ops` 或重新加载），
   真实异常才显示红色错误态与重试。`#/overlap` 必须先完成 `/overlap/indices` 判定再通过

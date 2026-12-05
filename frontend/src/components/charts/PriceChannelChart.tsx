@@ -39,7 +39,7 @@ export function PriceChannelChart({
           trigger: 'axis',
           backgroundColor: p.tooltipBg,
           borderColor: p.border,
-          textStyle: { color: p.text, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+          textStyle: { color: p.text, fontSize: 12, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
           valueFormatter: (val: unknown) => (isNum(val) ? val.toFixed(digits) : '—'),
         },
         legend: {
@@ -53,7 +53,7 @@ export function PriceChannelChart({
           type: 'category',
           data: dates.length ? [...dates] : close.map((_, i) => String(i + 1)),
           axisLine: { lineStyle: { color: p.border } },
-          axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' },
+          axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
         },
         yAxis: {
           type: 'value',
@@ -62,7 +62,7 @@ export function PriceChannelChart({
           axisLabel: {
             color: p.text3,
             fontSize: 11,
-            fontFamily: 'JetBrains Mono, monospace',
+            fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
             formatter: (v: number) => v.toFixed(digits),
           },
         },

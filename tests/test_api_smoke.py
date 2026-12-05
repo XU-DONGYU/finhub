@@ -48,9 +48,12 @@ def client(tmp_path, monkeypatch):
 
 
 def test_health(client):
+    from finhub import __version__
+
     r = client.get("/api/v1/health")
     assert r.status_code == 200
     assert r.json()["data"]["db"] is True
+    assert r.json()["data"]["version"] == __version__
 
 
 def test_index_favicon_and_static_cache_headers(client):

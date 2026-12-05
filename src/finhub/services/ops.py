@@ -6,6 +6,7 @@ import json
 import threading
 import time
 
+from .. import __version__
 from ..api.deps import get_registry
 from ..config import Settings, get_settings
 from ..core import screen_config
@@ -28,7 +29,7 @@ def health(repos: Repos, db) -> dict:
             last_track = {"finished_at": meta}
     return {
         "status": "ok" if db_ok else "degraded",
-        "version": "1.0.0",
+        "version": __version__,
         "db": db_ok,
         "db_size_mb": db.size_mb(),
         "last_screen_run": last_screen_run,
