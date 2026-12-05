@@ -185,6 +185,18 @@ finhub/
   模块级常量。前端 `#/track` 据此渲染「尚未同步主力追踪数据」空态及 `#/ops`「主力追踪同步」
   入口，并提示可运行 `python -m finhub.cli sync track`；真正的读库/上游异常才走错误态。
   该口径与筛选页 `has_run` 一致：空库不等于业务结论（「没有数据」不是「没有主力资金」）。
+- ETF 重叠空态语义：`services.tracking.overlap_indices()` 返回 `has_sync`，值为
+  `overlap_dates()` 是否非空（即是否已有 `overlap_pair` 物化结果）。刚 `initdb` 时返回
+  `has_sync=false`，同时保留 `weight_date=null`、`dates=[]` 与完整 `indices` 列表；
+  同步指数权重并重建重叠后返回 `has_sync=true`。`overlap_pair` / `overlap_matrix` /
+  `overlap_members` 在无数据时**继续**抛 `DataUnavailableError`（HTTP 503）或
+  `NotFoundError`（404），不因新增 `has_sync` 改成 200 空态——空态判定责任在前端：
+  `#/overlap` 先 `await loadIndices()`，`has_sync=false`（或 `dates` 为空且无
+  `weight_date`）时不再请求 `/overlap/matrix`、`/overlap/pairs`，而是在
+  `#ov-matrix` / `#ov-detail` 展示「尚未同步指数重叠数据」并提供 `#/ops` 与
+  「重新加载」入口；只有 `/overlap/indices` 自身失败，或已同步后 matrix/pair 请求
+  异常时，才显示「矩阵加载失败」「重叠对比加载失败」错误态与重试按钮。
+  该口径与 `#/screener` 的 `has_run`、`#/track` 的 `has_sync` 一致。
 - API 单位：为兼容旧 screener 契约，`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
 - 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。
@@ -285,6 +297,7 @@ finhub/
 | GET | `/track/etf/series` | 分组净申赎序列 |
 | GET | `/track/etf/signals` | L1/L2 推断线索 |
 | GET | `/track/dragon-tiger` | 龙虎榜/机构榜/游资榜 |
+| GET | `/overlap/indices` | 可用权重日期与指数清单；空库 `has_sync=false` 的 200 空态 |
 | GET | `/overlap/pairs` | 两指数重叠 |
 | GET | `/overlap/matrix` | 多指数矩阵 |
 | GET | `/overlap/members` | 交集/差集明细（代码、名称，不含权重） |
@@ -302,8 +315,10 @@ finhub/
 - `/hub/` 单页应用，Hash 路由：`#/overview`、`#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`。
 - 原生 ES Modules，无构建、无 CDN、无内联事件；SVG 自绘图表。
 - 所有页面共享：顶部导航、数据日期条、加载骨架、错误提示、空状态。空态引导与错误态
-  严格分离：筛选页用 `has_run`、主力追踪页用 `has_sync`；空库提示「尚未执行/同步」并给出
-  入口（`#/ops` 或重新加载），真实异常才显示红色错误态与重试。
+  严格分离：筛选页用 `has_run`、主力追踪页与 ETF 重叠页用 `has_sync`；空库提示
+  「尚未执行/同步」并给出入口（`#/ops` 或重新加载），真实异常才显示红色错误态与重试。
+  `#/overlap` 必须先完成 `/overlap/indices` 判定再决定是否请求 matrix/pairs，避免空库
+  冷启动的 503 红字。
 - 列表统一分页（默认 50/页）、排序、搜索防抖；详情用右侧抽屉。
 - 免责声明固定可见：研究工具，不构成投资建议。
 
