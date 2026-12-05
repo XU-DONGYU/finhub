@@ -12,7 +12,7 @@
 
 import { esc } from '../format.js';
 
-const MODULES = [
+export const MODULES = [
   { id: 'all', label: '全部' },
   { id: 'screener', label: '网格筛选' },
   { id: 'grid', label: '网格构建' },
@@ -37,7 +37,7 @@ const MODULE_HREFS = {
   metric: '#/wiki?section=sec-2',
 };
 
-const CHAPTERS = [
+export const CHAPTERS = [
   { sec: 'sec-1', label: '第一章 · 网格本质与前提', short: '本质' },
   { sec: 'sec-2', label: '第二章 · 标的筛选与打分', short: '筛选' },
   { sec: 'sec-3', label: '第三章 · 网格构建与诊断', short: '网格' },
@@ -46,7 +46,7 @@ const CHAPTERS = [
   { sec: 'sec-6', label: '第六章 · 专有名词与缩写', short: '词典' },
 ];
 
-const SECTION_ALIASES = {
+export const SECTION_ALIASES = {
   'sec-1': 'sec-1', ch1: 'sec-1', 'chapter-1': 'sec-1', '1': 'sec-1',
   'grid-essence': 'sec-1', essence: 'sec-1', basics: 'sec-1',
   'sec-2': 'sec-2', ch2: 'sec-2', 'chapter-2': 'sec-2', '2': 'sec-2',
@@ -1004,7 +1004,7 @@ function pageHtml() {
     '</div>';
 }
 
-function normalizeQuery(value) {
+export function normalizeQuery(value) {
   return String(value == null ? '' : value).trim().toLowerCase();
 }
 
@@ -1012,6 +1012,22 @@ function termSearchText(item) {
   return [item.id, item.term, item.en, (item.aliases || []).join(' '), item.definition, item.formula, item.source]
     .join(' ')
     .toLowerCase();
+}
+
+/**
+ * 纯函数：按关键词与模块过滤词条，供页面与 Node 侧测试共用。
+ * 关键词匹配 id/中文名/英文名/别名/释义/公式/口径来源，大小写不敏感并 trim；
+ * moduleId 为 'all'（或空）时不过滤模块，非法模块返回空列表而不是抛错。
+ */
+export function filterGlossary(query, moduleId = 'all', glossary = GLOSSARY) {
+  const key = normalizeQuery(query);
+  const module = moduleId || 'all';
+  return glossary.filter((item) => {
+    const moduleOk = module === 'all' || (item.modules || [item.module]).includes(module);
+    if (!moduleOk) return false;
+    if (!key) return true;
+    return termSearchText(item).includes(key);
+  });
 }
 
 function termHtml(item) {
@@ -1030,7 +1046,7 @@ function termHtml(item) {
     '</article>';
 }
 
-function resolveTermId(raw) {
+export function resolveTermId(raw) {
   const key = normalizeQuery(raw);
   if (!key) return null;
   const exact = GLOSSARY.find((item) => item.id.toLowerCase() === key);
@@ -1041,7 +1057,7 @@ function resolveTermId(raw) {
   return byAlias ? byAlias.id : null;
 }
 
-function resolveSectionId(raw) {
+export function resolveSectionId(raw) {
   const key = normalizeQuery(raw);
   if (!key) return null;
   return SECTION_ALIASES[key] || null;
@@ -1086,13 +1102,7 @@ export function mount(outlet, ctx) {
 
   function renderGlossary() {
     if (!list) return;
-    const query = normalizeQuery(state.query);
-    const matched = GLOSSARY.filter((item) => {
-      const moduleOk = state.module === 'all' || (item.modules || [item.module]).includes(state.module);
-      if (!moduleOk) return false;
-      if (!query) return true;
-      return termSearchText(item).includes(query);
-    });
+    const matched = filterGlossary(state.query, state.module);
     list.innerHTML = matched.map(termHtml).join('');
     if (status) {
       const moduleText = state.module === 'all' ? '全部模块' : '模块：' + moduleLabel(state.module);

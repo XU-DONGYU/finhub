@@ -314,9 +314,10 @@ finhub/
 
 ## 7. 前端
 
-- `/hub/` 单页应用，主导航 Hash 路由：`#/overview`、`#/screener`、`#/grid`、
+- `/hub/` 单页应用，7 个主导航 Hash 路由：`#/overview`、`#/screener`、`#/grid`、
   `#/track`、`#/overlap`、`#/ops`、`#/wiki`；`#/backtest` 作为网格分析页的
-  5 分钟回测入口保留（复用 `grid.mount(..., {mode:'5m'})`）。
+  5 分钟回测兼容入口保留（复用 `grid.mount(..., {mode:'5m'})`），因此共 8 条
+  Hash 路由。未知路由由 `router.js` 回退 `#/overview`。
 - 原生 ES Modules，无构建、无 CDN、无内联事件；SVG 自绘图表。
 - `#/wiki`「网格百科」是独立知识页（`pages/wiki.js` + `.wiki-*` 样式）：按
   「本质与前提 → 筛选 → 网格构建 → 5 分钟回测 → 组合/追踪/运维 → 术语表」
@@ -324,8 +325,12 @@ finhub/
   原理图。它**只读前端常量、不调用 API、不复制业务计算**，并通过
   `#/wiki?section=<sec>`（兼容 `ch1`/`chapter-1`）与 `#/wiki?term=<id>`
   定位章节/词条；第六章支持关键词实时搜索与模块标签筛选。
-  口径来源仍以 `core/`、`backtest5m/` 与 `docs/technical/METRIC-SOURCES.md`
-  为准，页面文案由 `tests/test_wiki_page.py` 静态锁定。
+  `pages/wiki.js` 导出 `resolveSectionId()` / `resolveTermId()` / `filterGlossary()`
+  纯函数，页面与测试共用；`tests/test_wiki_page.py` 既静态锁定六章、3 幅 SVG、
+  79 个词条与公式标识，也在 Node 可用时导入上述纯函数，覆盖 `ch1`/`chapter-1`
+  别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与
+  模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
+  `docs/technical/METRIC-SOURCES.md` 为准。
 - 所有页面共享：顶部导航、数据日期条、加载骨架、错误提示、空状态。空态引导与错误态
   严格分离：筛选页用 `has_run`、主力追踪页与 ETF 重叠页用 `has_sync`；空库提示
   「尚未执行/同步」并给出入口（`#/ops` 或重新加载），真实异常才显示红色错误态与重试。
@@ -401,7 +406,7 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
   （需 `pip install rqalpha` + `rqalpha download-bundle --confirm`）；
   对齐清单见 [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)。
 - 旧 screener 5,324 只股票可迁移并复现四类资产通过数；单票分析在固定夹具上复现旧指标。
-- 页面可打开七个导航页（含新增 `#/wiki` 网格百科）；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据；百科六章、3 幅 SVG 与术语搜索/定位可用。
+- 页面可打开 7 个主导航页（含新增 `#/wiki` 网格百科；连同 `#/backtest` 兼容入口共 8 条 Hash 路由）；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据；百科六章、3 幅 SVG 与术语搜索/定位可用。
 - 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
 - 安全：无密钥入库/入前端；写接口需登录 + CSRF；SQL 注入与路径穿越测试通过。
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、
