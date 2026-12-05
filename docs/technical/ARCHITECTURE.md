@@ -324,6 +324,12 @@ finhub/
   参数高原与 `#/overlap` 指数重叠矩阵使用带悬停十字辅助线及阶梯色标的原生交互式 `<svg>` 热力图（`MatrixHeatmapChart.tsx`），
   成分板块与行业分布使用水平堆叠/对照条形图（`OverlapCharts.tsx`）；全站筛选表格全列左对齐；
   零外链 CDN、零内联 `<script>` 与内联 `on*` 事件，严格满足服务端 CSP 策略。
+  矩阵的取数、rank/linear 色阶、零值/自相关对角、布局与标签可见性抽到无依赖的
+  `matrixHeatmapModel.js`（配套 `.d.ts`），页面只做 SVG 组合；`frontend/tests/matrixHeatmapModel.test.mjs`
+  由 `node --test` 覆盖空库/空值/零值/重复值/`min === max`/深浅主题/密集行列等分支，
+  `tests/frontend/test_matrix_heatmap_chart.py` 在 Python CI 中调度该用例（Node 缺失时跳过）并锁定
+  SVG 十字辅助线、`symmetricSelect`、`hideZeroLabel` 与表格左对齐的接线；表格对齐类名同样由
+  `tableAlign.js` 纯函数统一表头/单元格行为。
 - `#/wiki`「网格百科」是独立知识页（`frontend/src/pages/WikiPage.tsx` + `frontend/src/data/wikiData.js`）：按
   「本质与前提 → 筛选 → 网格构建 → 5 分钟回测 → 组合/追踪/运维 → 术语表」
   六章解释全站维度、指标、方法、精确公式与缩写；内置 3 幅随主题自适应的原生 `<svg>`

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Info, X } from 'lucide-react';
 import { MISSING } from '@/lib/format';
+import { cellAlignClass, headAlignClass } from './tableAlign.js';
 
 export interface TableColumn<T> {
   readonly key: string;
@@ -100,8 +101,7 @@ export function DataTable<T extends Record<string, any>>({
                 const sKey = col.sortKey || col.key;
                 const sortable = Boolean(onSort && col.sortable !== false);
                 const sorted = sortable && sortKey === sKey;
-                const alignCls =
-                  col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left';
+                const alignCls = headAlignClass(col.align);
                 const stickyCls =
                   col.sticky === 'left'
                     ? 'sticky-col-left bg-surface-2 border-r border-border'
@@ -175,12 +175,7 @@ export function DataTable<T extends Record<string, any>>({
                   } ${extraRowCls}`}
                 >
                   {columns.map((col) => {
-                    const alignCls =
-                      col.align === 'right'
-                        ? 'text-right font-mono'
-                        : col.align === 'center'
-                          ? 'text-center'
-                          : 'text-left';
+                    const alignCls = cellAlignClass(col.align);
                     const stickyCls =
                       col.sticky === 'left'
                         ? 'sticky-col-left border-r border-border/80'

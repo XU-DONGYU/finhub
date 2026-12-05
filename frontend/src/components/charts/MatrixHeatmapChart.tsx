@@ -2,6 +2,16 @@ import { useMemo, useRef, useState } from 'react';
 import { useTheme } from '@/hooks/useTheme';
 import { isNum } from '@/lib/format';
 import { StateEmpty } from '@/components/ui/StatePanel';
+import {
+  DARK_SWATCHES,
+  LIGHT_SWATCHES,
+  cellStyle,
+  collectMatrix,
+  computeLayout,
+  hasMatrixData,
+  isCellSelected,
+  shouldShowCellLabel,
+} from './matrixHeatmapModel.js';
 
 export interface MatrixHeatmapChartProps {
   readonly xLabels: readonly string[];
@@ -19,44 +29,6 @@ export interface MatrixHeatmapChartProps {
   readonly hideZeroLabel?: boolean;
   readonly highlightCell?: { readonly xi: number; readonly yi: number } | null;
   readonly onCellClick?: (xi: number, yi: number, value: number | null) => void;
-}
-
-const LIGHT_SWATCHES = ['#EFF6FF', '#DBEAFE', '#93C5FD', '#3B82F6', '#1D4ED8'] as const;
-const DARK_SWATCHES = ['#162235', '#1E3A5F', '#1D4ED8', '#3B82F6', '#60A5FA'] as const;
-
-const LIGHT_RAMP: readonly [number, readonly [number, number, number]][] = [
-  [0.0, [239, 246, 255]],
-  [0.35, [191, 219, 254]],
-  [0.68, [96, 165, 250]],
-  [1.0, [29, 78, 216]],
-];
-
-const DARK_RAMP: readonly [number, readonly [number, number, number]][] = [
-  [0.0, [24, 36, 56]],
-  [0.35, [30, 58, 95]],
-  [0.68, [37, 99, 235]],
-  [1.0, [96, 165, 250]],
-];
-
-function lerpChannel(a: number, b: number, t: number): number {
-  return Math.round(a + (b - a) * t);
-}
-
-function sampleRamp(
-  stops: readonly [number, readonly [number, number, number]][],
-  t: number,
-): string {
-  const clamped = Math.max(0, Math.min(1, t));
-  for (let i = 1; i < stops.length; i += 1) {
-    if (clamped <= stops[i][0]) {
-      const [t0, c0] = stops[i - 1];
-      const [t1, c1] = stops[i];
-      const u = (clamped - t0) / Math.max(t1 - t0, 1e-6);
-      return `rgb(${lerpChannel(c0[0], c1[0], u)},${lerpChannel(c0[1], c1[1], u)},${lerpChannel(c0[2], c1[2], u)})`;
-    }
-  }
-  const last = stops[stops.length - 1][1];
-  return `rgb(${last[0]},${last[1]},${last[2]})`;
 }
 
 export function MatrixHeatmapChart({
@@ -82,107 +54,30 @@ export function MatrixHeatmapChart({
   const xs = xLabels;
   const ys = yLabels;
 
-  const { values, min, max, pool } = useMemo(() => {
-    const vals: number[] = [];
-    const offDiagPos: number[] = [];
-    for (let yi = 0; yi < ys.length; yi += 1) {
-      for (let xi = 0; xi < xs.length; xi += 1) {
-        const v = getValue(xi, yi);
-        if (isNum(v)) {
-          vals.push(v);
-          if (v > 0 && xi !== yi) offDiagPos.push(v);
-        }
-      }
-    }
-    offDiagPos.sort((a, b) => a - b);
-    const minVal = isNum(minValue) ? minValue : vals.length ? Math.min(...vals) : 0;
-    const maxVal = isNum(maxValue) ? maxValue : vals.length ? Math.max(...vals) : 1;
-    return { values: vals, min: minVal, max: maxVal, pool: offDiagPos };
-  }, [xs, ys, getValue, minValue, maxValue]);
+  const model = useMemo(
+    () => collectMatrix(xs, ys, getValue, minValue, maxValue),
+    [xs, ys, getValue, minValue, maxValue],
+  );
+  const { values, min, max } = model;
 
-  if (!xs.length || !ys.length || !values.length) {
+  if (!hasMatrixData(xs, ys, values)) {
     return <StateEmpty title="暂无热力图数据" desc="矩阵数值为空或未返回有效单元格。" />;
   }
 
   const swatches = resolvedDark ? DARK_SWATCHES : LIGHT_SWATCHES;
-  const rampStops = resolvedDark ? DARK_RAMP : LIGHT_RAMP;
-  const minOff = pool.length ? pool[0] : 0;
-  const maxOff = pool.length ? pool[pool.length - 1] : 1;
-
-  const angleX = xs.length > 8;
-  const maxYLen = ys.reduce((acc, l) => Math.max(acc, String(l || '').length), 0);
-  const left = Math.max(66, Math.min(92, maxYLen * 11 + 14));
-  const top = angleX ? 62 : yTitle ? 32 : 24;
-  const right = angleX ? 34 : 16;
-  const bottom = xTitle ? 24 : 8;
-
-  const cellW = Math.max(40, Math.min(92, (820 - left - right) / xs.length));
-  const W = Math.max(820, left + cellW * xs.length + right);
-  const cellH = Math.max(27, Math.min(44, 420 / ys.length));
-  const H = top + cellH * ys.length + bottom;
+  const layout = computeLayout({ xCount: xs.length, yCount: ys.length, yLabels: ys, xTitle, yTitle });
+  const { angleX, left, top, cellW, cellH, W, H, plotW, plotH } = layout;
 
   const accentHex = resolvedDark ? '#60A5FA' : '#1D4ED8';
   const guideStroke = resolvedDark ? '#60A5FA' : '#60A5FA';
   const selectStroke = resolvedDark ? '#FBBF24' : '#D97706';
 
-  const getCellStyle = (value: number | null, xi: number, yi: number) => {
-    if (!isNum(value)) {
-      return {
-        fill: resolvedDark ? '#1C2430' : '#EEF1F5',
-        strong: false,
-        isSelf: false,
-        isZero: false,
-      };
-    }
-    const isZero = value === 0;
-    if (isZero && colorScale === 'rank') {
-      return {
-        fill: resolvedDark ? '#151B23' : '#FFFFFF',
-        strong: false,
-        isSelf: false,
-        isZero: true,
-      };
-    }
-    if (colorScale === 'rank') {
-      if (xi === yi) {
-        return {
-          fill: resolvedDark ? '#334155' : '#334155',
-          strong: true,
-          isSelf: true,
-          isZero: false,
-        };
-      }
-      const rankRatio =
-        pool.length <= 1
-          ? 0.5
-          : (pool.indexOf(value) + pool.lastIndexOf(value)) / 2 / (pool.length - 1);
-      const valRatio = Math.sqrt(Math.max(0, Math.min(1, (value - minOff) / Math.max(maxOff - minOff, 1e-6))));
-      const t = Math.max(0, Math.min(1, 0.4 * rankRatio + 0.6 * valRatio));
-      return {
-        fill: sampleRamp(rampStops, t),
-        strong: t >= 0.62,
-        isSelf: false,
-        isZero: false,
-      };
-    }
-
-    const span = Math.max(max - min, 1e-6);
-    const ratio = Math.max(0, Math.min(1, (value - min) / span));
-    const bucket = Math.min(4, Math.floor(ratio * 5));
-    return {
-      fill: swatches[bucket],
-      strong: bucket >= 3,
-      isSelf: false,
-      isZero: false,
-    };
-  };
+  const getCellStyle = (value: number | null, xi: number, yi: number) =>
+    cellStyle(value, xi, yi, model, { colorScale, dark: resolvedDark });
 
   const activeXi = hoverCell?.xi ?? -1;
   const activeYi = hoverCell?.yi ?? -1;
   const hasHover = activeXi >= 0 && activeYi >= 0;
-  const plotW = cellW * xs.length;
-  const plotH = cellH * ys.length;
-
   const updateTooltipPos = (xi: number, yi: number, e: React.MouseEvent<SVGGElement>) => {
     const rect = wrapRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -300,11 +195,7 @@ export function MatrixHeatmapChart({
             const st = getCellStyle(value, xi, yi);
             const x = left + cellW * xi;
             const y = top + cellH * yi;
-            const isSelected = Boolean(
-              highlightCell &&
-                ((highlightCell.xi === xi && highlightCell.yi === yi) ||
-                  (symmetricSelect && highlightCell.xi === yi && highlightCell.yi === xi)),
-            );
+            const isSelected = isCellSelected(highlightCell, xi, yi, symmetricSelect);
             const isCellHover = activeXi === xi && activeYi === yi;
             const isCrossHover = hasHover && !isCellHover && (activeXi === xi || activeYi === yi);
 
@@ -331,7 +222,7 @@ export function MatrixHeatmapChart({
               strokeWidth = 2.4;
             }
 
-            const showText = !(hideZeroLabel && st.isZero) && xs.length <= 18 && ys.length <= 18;
+            const showText = shouldShowCellLabel(st.isZero, hideZeroLabel, xs.length, ys.length);
             const labelText = showText ? valueFormat(value) : '';
             const textColor = st.strong
               ? '#FFFFFF'

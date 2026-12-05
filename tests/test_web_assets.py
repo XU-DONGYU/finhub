@@ -25,6 +25,7 @@ APP_TSX = FE_SRC / "App.tsx"
 APP_SHELL_TSX = FE_SRC / "components" / "layout" / "AppShell.tsx"
 GRID_CHART_TSX = FE_SRC / "components" / "charts" / "GridLadderChart.tsx"
 DATA_TABLE_TSX = FE_SRC / "components" / "ui" / "DataTable.tsx"
+TABLE_ALIGN_TS = FE_SRC / "components" / "ui" / "tableAlign.js"
 
 ROUTES = ["overview", "screener", "grid", "backtest", "track", "overlap", "ops", "wiki"]
 NAV_ROUTES = ["overview", "screener", "grid", "track", "overlap", "ops", "wiki"]
@@ -369,7 +370,16 @@ def test_plateau_error_copy_no_baostock_disabled_wording():
 
 
 def test_screener_table_numeric_alignment():
+    """筛选表格全列左对齐：表头/单元格都走同一纯函数，默认分支即 text-left。"""
     table_tsx = _read(DATA_TABLE_TSX)
     screener_tsx = _read(FE_PAGES / "ScreenerPage.tsx")
+    align_ts = _read(TABLE_ALIGN_TS)
+
+    # 对齐类名不是散落在 JSX 里的三元表达式，而是可被 Node 单测覆盖的纯函数。
+    assert "headAlignClass(col.align)" in table_tsx
+    assert "cellAlignClass(col.align)" in table_tsx
+    assert table_tsx.count("AlignClass(col.align)") == 2
+    assert "text-left" in align_ts, "未声明 align 时必须落到 text-left"
+    assert "text-right font-mono" in align_ts, "右对齐数值仍保留等宽数字"
+    assert "align:" not in screener_tsx, "筛选页列定义不应再出现 align 字段"
     assert "font-mono" in table_tsx or "tabular-nums" in _read(CSS), "表格数值列应使用等宽对齐"
-    assert "align: 'right'" not in screener_tsx and "align: 'center'" not in screener_tsx, "筛选表格全列应左对齐"
