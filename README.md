@@ -26,7 +26,7 @@ A股研究工具整合版：**网格标的筛选 / 单票网格参数与回测 /
     - `report.py`：绩效 HTML 报告，默认 `engine=auto` 优先 quantstats（Sharpe/Sortino/Calmar + 回撤曲线 + 月度热力），未装 quantstats 时回退内置自包含渲染，`/backtest5m/report`。
     - `tests/test_backtest5m_rules.py` + `scripts/crosscheck_rules.py`：A 股规则黄金用例（T+1/费用/印花税/涨跌停/滑点）。
   - `sources/intraday.py`：5 分钟 provider 链 BaoStock 长历史 → 东方财富最近约 31 个交易日 → 腾讯最近 320 根；BaoStock 异常时自动降级。
-- 前端：源码位于 `frontend/`（React 18 + TypeScript + Vite + Tailwind CSS + ECharts + 本地字体），预构建离线静态产物提交至 `src/finhub/web/`（零外部 CDN、运行期无需 Node.js），支持可折叠左侧边栏与日/夜主题切换；七个主导航页 + `#/backtest` 兼容入口（共 8 条 Hash 路由，含「网格百科」）。
+- 前端：源码位于 `frontend/`（React 18 + TypeScript + Vite + Tailwind CSS + ECharts + 本地字体），预构建离线静态产物提交至 `src/finhub/web/`（零外部 CDN、运行期无需 Node.js），支持顶部单行固定导航与日/夜主题切换；八个主导航页 + `#/backtest` 兼容入口（共 9 条 Hash 路由，含「区间复盘」与「网格百科」）。
 - 数据源：腾讯行情（实时/日K）、fuyao（日K/龙虎榜/快照）、iFinD quantapi（可选降级）、交易所与指数公司公开文件。
 - 部署：`/srv/finhub` + systemd `finhub.service` + nginx `/hub/`（复用知识库登录门禁）。
 

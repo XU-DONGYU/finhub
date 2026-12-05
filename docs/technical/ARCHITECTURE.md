@@ -318,9 +318,9 @@ finhub/
 
 - `/hub/` 单页应用（React 18 + TypeScript + Vite + Tailwind CSS + TanStack Query + React Router），
   源码位于 `frontend/`，预构建离线产物输出并提交至 `src/finhub/web/`（零外部 CDN、本地打包字体，
-  Python 生产与 CI 无需 Node.js）；7 个主导航 Hash 路由：`#/overview`、`#/screener`、`#/grid`、
+  Python 生产与 CI 无需 Node.js）；8 个主导航 Hash 路由：`#/overview`、`#/compare`、`#/screener`、`#/grid`、
   `#/track`、`#/overlap`、`#/ops`、`#/wiki`；`#/backtest` 作为网格分析页的
-  5 分钟回测兼容入口保留（复用 `<GridPage defaultMode="5m" />`），因此共 8 条
+  5 分钟回测兼容入口保留（复用 `<GridPage defaultMode="5m" />`），因此共 9 条
   Hash 路由。未知路由由 `App.tsx` 回退 `#/overview`。
 - 价格/布林/Keltner 通道、120 日收盘+网格档位叠加、5 分钟回测权益/回撤曲线与主力资金趋势图使用按需 tree-shaking 的 **ECharts**；
   参数高原与 `#/overlap` 指数重叠矩阵使用带悬停十字辅助线及阶梯色标的原生交互式 `<svg>` 热力图（`MatrixHeatmapChart.tsx`），
@@ -338,7 +338,7 @@ finhub/
   别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
-- 所有页面共享 `AppShell`：桌面端为顶部固定单行导航栏（`56px`，左上角 `reversion` 作为独立主页 `#/` 按钮，居中 7 个主导航带下划线指示，右侧服务健康状态、日/夜主题切换与「开始分析」入口），移动端保留含汉堡抽屉按钮与 `reversion` 标识的抽屉导航；独立主页 `#/`（`HomePage`）仅渲染全幅 3D 透视地形等高线 `ReversionKeyVisual`（HTML5 Canvas 44 层钴蓝—板岩灰回归波场与发光均衡脊，自适应浅/深色主题）与左下角定位简介，`#/overview` 保持独立的市场总览仪表盘；
+- 所有页面共享 `AppShell`：桌面端为顶部固定单行导航栏（`56px`，左上角 `reversion` 作为独立主页 `#/` 按钮，居中 8 个主导航带下划线指示，右侧服务健康状态、日/夜主题切换与「开始分析」入口），移动端保留含汉堡抽屉按钮与 `reversion` 标识的抽屉导航；独立主页 `#/`（`HomePage`）仅渲染全幅 3D 透视地形等高线 `ReversionKeyVisual`（HTML5 Canvas 44 层钴蓝—板岩灰回归波场与发光均衡脊，自适应浅/深色主题）与左下角定位简介，`#/overview` 保持独立的市场总览仪表盘；
   `Inter` + `tabular-nums` 等宽数字排版（`@fontsource/inter` 离线打包）、健康检查版本与 `finhub.__version__` 同步、
   加载骨架、错误提示与空状态引导。空态引导与错误态严格分离：筛选页用 `has_run`、
   主力追踪页与 ETF 重叠页用 `has_sync`；空库提示「尚未执行/同步」并给出入口（`#/ops` 或重新加载），
@@ -414,7 +414,7 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
   （需 `pip install rqalpha` + `rqalpha download-bundle --confirm`）；
   对齐清单见 [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)。
 - 旧 screener 5,324 只股票可迁移并复现四类资产通过数；单票分析在固定夹具上复现旧指标。
-- 页面可打开 7 个主导航页（含新增 `#/wiki` 网格百科；连同 `#/backtest` 兼容入口共 8 条 Hash 路由）；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据；百科六章、3 幅 SVG 与术语搜索/定位可用。
+- 页面可打开 8 个主导航页（含新增 `#/compare` 区间复盘与 `#/wiki` 网格百科；连同 `#/backtest` 兼容入口共 9 条 Hash 路由）；筛选分页/排序/搜索/详情可用；区间复盘 Treemap 与 11 档分布直方图可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据；百科六章、3 幅 SVG 与术语搜索/定位可用。
 - 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
 - 安全：无密钥入库/入前端；写接口需登录 + CSRF；SQL 注入与路径穿越测试通过。
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、

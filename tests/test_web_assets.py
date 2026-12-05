@@ -26,10 +26,11 @@ APP_SHELL_TSX = FE_SRC / "components" / "layout" / "AppShell.tsx"
 GRID_CHART_TSX = FE_SRC / "components" / "charts" / "GridLadderChart.tsx"
 DATA_TABLE_TSX = FE_SRC / "components" / "ui" / "DataTable.tsx"
 
-ROUTES = ["overview", "screener", "grid", "backtest", "track", "overlap", "ops", "wiki"]
-NAV_ROUTES = ["overview", "screener", "grid", "track", "overlap", "ops", "wiki"]
+ROUTES = ["overview", "compare", "screener", "grid", "backtest", "track", "overlap", "ops", "wiki"]
+NAV_ROUTES = ["overview", "compare", "screener", "grid", "track", "overlap", "ops", "wiki"]
 PAGE_FILES = [
     FE_PAGES / "OverviewPage.tsx",
+    FE_PAGES / "ComparePage.tsx",
     FE_PAGES / "ScreenerPage.tsx",
     FE_PAGES / "GridPage.tsx",
     FE_PAGES / "BacktestWorkspace.tsx",

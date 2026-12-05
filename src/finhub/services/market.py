@@ -8,9 +8,11 @@ import datetime as dt
 import logging
 
 from ..api.deps import Repos, get_cache, get_registry
+from ..core.market_compare import compute_market_compare, resolve_date_window
 from ..errors import DataUnavailableError, NotFoundError
 from ..parsing.symbols import normalize_code
 from ..sources.base import Bar, Quote
+from .cache import TTLCache
 
 log = logging.getLogger(__name__)
 
@@ -174,3 +176,55 @@ def market_overview() -> dict:
                         "change_pct": q.change_pct if q else None,
                         "amount": q.amount if q else None})
     return {"as_of": _today(), "indices": indices}
+
+
+_COMPARE_CACHE = TTLCache(maxsize=16)
+
+
+def compare_market(
+    repos: Repos,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+) -> dict:
+    """对比两个交易日之间本地全市场 A 股（qfq）的涨跌幅分布与结构。"""
+    trading_dates = repos.bar.stock_trading_dates(adjust="qfq")
+    if not trading_dates or (len(trading_dates) < 2 and not start and not end):
+        return {
+            "has_data": False,
+            "adjust": "qfq",
+            "min_date": trading_dates[0] if trading_dates else None,
+            "max_date": trading_dates[-1] if trading_dates else None,
+            "warnings": ["本地暂无足够全市场股票日线数据，请先前往数据维护同步股票日线"],
+        }
+
+    window = resolve_date_window(trading_dates, start=start, end=end)
+    db_obj = repos.bar.db
+    cache_key = (
+        id(db_obj),
+        str(getattr(db_obj, "path", "")),
+        window["requested_start"],
+        window["requested_end"],
+        window["effective_from"],
+        window["effective_to"],
+        len(trading_dates),
+    )
+
+    def _build() -> dict:
+        instruments = repos.instrument.list_by_asset("stock", active_only=True)
+        start_bars = repos.bar.snapshot_at_date(window["from_candidates"], adjust="qfq")
+        end_bars = repos.bar.snapshot_at_date(window["to_candidates"], adjust="qfq")
+        return compute_market_compare(
+            instruments,
+            start_bars,
+            end_bars,
+            effective_from=window["effective_from"],
+            effective_to=window["effective_to"],
+            requested_start=window["requested_start"],
+            requested_end=window["requested_end"],
+            min_date=window["min_date"],
+            max_date=window["max_date"],
+            trading_dates=trading_dates,
+        )
+
+    return _COMPARE_CACHE.get_or_set(cache_key, 300, _build)

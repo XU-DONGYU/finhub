@@ -48,7 +48,7 @@
 
 | 图中位置 | 层 | 目录 | 职责 | 不做什么 |
 |---|---|---|---|---|
-| 左列第 1 层 | 显示层 | `finhub/web/` | React + Vite 预构建离线前端（源码 `frontend/`），7 个主导航页 + `#/backtest` 兼容入口（共 8 条 Hash 路由，含 `#/wiki` 百科） | 不写业务公式、不拼 SQL |
+| 左列第 1 层 | 显示层 | `finhub/web/` | React + Vite 预构建离线前端（源码 `frontend/`），8 个主导航页 + `#/backtest` 兼容入口（共 9 条 Hash 路由，含 `#/compare` 区间复盘与 `#/wiki` 百科） | 不写业务公式、不拼 SQL |
 | 左列第 2 层 | 接口层 | `finhub/api/` | FastAPI 路由、Pydantic 契约、中间件（CSP/GZip/CSRF/静态缓存） | 不写 SQL、不做计算 |
 | 左列第 3 层 | 应用层 | `finhub/services/` | 用例编排：行情、分析、筛选、追踪、同步、任务、运维 | 不实现指标公式 |
 | 左列第 4 层 | 核心层 | `finhub/core/` | 纯计算：指标、网格、回测、筛选规则、可转债、ETF 申赎、重叠 | 不导入 FastAPI/requests/sqlite3 |
@@ -339,7 +339,7 @@ flowchart LR
 ## 5. 前端
 
 - **React + Vite 离线预构建**：前端源码位于 `frontend/`（React 18 + TypeScript + Tailwind CSS v3 + TanStack Query + React Router + 按需引入 ECharts + 本地 `@fontsource` 字体），经 `vite build` 编译输出至 `src/finhub/web/` 并随仓库提交；零外部 CDN、零内联事件/脚本，生产部署与 Python CI 无需 Node.js；
-- **7 个主导航页 + 1 个兼容入口（共 8 条 Hash 路由）**：`#/overview`、
+- **8 个主导航页 + 1 个兼容入口（共 9 条 Hash 路由）**：`#/overview`、`#/compare`、
   `#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`、`#/wiki`；
   `#/backtest` 是网格分析页 5 分钟回测的兼容入口，不新增独立导航页；
 - `#/wiki`「网格百科」是纯前端知识页（`WikiPage.tsx` + `wikiData.js`）：六章正文、3 幅随主题自适应的原生 `<svg>`、可搜索/筛选的术语总表，支持 `?section=`/`?term=` 定位（兼容 `ch1`/`chapter-1`，

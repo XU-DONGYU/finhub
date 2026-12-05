@@ -195,7 +195,7 @@ def test_docs_reference_wiki_page_and_nav():
     assert "WikiPage.tsx" in architecture
     user_guide = _read(USER_GUIDE)
     assert "网格百科" in user_guide and "#/wiki" in user_guide
-    assert "七大" in user_guide or "7 个" in user_guide or "七个" in user_guide
+    assert "八大" in user_guide or "8 个" in user_guide or "八个" in user_guide
     assert WIKI_SPEC.is_file(), "缺少 docs/product/WIKI_SPEC.md"
     spec = _read(WIKI_SPEC)
     for token in ("第一章", "第六章", "Σmin", "plateau_score", "CSRF", "SSRF", "63"):
@@ -353,8 +353,8 @@ def test_route_count_docs_are_consistent():
         "ARCHITECTURE.md": architecture,
         "TECH-ARCHITECTURE.md": tech,
     }.items():
-        assert "8 条" in text and "Hash 路由" in text, f"{name} 未写明 8 条 Hash 路由口径"
-        assert ("7 个" in text or "七个" in text or "七大" in text), f"{name} 未写明 7 个主导航入口"
+        assert "9 条" in text and "Hash 路由" in text, f"{name} 未写明 9 条 Hash 路由口径"
+        assert ("8 个" in text or "八个" in text or "八大" in text), f"{name} 未写明 8 个主导航入口"
         assert "八页 Hash 路由" not in text, f"{name} 仍在使用与导航表冲突的「八页」口径"
     assert "#/backtest" in tech and "兼容入口" in tech
     assert "WikiPage.tsx" in architecture and "tests/test_wiki_page.py" in architecture

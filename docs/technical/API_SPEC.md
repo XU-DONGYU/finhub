@@ -42,6 +42,7 @@ HTTP 400 + `INVALID_ARGUMENT`：
 | GET | `/health` | 存活、DB、最近任务 |
 | GET | `/csrf` | 签发写操作 CSRF token（页面也会注入 meta） |
 | GET | `/overview` | 首页聚合 |
+| GET | `/compare?start=&end=` | 全市场双时点区间涨跌对比（`qfq` 前复权；省略起止日期默认近 20 个股票交易日；空库返回 `{has_data: false}`；非交易日向前对齐，起止倒挂或早于起始日返回 400 `INVALID_ARGUMENT`） |
 | GET | `/market/quote?code=&asset=` | 实时快照（腾讯优先，fuyao/iFinD 降级） |
 | GET | `/market/bars?code=&days=&asset=` | 日 K（本地 DB） |
 | GET | `/ops/notify/preview` | 周报预览；`digest.screen_has_run` 与 `/health.last_screen_run` 同口径（空库为 false，此时正文写「尚未执行筛选」）；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK` |

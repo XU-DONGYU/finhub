@@ -54,6 +54,7 @@
 | | 年化收益/Sharpe/Sortino/Calmar/回撤/波动 | `summary.*` | 装了 quantstats 时由其计算（252 日年化），否则回退 `backtest5m/metrics.py`（243 日） | 缓存区间 |
 | | 指标口径 | `summary.metrics_engine` | `quantstats` / `builtin`，用于区分数值口径 | — |
 | 总览 `/overview` | 指数/市场 | 腾讯实时 | 实时 | — |
+| 区间复盘 `/compare` | 全市场区间涨跌幅 `return_pct` / `end_amount` | `bar_daily`（`adjust='qfq'`）+ `instrument` | `effective_from` → `effective_to`（停牌最多向前回溯 15 交易日） | 全活跃 A 股，`round((end_close/start_close - 1) * 100, 2)` |
 | 主力追踪 `/track` | ETF 申赎/资金流 | fuyao/交易所文件 | 各自数据日 | — |
 | ETF 重叠 `/overlap` | 指数权重/成员 | 指数公司文件 | 最新权重日 | — |
 

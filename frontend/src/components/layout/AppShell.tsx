@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutGrid,
+  ArrowLeftRight,
   Filter,
   SlidersHorizontal,
   Radar,
@@ -25,6 +26,7 @@ export interface NavRouteItem {
 
 export const NAV_ITEMS: readonly NavRouteItem[] = [
   { key: 'overview', path: '/overview', label: '总览', icon: LayoutGrid },
+  { key: 'compare', path: '/compare', label: '区间复盘', icon: ArrowLeftRight },
   { key: 'screener', path: '/screener', label: '网格筛选', icon: Filter },
   { key: 'grid', path: '/grid', label: '网格分析', icon: SlidersHorizontal },
   { key: 'track', path: '/track', label: '主力追踪', icon: Radar },
@@ -97,7 +99,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
           <nav
             id="main-nav"
             aria-label="主导航"
-            className="hidden lg:flex items-center gap-7 h-full"
+            className="hidden lg:flex items-center gap-4 xl:gap-6 h-full whitespace-nowrap"
           >
             {NAV_ITEMS.map((item) => {
               const isActive = activeRoute === item.key;
