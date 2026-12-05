@@ -23,3 +23,10 @@ Thumbs.db
 *.log
 
 .agents/logs/
+frontend/node_modules/
+frontend/.vite/
+frontend/dist/
+!/frontend/src/data/
+*.tsbuildinfo
+.stitch/designs/
+

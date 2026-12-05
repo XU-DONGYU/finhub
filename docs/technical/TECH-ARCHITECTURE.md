@@ -18,7 +18,7 @@
 
 技术栈一句话：
 
-> Python 3 · FastAPI + Pydantic · SQLite(WAL) · NumPy/pandas · 原生 ES Modules 前端（无构建、无 CDN）·
+> Python 3 · FastAPI + Pydantic · SQLite(WAL) · NumPy/pandas · React 18 + Vite + Tailwind CSS + ECharts 前端（预构建离线静态产物，零 CDN）·
 > nginx 反向代理 + systemd；5 分钟回测可选 optuna（TPE 参数搜索）与 quantstats（绩效报告），
 > 规则校验用 RQAlpha（仅开发期，不进生产）。
 
@@ -48,7 +48,7 @@
 
 | 图中位置 | 层 | 目录 | 职责 | 不做什么 |
 |---|---|---|---|---|
-| 左列第 1 层 | 显示层 | `finhub/web/` | 原生 HTML + ES Modules，7 个主导航页 + `#/backtest` 兼容入口（共 8 条 Hash 路由，含 `#/wiki` 百科） | 不写业务公式、不拼 SQL |
+| 左列第 1 层 | 显示层 | `finhub/web/` | React + Vite 预构建离线前端（源码 `frontend/`），7 个主导航页 + `#/backtest` 兼容入口（共 8 条 Hash 路由，含 `#/wiki` 百科） | 不写业务公式、不拼 SQL |
 | 左列第 2 层 | 接口层 | `finhub/api/` | FastAPI 路由、Pydantic 契约、中间件（CSP/GZip/CSRF/静态缓存） | 不写 SQL、不做计算 |
 | 左列第 3 层 | 应用层 | `finhub/services/` | 用例编排：行情、分析、筛选、追踪、同步、任务、运维 | 不实现指标公式 |
 | 左列第 4 层 | 核心层 | `finhub/core/` | 纯计算：指标、网格、回测、筛选规则、可转债、ETF 申赎、重叠 | 不导入 FastAPI/requests/sqlite3 |
@@ -338,17 +338,16 @@ flowchart LR
 
 ## 5. 前端
 
-- **零构建**：原生 HTML + ES Modules，无打包器、无 CDN、无内联事件；
+- **React + Vite 离线预构建**：前端源码位于 `frontend/`（React 18 + TypeScript + Tailwind CSS v3 + TanStack Query + React Router + 按需引入 ECharts + 本地 `@fontsource` 字体），经 `vite build` 编译输出至 `src/finhub/web/` 并随仓库提交；零外部 CDN、零内联事件/脚本，生产部署与 Python CI 无需 Node.js；
 - **7 个主导航页 + 1 个兼容入口（共 8 条 Hash 路由）**：`#/overview`、
   `#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`、`#/wiki`；
   `#/backtest` 是网格分析页 5 分钟回测的兼容入口，不新增独立导航页；
-- `#/wiki`「网格百科」是纯前端知识页（`pages/wiki.js`）：六章正文、3 幅原生
-  SVG、可搜索/筛选的术语总表，支持 `?section=`/`?term=` 定位（兼容 `ch1`/`chapter-1`，
+- `#/wiki`「网格百科」是纯前端知识页（`WikiPage.tsx` + `wikiData.js`）：六章正文、3 幅随主题自适应的原生 `<svg>`、可搜索/筛选的术语总表，支持 `?section=`/`?term=` 定位（兼容 `ch1`/`chapter-1`，
   非法值静默降级为整页展示）；不调用 API、不复制业务公式，口径以 `core/` /
   `backtest5m/` 与 `METRIC-SOURCES.md` 为准。检索/定位纯逻辑由
-  `tests/test_wiki_page.py` 在 Node 可用时直接导入 `pages/wiki.js` 验证；
-- 公共模块：`api.js`（fetch 封装/超时/取消）、`ui.js`（loading/空态/错误/表格/徽章）、
-  `charts.js`（SVG 图表：权益、热力图）、`format.js`（数字/百分比/金额）、`memory.js`（输入记忆）；
+  `tests/test_wiki_page.py` 在 Node 可用时直接导入 `wikiData.js` 验证；
+- 公共基础设施：`lib/api.ts`（相对路径 `api/v1`、CSRF、超时/取消）、`components/layout/AppShell.tsx`（可折叠侧边栏、数据新鲜度状态条、日/夜主题切换）、`components/ui/`（loading/空态/错误/可排序数据表/抽屉/徽章）、
+  `components/charts/`（ECharts 图表：价格通道、网格档位叠加、权益回撤曲线、热力图、主力趋势）、`lib/format.ts`（等宽数值格式化）、`lib/memory.ts`（输入记忆）；
 - **安全**：CSP 只允许同源脚本、禁止 frame 嵌入；静态资源 `no-cache`；
   `/ops` 写操作需要 CSRF token；
 - 5 分钟回测页：单次回测 / 参数高原（扫描方式 grid|tpe、n_trials/seed/startup）/

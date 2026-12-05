@@ -1,0 +1,51 @@
+{
+  "projectId": "9807292985958104043",
+  "title": "FinHub Quant Workbench",
+  "deviceType": "DESKTOP",
+  "designSystem": "assets/48dcde75192441ce96c3da3ced4c2a0e",
+  "Last Sync Time": "2026-12-06T02:08:30+08:00",
+  "screens": {
+    "overview": {
+      "id": "ea9da12ecf24425d8743d8db026a1535",
+      "title": "总览仪表盘",
+      "sourceScreen": "projects/9807292985958104043/screens/ea9da12ecf24425d8743d8db026a1535",
+      "deviceType": "DESKTOP"
+    },
+    "screener": {
+      "id": "c877fccdc32a42469dee93744d38bc79",
+      "title": "网格筛选",
+      "sourceScreen": "projects/9807292985958104043/screens/c877fccdc32a42469dee93744d38bc79",
+      "deviceType": "DESKTOP"
+    },
+    "grid": {
+      "id": "74c0d22a63e54bf1a084b99a28c46669",
+      "title": "网格分析",
+      "sourceScreen": "projects/9807292985958104043/screens/74c0d22a63e54bf1a084b99a28c46669",
+      "deviceType": "DESKTOP"
+    },
+    "track": {
+      "id": "3d3be57db72443dbb37d88761b379b67",
+      "title": "主力追踪",
+      "sourceScreen": "projects/9807292985958104043/screens/3d3be57db72443dbb37d88761b379b67",
+      "deviceType": "DESKTOP"
+    },
+    "overlap": {
+      "id": "e19c958b66f542f3a71f3ca33d4a4062",
+      "title": "ETF 重叠",
+      "sourceScreen": "projects/9807292985958104043/screens/e19c958b66f542f3a71f3ca33d4a4062",
+      "deviceType": "DESKTOP"
+    },
+    "ops": {
+      "id": "d4ec3ce153244c7ab279be4c29cd9c2b",
+      "title": "数据与任务",
+      "sourceScreen": "projects/9807292985958104043/screens/d4ec3ce153244c7ab279be4c29cd9c2b",
+      "deviceType": "DESKTOP"
+    },
+    "wiki": {
+      "id": "86e74ae5f8bf42428fd262f47c7b9807",
+      "title": "网格百科",
+      "sourceScreen": "projects/9807292985958104043/screens/86e74ae5f8bf42428fd262f47c7b9807",
+      "deviceType": "DESKTOP"
+    }
+  }
+}

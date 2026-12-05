@@ -1,0 +1,197 @@
+@import "@fontsource/plus-jakarta-sans/400.css";
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/600.css";
+@import "./styles/tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    font-family: var(--font-sans);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.55;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body.drawer-open {
+    overflow: hidden;
+  }
+
+  code, pre, .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
+}
+
+/* Skeletal shimmer animation */
+@keyframes finhub-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skeleton-shimmer {
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: finhub-shimmer 1.4s ease-in-out infinite;
+}
+
+/* Sticky table column shadow cue */
+.sticky-col-left {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background-color: inherit;
+}
+.sticky-col-right {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background-color: inherit;
+}
+thead .sticky-col-left,
+thead .sticky-col-right {
+  z-index: 3;
+}
+
+/* Wiki SVG responsive styling bound to theme variables */
+.wiki-svg {
+  width: 100%;
+  max-width: 820px;
+  height: auto;
+  display: block;
+  margin: 12px 0;
+  color: var(--text);
+}
+.wiki-svg-frame {
+  fill: var(--surface-2);
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+.wiki-svg-axis-line {
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
+}
+.wiki-svg-axis,
+.wiki-svg-caption {
+  fill: var(--text-3);
+  font-size: 12px;
+  font-family: var(--font-sans);
+}
+.wiki-svg-label {
+  fill: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+.wiki-svg-level {
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
+}
+.wiki-svg-level-upper {
+  stroke: var(--up);
+  stroke-width: 1.8;
+  stroke-dasharray: none;
+}
+.wiki-svg-level-lower {
+  stroke: var(--down);
+  stroke-width: 1.8;
+  stroke-dasharray: none;
+}
+.wiki-svg-anchor {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.wiki-svg-stop {
+  stroke: var(--danger);
+  stroke-width: 1.8;
+  stroke-dasharray: 6 4;
+}
+.wiki-svg-stop-label {
+  fill: var(--danger);
+}
+.wiki-svg-arrow {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  fill: none;
+}
+.wiki-svg-band-line {
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
+  stroke-dasharray: 5 4;
+}
+.wiki-svg-squeeze {
+  fill: var(--warn-soft);
+  stroke: var(--warn);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+}
+.wiki-svg-price {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+.wiki-svg-boll {
+  fill: none;
+  stroke: var(--up);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.wiki-svg-keltner {
+  fill: none;
+  stroke: var(--down);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.wiki-svg-is {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.4;
+}
+.wiki-svg-oos {
+  fill: var(--good-soft);
+  stroke: var(--good);
+  stroke-width: 1.4;
+}
+.wiki-svg-blind {
+  fill: var(--warn-soft);
+  stroke: var(--warn);
+  stroke-width: 1.6;
+}
+
+.wiki-chapter.is-target,
+.wiki-term.is-target {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}

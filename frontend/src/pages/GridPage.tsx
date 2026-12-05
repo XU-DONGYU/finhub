@@ -1,0 +1,623 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { api, isAbortError } from '@/lib/api';
+import { arr, dateFull, days, firstNum, int, isNum, isObj, MISSING, money, num, obj, pct, price, ratioPct, signedPct } from '@/lib/format';
+import { saveValue } from '@/lib/memory';
+import { useGlobalState } from '@/hooks/useGlobalState';
+import { useToast } from '@/components/ToastProvider';
+import { Badge } from '@/components/ui/Badge';
+import { KpiGrid, SectionCard } from '@/components/ui/Card';
+import { InlineNotice } from '@/components/ui/StatePanel';
+import { GridLadderChart } from '@/components/charts/GridLadderChart';
+import { BacktestWorkspace, SharedGridParams } from './BacktestWorkspace';
+
+export interface GridPageProps {
+  readonly defaultMode?: string;
+}
+
+function guessAsset(code: string): 'stock' | 'etf' | 'cb' {
+  const digits = String(code || '').replace(/^[a-z]+[.:]?/i, '');
+  if (/^(51|52|56|58|15|16)/.test(digits)) return 'etf';
+  if (/^(11|12)/.test(digits)) return 'cb';
+  return 'stock';
+}
+
+const ASSET_LABELS = { stock: '股票', etf: 'ETF', cb: '可转债' };
+const ACCOUNT_PROFILES_KEY = 'finhub.account_profiles.v1';
+const RECENT_CODES_KEY = 'finhub.grid_recent_codes.v1';
+
+interface RecentCode {
+  readonly code: string;
+  readonly name: string;
+}
+
+function loadRecentCodes(): RecentCode[] {
+  try {
+    const raw = localStorage.getItem(RECENT_CODES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((it) => it && typeof it.code === 'string' && it.code.trim()).slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentCode(code: string, name = ''): RecentCode[] {
+  const clean = code.trim();
+  if (!clean) return loadRecentCodes();
+  const norm = clean.toUpperCase();
+  const prev = loadRecentCodes();
+  const existing = prev.find((it) => it.code.toUpperCase() === norm);
+  const next = [
+    { code: clean, name: name.trim() || existing?.name || '' },
+    ...prev.filter((it) => it.code.toUpperCase() !== norm),
+  ].slice(0, 5);
+  try {
+    localStorage.setItem(RECENT_CODES_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+function defaultProfileFor(code: string) {
+  const asset = guessAsset(code);
+  if (asset === 'etf' || asset === 'cb') {
+    return { fee_pct: 0.025, min_fee: 1, stamp_tax_pct: 0, transfer_fee_pct: 0 };
+  }
+  return { fee_pct: 0.025, min_fee: 5, stamp_tax_pct: 0.05, transfer_fee_pct: 0.001 };
+}
+
+function loadAccountProfile(code: string) {
+  const asset = guessAsset(code);
+  const defaults = defaultProfileFor(code);
+  try {
+    const raw = localStorage.getItem(ACCOUNT_PROFILES_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const saved = parsed && typeof parsed === 'object' ? parsed[asset] : null;
+    if (saved && typeof saved === 'object') {
+      return {
+        fee_pct: isNum(saved.fee_pct) ? saved.fee_pct : defaults.fee_pct,
+        min_fee: isNum(saved.min_fee) ? saved.min_fee : defaults.min_fee,
+        stamp_tax_pct: isNum(saved.stamp_tax_pct) ? saved.stamp_tax_pct : defaults.stamp_tax_pct,
+        transfer_fee_pct: isNum(saved.transfer_fee_pct) ? saved.transfer_fee_pct : defaults.transfer_fee_pct,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return defaults;
+}
+
+function saveAccountProfile(code: string, prof: { fee_pct: number; min_fee: number; stamp_tax_pct: number; transfer_fee_pct: number }) {
+  const asset = guessAsset(code);
+  try {
+    const raw = localStorage.getItem(ACCOUNT_PROFILES_KEY);
+    const all = raw ? JSON.parse(raw) : {};
+    all[asset] = prof;
+    localStorage.setItem(ACCOUNT_PROFILES_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+export function GridPage(_props: Readonly<GridPageProps>) {
+  const [searchParams] = useSearchParams();
+  const { setGlobalDates } = useGlobalState();
+  const { toast } = useToast();
+
+  const rawParamCode = (searchParams.get('code') || '').trim();
+  const safeCode = /^[A-Za-z0-9._-]{2,12}$/.test(rawParamCode) ? rawParamCode : '';
+  const autorun = searchParams.get('autorun') === '1';
+
+  const [code, setCode] = useState<string>(() => {
+    if (safeCode) {
+      saveValue('g-code', safeCode, 'grid');
+      return safeCode;
+    }
+    return '600000';
+  });
+  const [recentCodes, setRecentCodes] = useState<RecentCode[]>(loadRecentCodes);
+
+  const initialProfile = useMemo(() => loadAccountProfile(safeCode || '600000'), [safeCode]);
+  const [feePct, setFeePct] = useState<string>(String(initialProfile.fee_pct));
+  const [minFee, setMinFee] = useState<string>(String(initialProfile.min_fee));
+  const [stampTaxPct, setStampTaxPct] = useState<string>(String(initialProfile.stamp_tax_pct));
+  const [transferFeePct, setTransferFeePct] = useState<string>(String(initialProfile.transfer_fee_pct));
+
+  const [bandMode, setBandMode] = useState<string>('pct_250');
+  const [lower, setLower] = useState<string>('');
+  const [upper, setUpper] = useState<string>('');
+  const [stopLossPct, setStopLossPct] = useState<string>('5');
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const [screenRow, setScreenRow] = useState<Record<string, unknown> | null>(null);
+  const [btLatest, setBtLatest] = useState<{ kind: 'run' | 'plateau' | 'optimize'; data: Record<string, unknown> } | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    abortRef.current = new AbortController();
+    return () => abortRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    if (safeCode && safeCode !== code) {
+      setCode(safeCode);
+      saveValue('g-code', safeCode, 'grid');
+      const p = loadAccountProfile(safeCode);
+      setFeePct(String(p.fee_pct));
+      setMinFee(String(p.min_fee));
+      setStampTaxPct(String(p.stamp_tax_pct));
+      setTransferFeePct(String(p.transfer_fee_pct));
+    }
+  }, [safeCode]);
+
+  const buildPayload = useCallback(() => {
+    const rawLower = lower.trim();
+    const rawUpper = upper.trim();
+    return {
+      code: code.trim(),
+      capital: 100000,
+      fee_pct: Number(feePct),
+      min_fee: Number(minFee),
+      stamp_tax_pct: Number(stampTaxPct),
+      transfer_fee_pct: Number(transferFeePct),
+      lower: rawLower === '' ? null : Number(rawLower),
+      upper: rawUpper === '' ? null : Number(rawUpper),
+      band_mode: bandMode || 'pct_250',
+      main_ratio: 1.0,
+      init_position: 0.0,
+      stop_loss_pct: Number(stopLossPct),
+    };
+  }, [code, feePct, minFee, stampTaxPct, transferFeePct, lower, upper, bandMode, stopLossPct]);
+
+  const getSharedParams = useCallback((): SharedGridParams => {
+    const p = buildPayload();
+    return {
+      code: p.code,
+      fee: p.fee_pct,
+      min_fee: p.min_fee,
+      stamp_tax_pct: p.stamp_tax_pct,
+      transfer_fee_pct: p.transfer_fee_pct,
+      lower: p.lower,
+      upper: p.upper,
+      band_mode: p.band_mode,
+      stop_loss_pct: p.stop_loss_pct,
+    };
+  }, [buildPayload]);
+
+  const validatePayload = (p: ReturnType<typeof buildPayload>) => {
+    if (!p.code || p.code.length < 2 || p.code.length > 12) return '请输入 2–12 位代码';
+    if (!isNum(p.fee_pct) || p.fee_pct < 0 || p.fee_pct > 0.3) return '佣金需在 0–0.3% 之间';
+    if (!isNum(p.min_fee) || p.min_fee < 0 || p.min_fee > 100) return '最低佣金需在 0–100 元之间';
+    if (!isNum(p.stamp_tax_pct) || p.stamp_tax_pct < 0 || p.stamp_tax_pct > 1) return '印花税需在 0–1% 之间';
+    if (!isNum(p.transfer_fee_pct) || p.transfer_fee_pct < 0 || p.transfer_fee_pct > 1) return '过户费需在 0–1% 之间';
+    if (p.lower != null && (!isNum(p.lower) || p.lower <= 0)) return '网格下限必须大于 0';
+    if (p.upper != null && (!isNum(p.upper) || p.upper <= 0)) return '网格上限必须大于 0';
+    if (p.lower != null && p.upper != null && p.upper <= p.lower) return '网格上限必须大于下限';
+    if (!isNum(p.stop_loss_pct) || p.stop_loss_pct < 0 || p.stop_loss_pct > 50) return '止损需在 0–50% 之间';
+    return '';
+  };
+
+  const fetchStock = useCallback(
+    async (targetCode?: string) => {
+      const payload = buildPayload();
+      if (targetCode) payload.code = targetCode.trim();
+      const msg = validatePayload(payload);
+      if (msg) {
+        toast(msg, 'warn');
+        return;
+      }
+      saveAccountProfile(payload.code, {
+        fee_pct: payload.fee_pct,
+        min_fee: payload.min_fee,
+        stamp_tax_pct: payload.stamp_tax_pct,
+        transfer_fee_pct: payload.transfer_fee_pct,
+      });
+      setRecentCodes(saveRecentCode(payload.code));
+      setLoading(true);
+      setError(null);
+
+      const asset = guessAsset(payload.code);
+      try {
+        const [analyzeRes, screenRes] = await Promise.all([
+          api.gridAnalyze(payload, { signal: abortRef.current?.signal }),
+          api
+            .screenerItems({ asset, q: payload.code, only_pass: false, page: 1, page_size: 10 }, { signal: abortRef.current?.signal })
+            .catch(() => null),
+        ]);
+        const nextResult = isObj(analyzeRes?.data) ? analyzeRes.data : {};
+        const items = arr<Record<string, unknown>>(screenRes?.data?.items);
+        const plain = payload.code.replace(/^[a-z]+[.:]?/i, '');
+        const matchedRow =
+          items.find((it) => String(it.code || '').replace(/^[a-z]+[.:]?/i, '') === plain) || items[0] || null;
+        setResult(nextResult);
+        setScreenRow(matchedRow);
+        const resolvedName = String(obj(nextResult.quote).name || matchedRow?.name || '');
+        setRecentCodes(saveRecentCode(payload.code, resolvedName));
+        if (nextResult.as_of) setGlobalDates({ market: String(nextResult.as_of) });
+      } catch (err) {
+        if (isAbortError(err)) return;
+        setError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [buildPayload, setGlobalDates, toast],
+  );
+
+  useEffect(() => {
+    if (autorun && safeCode) {
+      fetchStock(safeCode);
+    }
+  }, [autorun, safeCode]);
+
+  const res = obj(result);
+  const quote = obj(res.quote);
+  const vol = obj(res.volatility);
+  const liq = obj(res.liquidity);
+  const trend = obj(res.trend);
+  const axis = obj(res.axis);
+  const mainGrid = obj(res.main_grid);
+  const auxGrid = obj(res.aux_grid);
+  const row = obj(screenRow);
+
+  const curPrice = firstNum(quote, ['price', 'close']) ?? firstNum(row, ['close']);
+  const changePct = firstNum(quote, ['change_pct']) ?? firstNum(row, ['change_pct']);
+  const volAnn = firstNum(vol, ['vol_ann_pct', 'vol_ann']) ?? firstNum(row, ['vol_ann']);
+  const atrPct = firstNum(vol, ['atr_pct']) ?? firstNum(row, ['atr_pct']);
+  const amp20 = firstNum(row, ['amp20']);
+  const halfLife = firstNum(row, ['half_life']);
+  const adfP = firstNum(row, ['adf_p']);
+  const hurst = firstNum(row, ['hurst']) ?? firstNum(trend, ['hurst']);
+  const adx = firstNum(row, ['adx']) ?? firstNum(trend, ['adx']);
+  const chWidth = firstNum(row, ['ch_width']);
+  const crossings = firstNum(row, ['crossings']);
+  const slopeAnn = firstNum(row, ['slope_ann']);
+  const avgAmount = firstNum(row, ['avg_amount']) ?? firstNum(liq, ['avg_amount']);
+  const turnover = firstNum(row, ['turnover']) ?? firstNum(quote, ['turnover']);
+  const limitRatio = firstNum(row, ['limit_ratio']);
+  const suspendRatio = firstNum(row, ['suspend_ratio']);
+  const score = firstNum(row, ['score']) ?? firstNum(res, ['fit_score']);
+  const lotCost = isNum(curPrice) ? curPrice * 100 : null;
+
+  // Summary board calculation
+  const btKind = btLatest?.kind || '';
+  const btData = obj(btLatest?.data);
+  const btCfg = obj(btData.config);
+  const btLocked = obj(btData.locked);
+  const btBest = obj(btData.best);
+  const btBestGrid = obj(btData.grid_config);
+
+  const manualLower = lower.trim() ? Number(lower) : null;
+  const manualUpper = upper.trim() ? Number(upper) : null;
+  const autoLower = firstNum(btCfg, ['grid_lower', 'lower']) ?? firstNum(btBestGrid, ['grid_lower', 'lower']) ?? firstNum(mainGrid, ['lower']);
+  const autoUpper = firstNum(btCfg, ['grid_upper', 'upper']) ?? firstNum(btBestGrid, ['grid_upper', 'upper']) ?? firstNum(mainGrid, ['upper']);
+  const effLower = isNum(manualLower) ? manualLower : autoLower;
+  const effUpper = isNum(manualUpper) ? manualUpper : autoUpper;
+  const boundTag =
+    isNum(manualLower) || isNum(manualUpper)
+      ? '含手动覆盖'
+      : bandMode === 'pct_250'
+        ? '250日分位箱体'
+        : bandMode === 'median_atr'
+          ? '中位数±3ATR'
+          : '60日高低极值';
+
+  const midAxis = firstNum(axis, ['recommended', 'median60']) ?? (isNum(effLower) && isNum(effUpper) ? (effLower + effUpper) / 2 : null);
+
+  let kSummary: number | null = null;
+  let kSource = '日线默认估算';
+  if (btKind === 'plateau' && isNum(btLocked.k)) {
+    kSummary = btLocked.k;
+    kSource = '来自参数高原锁定';
+  } else if (btKind === 'optimize' && isNum(obj(btBest.params).k)) {
+    kSummary = obj(btBest.params).k as number;
+    kSource = '来自 TPE 参数搜索';
+  } else if (btKind === 'run' && isNum(btCfg.k)) {
+    kSummary = btCfg.k;
+    kSource = '来自 5 分钟单次回测';
+  } else if (isNum(mainGrid.gap_pct) && isNum(atrPct) && atrPct > 0) {
+    kSummary = Math.round((mainGrid.gap_pct / atrPct) * 100) / 100;
+  }
+
+  const gapPct =
+    firstNum(btCfg, ['gap_pct']) ??
+    firstNum(btBestGrid, ['gap_pct']) ??
+    (isNum(kSummary) && isNum(atrPct) ? kSummary * atrPct : firstNum(mainGrid, ['gap_pct']));
+
+  let gridCount = firstNum(btCfg, ['buy_levels']) ?? firstNum(btBestGrid, ['buy_levels']);
+  if (!isNum(gridCount) && isNum(effLower) && isNum(effUpper) && effUpper > effLower && isNum(gapPct) && gapPct > 0) {
+    gridCount = Math.max(1, Math.round(Math.log(effUpper / effLower) / Math.log(1 + gapPct / 100)));
+  } else if (!isNum(gridCount)) {
+    const lvls = arr(mainGrid.levels);
+    gridCount = lvls.length > 1 ? lvls.length - 1 : firstNum(mainGrid, ['grids']);
+  }
+
+  const baseGrids =
+    isNum(effLower) && isNum(effUpper) && isNum(curPrice) && isNum(gridCount) && gridCount > 0 && effUpper > effLower
+      ? Math.round(gridCount * Math.min(1, Math.max(0, (effUpper - curPrice) / (effUpper - effLower))))
+      : null;
+
+  const estCapital =
+    firstNum(btCfg, ['capital_required']) ??
+    firstNum(btBestGrid, ['capital_required']) ??
+    (isNum(gridCount) && isNum(effLower) && isNum(effUpper) ? gridCount * ((effLower + effUpper) / 2) * 100 : null);
+
+  const stopNum = Number(stopLossPct);
+  const stopPrice = isNum(effLower) && isNum(stopNum) && stopNum > 0 ? effLower * (1 - stopNum / 100) : null;
+
+  let expectedAnnualPct: number | null = null;
+  let returnLabel = '预计年化收益';
+  if (btKind === 'plateau') {
+    const bm = obj(obj(btLocked.blind).metrics);
+    const lm = obj(btLocked.metrics);
+    expectedAnnualPct = firstNum(bm, ['total_annual_pct', 'realized_annual_pct']) ?? firstNum(lm, ['total_annual_pct', 'realized_annual_pct']);
+    returnLabel = '盲测年化收益';
+  } else if (btKind === 'optimize') {
+    expectedAnnualPct = firstNum(obj(btData.oos_metrics), ['total_annual_pct', 'realized_annual_pct']);
+    returnLabel = '样本外年化收益';
+  } else if (btKind === 'run') {
+    expectedAnnualPct = firstNum(obj(btData.summary), ['total_annual_pct', 'realized_annual_pct']);
+    returnLabel = '回测年化收益';
+  }
+
+  const inputCls =
+    'h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent';
+  const labelCls = 'block text-[11px] font-medium text-ink-2 mb-1';
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-lg font-bold tracking-tight text-ink">网格分析与 5 分钟回测工作台</h1>
+        <p className="text-xs text-ink-3">单网格 · 每次固定 1 手 · 真实税费测算与滚动样本外回测</p>
+      </div>
+
+      {/* Top Hero Split: Sidebar Form + Stock Card */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[360px_1fr] items-start">
+        <form
+          id="grid-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            fetchStock();
+          }}
+          className="rounded-card border border-border bg-surface p-4 shadow-card space-y-4"
+          noValidate
+        >
+          {/* Section 1: Code */}
+          <div className="space-y-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-ink-2">① 标的代码</h2>
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <label htmlFor="g-code" className={labelCls}>标的代码</label>
+                <input
+                  id="g-code"
+                  name="code"
+                  type="text"
+                  value={code}
+                  maxLength={12}
+                  placeholder="如 600000 / 510300"
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setCode(next);
+                    saveValue('g-code', next, 'grid');
+                    const p = loadAccountProfile(next);
+                    setFeePct(String(p.fee_pct));
+                    setMinFee(String(p.min_fee));
+                    setStampTaxPct(String(p.stamp_tax_pct));
+                    setTransferFeePct(String(p.transfer_fee_pct));
+                  }}
+                  className={inputCls}
+                />
+              </div>
+              <button
+                id="g-submit"
+                type="submit"
+                disabled={loading}
+                className="h-8 shrink-0 rounded-control bg-accent px-3.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+              >
+                {loading ? '获取中…' : '获取标的'}
+              </button>
+            </div>
+            {recentCodes.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[11px] text-ink-3">最近：</span>
+                {recentCodes.map((it) => {
+                  const active = it.code.toUpperCase() === code.trim().toUpperCase();
+                  return (
+                    <button
+                      key={it.code}
+                      type="button"
+                      onClick={() => {
+                        setCode(it.code);
+                        saveValue('g-code', it.code, 'grid');
+                        const p = loadAccountProfile(it.code);
+                        setFeePct(String(p.fee_pct));
+                        setMinFee(String(p.min_fee));
+                        setStampTaxPct(String(p.stamp_tax_pct));
+                        setTransferFeePct(String(p.transfer_fee_pct));
+                        fetchStock(it.code);
+                      }}
+                      className={`rounded-[5px] border px-2 py-0.5 text-[11px] transition-colors ${
+                        active ? 'border-accent bg-accent-soft text-accent font-medium' : 'border-border bg-surface-2 text-ink-2 hover:text-ink'
+                      }`}
+                    >
+                      {it.name ? `${it.code} ${it.name}` : it.code}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Section 2: Account Fees */}
+          <details className="border-t border-border pt-3">
+            <summary className="cursor-pointer text-xs font-bold text-ink-2 select-none">
+              ② 个人账户费用
+              <span className="ml-1.5 font-normal text-[11px] text-ink-3">
+                （{ASSET_LABELS[guessAsset(code)]} · 佣金 {feePct}% · 最低 {minFee} 元）
+              </span>
+            </summary>
+            <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+              <div>
+                <label htmlFor="g-fee" className={labelCls}>单边佣金（%）</label>
+                <input id="g-fee" type="number" min="0" max="0.3" step="0.005" value={feePct} onChange={(e) => setFeePct(e.target.value)} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="g-min-fee" className={labelCls}>最低佣金（元）</label>
+                <input id="g-min-fee" type="number" min="0" max="100" step="0.1" value={minFee} onChange={(e) => setMinFee(e.target.value)} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="g-stamp-tax" className={labelCls}>卖出印花税（%）</label>
+                <input id="g-stamp-tax" type="number" min="0" max="1" step="0.01" value={stampTaxPct} onChange={(e) => setStampTaxPct(e.target.value)} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="g-transfer-fee" className={labelCls}>单边过户费率（%）</label>
+                <input id="g-transfer-fee" type="number" min="0" max="1" step="0.001" value={transferFeePct} onChange={(e) => setTransferFeePct(e.target.value)} className={inputCls} />
+              </div>
+            </div>
+          </details>
+
+          {/* Section 3: Band & Stop Loss */}
+          <div className="border-t border-border pt-3 space-y-2.5">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-ink-2">③ 区间上下限与止损控制</h2>
+            <div>
+              <label htmlFor="g-band-mode" className={labelCls}>自动区间算法（留空上下限时生效）</label>
+              <select id="g-band-mode" value={bandMode} onChange={(e) => setBandMode(e.target.value)} className={inputCls}>
+                <option value="pct_250">近 250 日分位箱体（P15~P85 ± 0.5ATR）</option>
+                <option value="median_atr">60 日中位数 ± 3×ATR（波动率自适应）</option>
+                <option value="60d_hl">近 60 日高低极值（原有算法）</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label htmlFor="g-lower" className={labelCls}>网格下限（元）</label>
+                <input id="g-lower" type="number" min="0" step="0.01" placeholder="自动" value={lower} onChange={(e) => setLower(e.target.value)} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="g-upper" className={labelCls}>网格上限（元）</label>
+                <input id="g-upper" type="number" min="0" step="0.01" placeholder="自动" value={upper} onChange={(e) => setUpper(e.target.value)} className={inputCls} />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="g-stop" className={labelCls}>破网止损（%，0=关闭）</label>
+              <input id="g-stop" type="number" min="0" max="50" step="1" value={stopLossPct} onChange={(e) => setStopLossPct(e.target.value)} className={inputCls} />
+            </div>
+          </div>
+        </form>
+
+        {/* Stock Diagnostic Wide Card */}
+        <SectionCard
+          title={
+            result ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span>{String(quote.name || row.name || code)}</span>
+                <span className="font-mono text-xs text-accent">{String(quote.code || code)}</span>
+                {Boolean(quote.exchange) && <Badge label={String(quote.exchange)} tone="idle" />}
+                {Boolean(row.grade) && row.grade !== '-' && <Badge label={`${row.grade} 级`} tone={row.grade === 'A' ? 'good' : 'mid'} />}
+              </div>
+            ) : (
+              '标的基础信息与筛选指标'
+            )
+          }
+          subtitle={
+            result
+              ? `现价 ${isNum(curPrice) ? price(curPrice, 3) : MISSING} · 涨跌 ${isNum(changePct) ? signedPct(changePct, 2) : MISSING} · 数据日期 ${res.as_of ? dateFull(res.as_of) : MISSING}`
+              : '由后端行情与网格筛选表接口实时获取，涵盖波动率、均值回归、趋势与流动性全维指标'
+          }
+        >
+          {Boolean(error) && (
+            <InlineNotice tone="warn" className="mb-3">
+              获取标的信息失败：{String((error as { message?: string })?.message || error)}
+            </InlineNotice>
+          )}
+
+          {!result ? (
+            <p className="text-xs text-ink-3 py-6 text-center">
+              在左侧输入标的代码并点击「获取标的」，右侧将展示该标的的全部基础指标与 120 日网格档位叠加图。
+            </p>
+          ) : (
+            <div className="space-y-4">
+              <KpiGrid
+                items={[
+                  { label: '年化波动 HV', value: isNum(volAnn) ? pct(volAnn, 1) : MISSING },
+                  { label: 'ATR(14)%', value: isNum(atrPct) ? pct(atrPct, 2) : MISSING },
+                  { label: '20日振幅', value: isNum(amp20) ? pct(amp20, 2) : MISSING },
+                  { label: 'OU 半衰期', value: isNum(halfLife) ? days(halfLife, 1) : MISSING },
+                  { label: 'ADF p值', value: isNum(adfP) ? num(adfP, 3) : MISSING },
+                  { label: 'Hurst 指数', value: isNum(hurst) ? num(hurst, 3) : MISSING },
+                  { label: 'ADX 趋势', value: isNum(adx) ? num(adx, 1) : MISSING },
+                  { label: '通道宽度', value: isNum(chWidth) ? pct(chWidth, 1) : MISSING },
+                  { label: '穿越次数', value: isNum(crossings) ? `${int(crossings)} 次` : MISSING },
+                  { label: '年化斜率', value: isNum(slopeAnn) ? signedPct(slopeAnn, 1) : MISSING },
+                  { label: '20日均成交额', value: isNum(avgAmount) ? money(avgAmount) : MISSING },
+                  { label: '换手率', value: isNum(turnover) ? ratioPct(turnover, 2) : MISSING },
+                  { label: '涨跌停占比', value: isNum(limitRatio) ? ratioPct(limitRatio, 2) : MISSING },
+                  { label: '停牌占比', value: isNum(suspendRatio) ? ratioPct(suspendRatio, 2) : MISSING },
+                  { label: '1手(100股)金额', value: isNum(lotCost) ? money(lotCost) : MISSING },
+                  { label: '适配/筛选分', value: isNum(score) ? `${num(score, 1)} 分` : MISSING },
+                ]}
+              />
+
+              <div className="rounded-[8px] border border-border bg-surface-2/30 p-3">
+                <h3 className="mb-2 text-xs font-semibold text-ink">120 日收盘价与网格档位叠加</h3>
+                <GridLadderChart
+                  mainGrid={mainGrid}
+                  auxGrid={auxGrid}
+                  currentPrice={curPrice}
+                  stopLossPrice={stopPrice}
+                  klines={arr<Record<string, unknown>>(res.kline_tail)}
+                  digits={guessAsset(code) === 'stock' ? 2 : 3}
+                  height={330}
+                />
+              </div>
+            </div>
+          )}
+        </SectionCard>
+      </div>
+
+      {/* Embedded 5m Backtest Workbench */}
+      <div id="grid-5m-workspace">
+        <BacktestWorkspace
+          embedded
+          initialCode={safeCode}
+          externalCode={code}
+          getSharedParams={getSharedParams}
+          onResult={(ev) => setBtLatest(ev)}
+        />
+      </div>
+
+      {/* Summary Board */}
+      <SectionCard
+        id="grid-summary"
+        title="④ 网格方案总结看板"
+        subtitle={
+          !result && !btLatest
+            ? '单网格每次固定 1 手 · 获取标的或运行 5 分钟回测后自动填入数值'
+            : `${String(quote.name || code)} · ${kSource} · 单网格每次 1 手`
+        }
+      >
+        <KpiGrid
+          items={[
+            { label: '网格下限', value: isNum(effLower) ? price(effLower, 3) : MISSING, sub: boundTag },
+            { label: '网格上限', value: isNum(effUpper) ? price(effUpper, 3) : MISSING, sub: stopPrice != null ? `止损线 ${price(stopPrice, 3)}` : '未设止损' },
+            { label: '价格中轴', value: isNum(midAxis) ? price(midAxis, 3) : MISSING, sub: isNum(firstNum(axis, ['median60'])) ? `60日中位 ${price(firstNum(axis, ['median60']), 3)}` : undefined },
+            { label: '参数 K（密度）', value: isNum(kSummary) ? num(kSummary, 2) : MISSING, sub: kSource },
+            { label: '网格间距', value: isNum(gapPct) ? pct(gapPct, 2) : MISSING, sub: 'k × ATR%' },
+            { label: '网格总格数', value: isNum(gridCount) ? `${int(gridCount)} 格` : MISSING, sub: '每次固定 100 股' },
+            { label: '默认底仓格数', value: isNum(baseGrids) ? `${int(baseGrids)} 格` : MISSING, sub: isNum(baseGrids) && isNum(curPrice) ? `按最新价 ${price(curPrice, 3)} 元` : undefined },
+            { label: '预计所需总资金', value: isNum(estCapital) ? money(estCapital) : MISSING, sub: isNum(lotCost) ? `单格 1 手 ≈ ${money(lotCost)}` : undefined },
+            {
+              label: returnLabel,
+              value: isNum(expectedAnnualPct) ? signedPct(expectedAnnualPct, 2) : MISSING,
+              tone: isNum(expectedAnnualPct) ? (expectedAnnualPct > 0 ? 'up' : expectedAnnualPct < 0 ? 'down' : '') : '',
+              sub: btLatest ? '来自 5 分钟回测引擎' : '运行 5 分钟回测或寻优后显示',
+            },
+          ]}
+        />
+      </SectionCard>
+    </div>
+  );
+}
