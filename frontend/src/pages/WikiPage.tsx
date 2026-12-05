@@ -270,7 +270,7 @@ export function WikiPage() {
           <div className="wiki-hero-main space-y-2.5 max-w-3xl">
             <div className="flex items-center gap-2 text-xs font-medium text-accent">
               <BookOpen className="h-4 w-4" aria-hidden="true" />
-              <span className="wiki-eyebrow font-mono uppercase tracking-wider">FinHub · 独立知识页</span>
+              <span className="wiki-eyebrow font-mono uppercase tracking-wider">reversion · 独立知识页</span>
             </div>
             <h1 className="text-xl font-bold tracking-tight text-ink">网格百科</h1>
             <p className="wiki-lead text-[13.5px] leading-relaxed text-ink-2">

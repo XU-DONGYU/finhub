@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import { useTheme } from '@/hooks/useTheme';
 import { useGlobalState } from '@/hooks/useGlobalState';
+import {
+  buildNavState,
+  clearLegacySidebarState,
+  wrapsChildrenInContainer,
+} from '@/components/layout/appShellModel.js';
 
 export interface NavRouteItem {
   readonly key: string;
@@ -44,14 +49,27 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
 
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const activeRoute = (() => {
-    const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'overview';
-    return seg === 'backtest' ? 'grid' : seg;
-  })();
+  const navState = buildNavState(location.pathname, NAV_ITEMS);
+  const activeRoute = navState.find((item) => item.active)?.key ?? 'overview';
+
+  // 旧版侧边栏折叠键已废弃：清掉残留值，避免 localStorage 里长期留下过时 UI 状态。
+  useEffect(() => {
+    clearLegacySidebarState();
+  }, []);
 
   useEffect(() => {
     setMobileOpen(false);
   }, [location.pathname, location.search]);
+
+  // 移动端抽屉支持 Esc 关闭，键盘用户不必精确点到遮罩或关闭按钮。
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen]);
 
   const dotCls =
     service.tone === 'ok'
@@ -80,6 +98,8 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="打开导航菜单"
+              aria-expanded={mobileOpen}
+              aria-controls="mobile-nav"
               className="lg:hidden rounded-control border border-border p-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink"
             >
               <Menu className="h-4 w-4" />
@@ -99,16 +119,15 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             aria-label="主导航"
             className="hidden lg:flex items-center gap-7 h-full"
           >
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeRoute === item.key;
+            {navState.map((item) => {
               return (
                 <Link
                   key={item.key}
                   to={item.path}
                   data-route={item.key}
-                  aria-current={isActive ? 'page' : undefined}
+                  aria-current={item.ariaCurrent}
                   className={`h-full inline-flex items-center border-b-2 text-[13px] transition-colors hover:no-underline ${
-                    isActive
+                    item.active
                       ? 'border-ink text-ink font-semibold'
                       : 'border-transparent text-ink-3 hover:text-ink font-medium'
                   }`}
@@ -162,7 +181,12 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             if (e.target === e.currentTarget) setMobileOpen(false);
           }}
         >
-          <aside className="h-full w-60 border-r border-border bg-surface shadow-drawer flex flex-col justify-between">
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="导航菜单"
+            className="h-full w-60 border-r border-border bg-surface shadow-drawer flex flex-col justify-between"
+          >
             <div>
               <div className="flex items-center justify-between h-14 px-4 border-b border-border">
                 <Link
@@ -181,16 +205,16 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <nav aria-label="移动端导航" className="p-2.5 space-y-1">
-                {NAV_ITEMS.map((item) => {
+              <nav id="mobile-nav" aria-label="移动端导航" className="p-2.5 space-y-1">
+                {navState.map((item) => {
                   const Icon = item.icon;
-                  const isActive = activeRoute === item.key;
                   return (
                     <Link
                       key={item.key}
                       to={item.path}
+                      aria-current={item.ariaCurrent}
                       className={`flex items-center gap-2.5 rounded-[7px] px-3 py-2 text-[13px] font-medium transition-colors hover:no-underline ${
-                        isActive
+                        item.active
                           ? 'bg-accent-soft text-accent font-semibold'
                           : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
                       }`}
@@ -211,12 +235,12 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
 
       {/* Main content area */}
       <main id="view" tabIndex={-1} className="flex-1 w-full pt-14 outline-none">
-        {activeRoute === 'overview' ? (
-          children
-        ) : (
+        {wrapsChildrenInContainer(activeRoute) ? (
           <div className="max-w-[1520px] mx-auto px-4 sm:px-6 py-5 space-y-5">
             {children}
           </div>
+        ) : (
+          children
         )}
       </main>
 

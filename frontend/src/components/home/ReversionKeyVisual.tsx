@@ -1,14 +1,8 @@
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowRight } from 'lucide-react';
+import { scrollToMarketOverview } from '@/components/layout/appShellModel.js';
 
 export function ReversionKeyVisual() {
-  const scrollToOverview = () => {
-    const target = document.getElementById('market-overview');
-    if (target) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
   return (
     <section
       aria-label="reversion 概念主视觉"
@@ -143,7 +137,7 @@ export function ReversionKeyVisual() {
       {/* Scroll cue to below-the-fold market overview */}
       <button
         type="button"
-        onClick={scrollToOverview}
+        onClick={() => scrollToMarketOverview()}
         className="absolute bottom-5 left-1/2 -translate-x-1/2 inline-flex flex-col items-center gap-1 text-ink-3 hover:text-ink transition-colors"
       >
         <span className="text-[11px] font-medium">市场概览</span>

@@ -40,7 +40,7 @@ function TitleSync() {
   useEffect(() => {
     const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'overview';
     const label = ROUTE_TITLES[seg] || ROUTE_TITLES.overview;
-    document.title = `FinHub · ${label}`;
+    document.title = `reversion · ${label}`;
   }, [location.pathname]);
 
   return null;

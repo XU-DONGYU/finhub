@@ -339,6 +339,13 @@ finhub/
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
 - 所有页面共享 `AppShell`：桌面端为顶部固定单行导航栏（`56px`，左上角 `reversion` 作为主页按钮，居中 7 个主导航带下划线指示，右侧服务健康状态、日/夜主题切换与「开始分析」入口），移动端保留含汉堡抽屉按钮与 `reversion` 标识的抽屉导航；主页 `#/overview` 首屏渲染 `ReversionKeyVisual`（均值回归晶格概念 SVG，随 CSS 变量自适应浅色/深色主题），下方接市场总览仪表盘；
+  导航激活态（含 `/backtest → grid` 别名）、overview 全幅容器分支、旧版
+  `finhub.sidebar_collapsed.v1` 清理与 `#market-overview` 平滑滚动集中在
+  `frontend/src/components/layout/appShellModel.js`（配 `.d.ts`），组件只做接线与渲染；
+  `frontend/tests/appShellModel.test.mjs` 由 Node 覆盖 7 条路由唯一激活、布局分支、
+  localStorage 降级与锚点缺失，`tests/frontend/test_app_shell_layout.py` 静态锁定
+  桌面/移动导航、抽屉开合与 Esc、`#market-overview` 接线及 `reversion` 品牌标题
+  （`<title>reversion · 网格研究工作台</title>` 与 `document.title` 同步）；
   `Inter` + `tabular-nums` 等宽数字排版（`@fontsource/inter` 离线打包）、健康检查版本与 `finhub.__version__` 同步、
   加载骨架、错误提示与空状态引导。空态引导与错误态严格分离：筛选页用 `has_run`、
   主力追踪页与 ETF 重叠页用 `has_sync`；空库提示「尚未执行/同步」并给出入口（`#/ops` 或重新加载），
