@@ -19,8 +19,9 @@ jobs:
   dev-implement:
     if: >-
       github.actor == 'XU-DONGYU' &&
+      !contains(github.event.issue.labels.*.name, 'user-feedback') &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.action == 'opened' && !contains(github.event.issue.labels.*.name, 'user-feedback')) ||
+       github.event.action == 'opened' ||
        (github.event.action == 'labeled' && github.event.label.name == 'ready-for-dev'))
     name: Dev Async Coding Agent (dsh headless)
     runs-on: ubuntu-latest

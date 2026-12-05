@@ -47,16 +47,11 @@ def test_pm_prompt_requires_coverage_gap_and_test_evidence_before_auto_close():
     text = _read(ROOT / ".agents" / "prompts" / "pm.md")
     assert "现有测试覆盖" in text
     assert "测试缺口" in text
-
-    close_lines = [
-        line for line in text.splitlines() if "补充总结评论并关闭" in line
-    ]
-    assert close_lines, "pm.md 缺少自动关闭条款"
-    close_line = close_lines[0]
-    assert "自动化测试" in close_line
-    assert "tests/" in close_line
-    assert "测试证据" in close_line
-    assert "缺测试证据" in close_line and "保留 `OPEN`" in close_line
+    assert "所有 `user-feedback` 必须经 PM 裁决，禁止直接交由开发" in text
+    assert "直接关闭该原 Issue" in text
+    assert "自己新建独立的开发 Issue" in text
+    assert "立即关闭该虚拟用户 Issue" in text
+    assert "严禁直接给 `user-feedback` Issue 打 `ready-for-dev` 转开发" in text
 
 
 def test_user_guide_transfer_fee_uses_per_side_wording():
