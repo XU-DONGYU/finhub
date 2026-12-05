@@ -1127,6 +1127,7 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 | `test_workflow_condition_evaluator_rejects_unmapped_syntax` | 受限求值只接受白名单 token，未映射标识符/字面量显式失败 |
 | `test_architecture_lists_only_existing_triage_test_anchors` | §14.3 每个测试锚点都能在测试文件中找到真实函数体 |
 | `test_architect_prompt_contract_and_sleep_guard` | 首席软件架构师提示词、`NO_HIGH_IMPACT_PROPOSAL` 休眠与六角色协作契约 |
+| `test_self_evolving_loop_contracts` | 北极星战略换挡、遥测采样接入与四级渐进式虚拟用户契约 |
 
 ## 15. 六角色多 Agent 协作与首席架构师机制
 
@@ -1143,3 +1144,16 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
    - 架构师审视全局代码库，仅当满足「核心功能跃升 / 量化性能突破 >30% / 关键架构解耦 / 核心体验重塑」至少一项时提出 `[RFC]` Issue（`rfc` 标签）；不存在重大优化点时严禁凑数，强制休眠并仅输出 `NO_HIGH_IMPACT_PROPOSAL`（`agent-architect.yml` 识别该信号后静默退出不建单）。
 4. **PR 三审门禁**：
    - 常规功能与边界覆盖由 QA（`<!-- [QA-REVIEW] -->`）负责，安全与凭证合规由 Security（`<!-- [SEC-AUDIT] -->`）负责，重大/跨层 PR 由架构师补充结构合规复核（`<!-- [ARCH-REVIEW] -->`）。
+
+### 15.1 自进化三引擎闭环（North Star + Telemetry + 4-Tier Virtual User）
+
+为防止 6-Agent 体系在静态源码优化收敛后陷入停滞或凑数，系统引入外部演进信号与防失控战略换挡机制：
+
+1. **阶段能力矩阵与战略换挡（`docs/product/NORTH_STAR.md`）**：
+   - PM 与架构师围绕 `NORTH_STAR.md` 当前活跃阶段（`Stage B`）协同推进，严禁未经批准擅自开启下一阶段（`Stage C`）。
+   - 当架构师连续 2 次主动扫描输出 `NO_HIGH_IMPACT_PROPOSAL` 且当前阶段已全部完成或推进中时，联合输出 `[STRATEGIC-PROPOSAL]`（`rfc` + `needs-human-decision`）请维护者拍板下一阶段方向。
+2. **只读运行态遥测采样器（`scripts/collect_telemetry.py`）**：
+   - `agent-architect.yml`（`rfc` 模式）及本地每周巡检前先运行 `scripts/collect_telemetry.py`（纯只读 `mode=ro` SQLite 核查 + 离线 5m 引擎微基准 + `backtest5m` 隔离验证 + `Stage B` 进度统计），确保架构提案锚定真实运行压力与内存预算（`MemoryMax=700M`）。
+   - 离线测试锚点：`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_offline_no_db_returns_clean_json`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_reads_sqlite_health_and_jobs`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_benchmark_and_markdown_output`。
+3. **四级渐进式虚拟用户（`L1~L4`）**：
+   - `.github/workflows/virtual-user-loop.yml` 每日轮换 `新手用户(L1)` / `边界探索者(L2)` / `高并发重度用户(L3)` / `量化组合实战员(L4)`，正确解包 `data = d.get("data")` 与传递 `slippage_pct`，并将反馈细分为 `bug`、`ux_gap` 与 `capability_gap` 回流 PM 与北极星队列。

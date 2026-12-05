@@ -1211,3 +1211,32 @@ def test_architect_prompt_contract_and_sleep_guard():
     workflow = _read(ROOT / ".github" / "workflows" / "agent-architect.yml")
     assert "NO_HIGH_IMPACT_PROPOSAL" in workflow
     assert "needs-arch" in workflow
+
+
+def test_self_evolving_loop_contracts():
+    """自进化闭环契约：北极星战略换挡、运行态遥测接入与四级渐进式虚拟用户。"""
+    north_star = _read(ROOT / "docs" / "product" / "NORTH_STAR.md")
+    for token in ("Stage B", "STRATEGIC-PROPOSAL", "needs-human-decision"):
+        assert token in north_star, f"NORTH_STAR.md 缺少关键项：{token}"
+
+    arch = _read(ROOT / ".agents" / "prompts" / "architect.md")
+    for token in ("collect_telemetry.py", "NORTH_STAR.md", "[STRATEGIC-PROPOSAL]"):
+        assert token in arch, f"architect.md 缺少自进化契约项：{token}"
+
+    pm = _read(ROOT / ".agents" / "prompts" / "pm.md")
+    for token in ("NORTH_STAR.md", "capability_gap"):
+        assert token in pm, f"pm.md 缺少北极星/能力缺口承接契约：{token}"
+
+    vu_prompt = _read(ROOT / ".agents" / "prompts" / "virtual-user.md")
+    for token in ("新手用户", "边界探索者", "高并发重度用户", "量化组合实战员", "capability_gap"):
+        assert token in vu_prompt, f"virtual-user.md 缺少四级画像或分类：{token}"
+
+    vu_wf = _read(ROOT / ".github" / "workflows" / "virtual-user-loop.yml")
+    assert 'd.get("data")' in vu_wf
+    assert '"slippage_pct"' in vu_wf
+    assert "量化组合实战员" in vu_wf
+
+    arch_wf = _read(ROOT / ".github" / "workflows" / "agent-architect.yml")
+    assert "scripts/collect_telemetry.py" in arch_wf
+    assert "[STRATEGIC-PROPOSAL]" in arch_wf
+
