@@ -380,3 +380,9 @@ def test_desktop_topbar_removed_mobile_menu_kept():
     assert 'id="datebar"' not in shell_tsx, "桌面端顶部日期与跳转栏应已移除"
     assert "代码跳转" not in shell_tsx, "顶部代码跳转框应已移除"
     assert "打开导航菜单" in shell_tsx and "lg:hidden" in shell_tsx, "移动端侧边栏抽屉触发按钮应保留"
+
+
+def test_section_card_header_mobile_wrap_guard():
+    card_tsx = _read(FE_SRC / "components" / "ui" / "Card.tsx")
+    assert "min-w-[180px]" in card_tsx, "SectionCard 标题栏需保留最小宽度阈值，避免窄屏下操作区把标题挤成单字竖排"
+    assert "max-w-full" in card_tsx, "SectionCard actions 容器需限制 max-w-full 支持窄屏折行"

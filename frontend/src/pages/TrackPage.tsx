@@ -426,8 +426,8 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
           title="标的明细下钻"
           subtitle={`当前展示 ${detailTab === 'etf' ? etfRows.length : dragonRows.length} 条记录（按资金规模绝对值降序）`}
           actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-control border border-border bg-surface-2 p-0.5 text-xs">
+            <div className="flex w-full min-w-0 flex-col items-start gap-2 sm:w-auto sm:flex-row sm:items-center">
+              <div className="inline-flex max-w-full rounded-control border border-border bg-surface-2 p-0.5 text-xs">
                 {[
                   { key: 'etf', label: 'ETF 申赎归因' },
                   { key: 'dragon', label: '龙虎榜席位' },
@@ -448,7 +448,7 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
                   </button>
                 ))}
               </div>
-              <div className="relative">
+              <div className="relative w-full min-w-0 sm:w-44">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" aria-hidden="true" />
                 <input
                   id="tf-search"
@@ -456,7 +456,7 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="搜索代码或名称…"
-                  className="h-8 w-44 rounded-control border border-border-strong bg-surface pl-8 pr-2.5 text-xs text-ink focus:border-accent focus:outline-none"
+                  className="h-8 w-full min-w-0 rounded-control border border-border-strong bg-surface pl-8 pr-2.5 text-xs text-ink focus:border-accent focus:outline-none"
                 />
               </div>
             </div>

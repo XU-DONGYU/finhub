@@ -29,7 +29,7 @@ export function SectionCard({
     >
       {(title || subtitle || actions) && (
         <header className="flex shrink-0 flex-wrap items-start justify-between gap-2.5 border-b border-border px-4 py-2.5">
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[180px] flex-1">
             {title && (
               <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold tracking-tight text-ink">
                 {title}
@@ -37,7 +37,7 @@ export function SectionCard({
             )}
             {subtitle && <p className="mt-0.5 text-xs text-ink-3 leading-relaxed">{subtitle}</p>}
           </div>
-          {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+          {actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}
         </header>
       )}
       {children != null && children !== '' && (
