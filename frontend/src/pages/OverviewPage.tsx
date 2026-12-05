@@ -166,7 +166,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
   const avgOverlap = pickNestedNum(overlap, ['avg_sigma_min', 'avg_overlap', 'mean']);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-bold tracking-tight text-ink">市场与网格研究总览</h1>
@@ -184,7 +184,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
       </div>
 
       {/* Top row: Market + Screener */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
         <SectionCard
           title="市场快照"
           subtitle="主要指数与全市场成交概况"
@@ -195,21 +195,21 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
           ) : overviewQuery.isError && !overviewQuery.data ? (
             <StateError error={overviewQuery.error} title="总览聚合加载失败" onRetry={() => overviewQuery.refetch()} />
           ) : quotes.length > 0 ? (
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4">
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4">
                 {quotes.map((q) => {
                   const tone = isNum(q.changePct) ? (q.changePct > 0 ? 'text-up' : q.changePct < 0 ? 'text-down' : 'text-ink-2') : 'text-ink-2';
                   const badgeTone = isNum(q.changePct) ? (q.changePct > 0 ? 'up' : q.changePct < 0 ? 'down' : 'flat') : 'flat';
                   return (
-                    <div key={q.code || q.name} className="rounded-[8px] border border-border bg-surface-2/60 p-3">
+                    <div key={q.code || q.name} className="rounded-[8px] border border-border bg-surface-2/60 px-3 py-2">
                       <div className="flex items-center justify-between gap-1 text-xs">
                         <span className="font-medium text-ink truncate">{q.name}</span>
                         {q.code && <span className="font-mono text-[10px] text-ink-3">{q.code}</span>}
                       </div>
-                      <div className={`mt-1.5 font-mono text-lg font-bold ${tone}`}>
-                        {isNum(q.price) ? q.price.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) : MISSING}
-                      </div>
-                      <div className="mt-1">
+                      <div className="mt-1 flex items-baseline justify-between gap-2">
+                        <span className={`font-mono text-base font-bold ${tone}`}>
+                          {isNum(q.price) ? q.price.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) : MISSING}
+                        </span>
                         <Badge
                           tone={badgeTone}
                           className="font-mono"
@@ -286,7 +286,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
           ) : !hasScreenerData ? (
             <StateEmpty title="暂无筛选结果" desc="运行筛选同步后，这里会显示四类资产的通过数。" />
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               {ASSET_ORDER.map((asset) => {
                 const stat = assetStats.find((s) => s.asset === asset) || { asset };
                 const meta = ASSETS[asset] || { full: asset };
@@ -297,7 +297,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
                   <Link
                     key={asset}
                     to={`/screener?asset=${asset}`}
-                    className="grid grid-cols-[minmax(0,1fr)_auto_auto] sm:grid-cols-[96px_100px_1fr_84px] items-center gap-2 sm:gap-3 rounded-[8px] border border-border bg-surface-2/50 px-3 py-2 text-xs hover:border-accent/50 hover:bg-surface-2 hover:no-underline transition-colors"
+                    className="grid grid-cols-[minmax(0,1fr)_auto_auto] sm:grid-cols-[96px_100px_1fr_84px] items-center gap-2 sm:gap-3 rounded-[8px] border border-border bg-surface-2/50 px-3 py-1.5 text-xs hover:border-accent/50 hover:bg-surface-2 hover:no-underline transition-colors"
                   >
                     <span className="font-semibold text-ink truncate">{stat.label || meta.full}</span>
                     <span className="font-mono text-ink whitespace-nowrap">
@@ -321,7 +321,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
       </div>
 
       {/* Middle row: Track + Overlap */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
         <SectionCard
           title="主力追踪"
           subtitle="ETF 一级市场申赎与龙虎榜席位推断线索"
@@ -340,6 +340,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
             <StateEmpty title="暂无追踪数据" desc="同步 ETF 份额与龙虎榜后，这里会出现最新信号。" />
           ) : (
             <KpiGrid
+              className="grid-cols-2 sm:grid-cols-4"
               items={[
                 { label: '最新交易日', value: trackDate ? dateFull(trackDate) : MISSING },
                 {
@@ -347,7 +348,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
                   value: netFlow == null ? MISSING : (netFlow / 1e8).toFixed(2),
                   unit: '亿元',
                   tone: isNum(netFlow) ? (netFlow > 0 ? 'up' : netFlow < 0 ? 'down' : '') : '',
-                  sub: trackGroups.length ? `按金额前 ${trackGroups.length} 组汇总` : '全市场合计',
+                  sub: trackGroups.length ? `前 ${trackGroups.length} 组汇总` : '全市场合计',
                 },
                 ...(signalCount != null || trackSignals.length > 0
                   ? [
@@ -355,7 +356,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
                         label: '近期推断线索',
                         value: signalCount != null ? signalCount : trackSignals.length,
                         unit: '条',
-                        sub: 'L1 弱推断 / L2 中推断',
+                        sub: 'L1 / L2 脉冲',
                       } as KpiItem,
                     ]
                   : []),
@@ -383,6 +384,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
             <StateEmpty title="暂无重叠数据" desc="同步指数月末权重后，这里会显示重叠矩阵摘要。" />
           ) : (
             <KpiGrid
+              className="grid-cols-2 sm:grid-cols-4"
               items={[
                 { label: '权重日期', value: weightDate ? dateFull(weightDate) : MISSING },
                 ...(ovIndexCount ? [{ label: '指数数量', value: ovIndexCount, unit: '只' }] : []),
@@ -396,7 +398,7 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
       </div>
 
       {/* Bottom row: Sources + Jobs */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
         <SectionCard
           title="数据源健康状态"
           subtitle={sources.length ? '展示各外部数据源的数据日期与过期标记' : undefined}
@@ -414,14 +416,14 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
           ) : !sources.length ? (
             <StateEmpty title="暂无数据源状态" desc="后端未返回 source_status。" />
           ) : (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {sources.map((src, idx) => {
                 const failed = Boolean(src.error);
                 const isStale = Boolean(src.stale);
                 return (
                   <div
                     key={String(src.id || idx)}
-                    className={`rounded-[8px] border p-3 text-xs ${
+                    className={`rounded-[8px] border p-2.5 text-xs ${
                       failed ? 'border-danger/35 bg-danger-soft/40' : isStale ? 'border-warn/35 bg-warn-soft/40' : 'border-border bg-surface-2/40'
                     }`}
                   >

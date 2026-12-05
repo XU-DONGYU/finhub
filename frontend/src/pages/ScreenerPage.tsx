@@ -254,28 +254,27 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
     );
 
     const commonEnd: TableColumn<Record<string, unknown>>[] = [
-      { key: 'status', label: '状态', align: 'center', sortable: false, tip: COLUMN_TIPS.status, render: renderStatus },
-      { key: 'action', label: '操作', align: 'center', sortable: false, sticky: 'right', width: '116px', tip: COLUMN_TIPS.action, render: renderAction },
+      { key: 'status', label: '状态', sortable: false, tip: COLUMN_TIPS.status, render: renderStatus },
+      { key: 'action', label: '操作', sortable: false, sticky: 'right', width: '116px', tip: COLUMN_TIPS.action, render: renderAction },
     ];
 
     if (asset === 'cb') {
       return [
         { key: 'code', label: '代码', sortKey: 'code', sticky: 'left', width: '92px', tip: COLUMN_TIPS.code, render: renderCode },
         { key: 'name', label: '名称', sortKey: 'name', tip: COLUMN_TIPS.name, render: renderName('stock_name') },
-        { key: 'score', label: '评分', align: 'right', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
-        { key: 'cb_price', label: '转债价', align: 'right', sortKey: 'cb_price', tip: COLUMN_TIPS.cb_price, render: (r) => price(isNum(r.cb_price) ? r.cb_price : r.close, 3) },
-        { key: 'change_pct', label: '涨跌幅', align: 'right', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
-        { key: 'premium_rate', label: '转股溢价率', align: 'right', sortKey: 'premium_rate', tip: COLUMN_TIPS.premium_rate, render: (r) => ratioPct(r.premium_rate, 2) },
-        { key: 'pure_bond_premium', label: '纯债溢价率', align: 'right', sortKey: 'pure_bond_premium', tip: COLUMN_TIPS.pure_bond_premium, render: (r) => ratioPct(r.pure_bond_premium, 2) },
-        { key: 'double_low', label: '双低', align: 'right', sortKey: 'double_low', tip: COLUMN_TIPS.double_low, render: (r) => num(r.double_low, 1) },
-        { key: 'remain_years', label: '剩余期限', align: 'right', sortKey: 'remain_years', tip: COLUMN_TIPS.remain_years, render: (r) => years(r.remain_years) },
-        { key: 'issue_scale', label: '发行规模', align: 'right', sortKey: 'issue_scale', tip: COLUMN_TIPS.issue_scale, render: (r) => (isNum(r.issue_scale) ? (r.issue_scale as number).toFixed(1) + ' 亿' : MISSING) },
-        { key: 'rating', label: '评级', align: 'center', sortKey: 'rating_rank', tip: COLUMN_TIPS.rating, render: (r) => <Badge label={String(r.rating || MISSING)} tone="info" /> },
-        { key: 'avg_amount', label: '日均成交额', align: 'right', sortKey: 'avg_amount', tip: COLUMN_TIPS.avg_amount, render: (r) => money(r.avg_amount) },
+        { key: 'score', label: '评分', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
+        { key: 'cb_price', label: '转债价', sortKey: 'cb_price', tip: COLUMN_TIPS.cb_price, render: (r) => price(isNum(r.cb_price) ? r.cb_price : r.close, 3) },
+        { key: 'change_pct', label: '涨跌幅', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
+        { key: 'premium_rate', label: '转股溢价率', sortKey: 'premium_rate', tip: COLUMN_TIPS.premium_rate, render: (r) => ratioPct(r.premium_rate, 2) },
+        { key: 'pure_bond_premium', label: '纯债溢价率', sortKey: 'pure_bond_premium', tip: COLUMN_TIPS.pure_bond_premium, render: (r) => ratioPct(r.pure_bond_premium, 2) },
+        { key: 'double_low', label: '双低', sortKey: 'double_low', tip: COLUMN_TIPS.double_low, render: (r) => num(r.double_low, 1) },
+        { key: 'remain_years', label: '剩余期限', sortKey: 'remain_years', tip: COLUMN_TIPS.remain_years, render: (r) => years(r.remain_years) },
+        { key: 'issue_scale', label: '发行规模', sortKey: 'issue_scale', tip: COLUMN_TIPS.issue_scale, render: (r) => (isNum(r.issue_scale) ? (r.issue_scale as number).toFixed(1) + ' 亿' : MISSING) },
+        { key: 'rating', label: '评级', sortKey: 'rating_rank', tip: COLUMN_TIPS.rating, render: (r) => <Badge label={String(r.rating || MISSING)} tone="info" /> },
+        { key: 'avg_amount', label: '日均成交额', sortKey: 'avg_amount', tip: COLUMN_TIPS.avg_amount, render: (r) => money(r.avg_amount) },
         {
           key: 'redeem',
           label: '强赎进度',
-          align: 'right',
           sortKey: 'redeem_progress',
           tip: COLUMN_TIPS.redeem,
           render: (r) => {
@@ -284,8 +283,8 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
             return <span className={trig ? 'text-danger font-semibold' : ''}>{String(r.redeem_days)} / {String(r.redeem_need)}</span>;
           },
         },
-        { key: 'vol_ann', label: '年化波动', align: 'right', sortKey: 'vol_ann', tip: COLUMN_TIPS.vol_ann, render: (r) => pctField(r, 'vol_ann', 1) },
-        { key: 'adx', label: 'ADX', align: 'right', sortKey: 'adx', tip: COLUMN_TIPS.adx, render: (r) => num(r.adx, 1) },
+        { key: 'vol_ann', label: '年化波动', sortKey: 'vol_ann', tip: COLUMN_TIPS.vol_ann, render: (r) => pctField(r, 'vol_ann', 1) },
+        { key: 'adx', label: 'ADX', sortKey: 'adx', tip: COLUMN_TIPS.adx, render: (r) => num(r.adx, 1) },
         ...commonEnd,
       ];
     }
@@ -294,16 +293,16 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
       return [
         { key: 'code', label: '代码', sortKey: 'code', sticky: 'left', width: '92px', tip: COLUMN_TIPS.code, render: renderCode },
         { key: 'name', label: '名称', sortKey: 'name', tip: COLUMN_TIPS.name, render: renderName('') },
-        { key: 'score', label: '评分', align: 'right', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
-        { key: 'close', label: '收盘价', align: 'right', sortKey: 'close', tip: COLUMN_TIPS.close, render: (r) => price(r.close, meta.digits) },
-        { key: 'change_pct', label: '涨跌幅', align: 'right', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
-        { key: 'vol_ann', label: '年化波动', align: 'right', sortKey: 'vol_ann', tip: COLUMN_TIPS.vol_ann, render: (r) => pctField(r, 'vol_ann', 1) },
-        { key: 'atr_pct', label: 'ATR%', align: 'right', sortKey: 'atr_pct', tip: COLUMN_TIPS.atr_pct, render: (r) => pctField(r, 'atr_pct', 2) },
-        { key: 'half_life', label: '半衰期', align: 'right', sortKey: 'half_life', tip: COLUMN_TIPS.half_life, render: (r) => days(r.half_life) },
-        { key: 'hurst', label: 'Hurst', align: 'right', sortKey: 'hurst', tip: COLUMN_TIPS.hurst, render: (r) => num(r.hurst, 2) },
-        { key: 'adx', label: 'ADX', align: 'right', sortKey: 'adx', tip: COLUMN_TIPS.adx, render: (r) => num(r.adx, 1) },
-        { key: 'ch_width', label: '通道宽度', align: 'right', sortKey: 'ch_width', tip: COLUMN_TIPS.ch_width, render: (r) => pctField(r, 'ch_width', 2) },
-        { key: 'avg_amount', label: '日均成交额(美元)', align: 'right', sortKey: 'avg_amount', tip: COLUMN_TIPS.avg_amount, render: (r) => money(r.avg_amount) },
+        { key: 'score', label: '评分', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
+        { key: 'close', label: '收盘价', sortKey: 'close', tip: COLUMN_TIPS.close, render: (r) => price(r.close, meta.digits) },
+        { key: 'change_pct', label: '涨跌幅', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
+        { key: 'vol_ann', label: '年化波动', sortKey: 'vol_ann', tip: COLUMN_TIPS.vol_ann, render: (r) => pctField(r, 'vol_ann', 1) },
+        { key: 'atr_pct', label: 'ATR%', sortKey: 'atr_pct', tip: COLUMN_TIPS.atr_pct, render: (r) => pctField(r, 'atr_pct', 2) },
+        { key: 'half_life', label: '半衰期', sortKey: 'half_life', tip: COLUMN_TIPS.half_life, render: (r) => days(r.half_life) },
+        { key: 'hurst', label: 'Hurst', sortKey: 'hurst', tip: COLUMN_TIPS.hurst, render: (r) => num(r.hurst, 2) },
+        { key: 'adx', label: 'ADX', sortKey: 'adx', tip: COLUMN_TIPS.adx, render: (r) => num(r.adx, 1) },
+        { key: 'ch_width', label: '通道宽度', sortKey: 'ch_width', tip: COLUMN_TIPS.ch_width, render: (r) => pctField(r, 'ch_width', 2) },
+        { key: 'avg_amount', label: '日均成交额(美元)', sortKey: 'avg_amount', tip: COLUMN_TIPS.avg_amount, render: (r) => money(r.avg_amount) },
         ...commonEnd,
       ];
     }
@@ -311,27 +310,27 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
     const base: TableColumn<Record<string, unknown>>[] = [
       { key: 'code', label: '代码', sortKey: 'code', sticky: 'left', width: '92px', tip: COLUMN_TIPS.code, render: renderCode },
       { key: 'name', label: '名称', sortKey: 'name', tip: COLUMN_TIPS.name, render: renderName('sector') },
-      { key: 'score', label: '评分', align: 'right', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
-      { key: 'close', label: '收盘价', align: 'right', sortKey: 'close', tip: COLUMN_TIPS.close, render: (r) => price(r.close, meta.digits) },
-      { key: 'change_pct', label: '涨跌幅', align: 'right', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
-      { key: 'vol_ann', label: '年化波动', align: 'right', sortKey: 'vol_ann', tip: COLUMN_TIPS.vol_ann, render: (r) => pctField(r, 'vol_ann', 1) },
-      { key: 'atr_pct', label: 'ATR%', align: 'right', sortKey: 'atr_pct', tip: COLUMN_TIPS.atr_pct, render: (r) => pctField(r, 'atr_pct', 2) },
-      { key: 'adf_p', label: 'ADF p', align: 'right', sortKey: 'adf_p', tip: COLUMN_TIPS.adf_p, render: (r) => num(r.adf_p, 3) },
-      { key: 'hurst', label: 'Hurst', align: 'right', sortKey: 'hurst', tip: COLUMN_TIPS.hurst, render: (r) => num(r.hurst, 2) },
-      { key: 'half_life', label: '半衰期', align: 'right', sortKey: 'half_life', tip: COLUMN_TIPS.half_life, render: (r) => days(r.half_life) },
-      { key: 'adx', label: 'ADX', align: 'right', sortKey: 'adx', tip: COLUMN_TIPS.adx, render: (r) => num(r.adx, 1) },
-      { key: 'ch_width', label: '通道宽度', align: 'right', sortKey: 'ch_width', tip: COLUMN_TIPS.ch_width, render: (r) => pctField(r, 'ch_width', 2) },
-      { key: 'crossings', label: '穿越次数', align: 'right', sortKey: 'crossings', tip: COLUMN_TIPS.crossings, render: (r) => int(r.crossings) },
-      { key: 'slope_ann', label: '趋势斜率', align: 'right', sortKey: 'slope_ann', tip: COLUMN_TIPS.slope_ann, render: (r) => signedPctField(r, 'slope_ann', 1) },
-      { key: 'avg_amount', label: '20日均成交额', align: 'right', sortKey: 'avg_amount', tip: COLUMN_TIPS.avg_amount, render: (r) => money(r.avg_amount) },
+      { key: 'score', label: '评分', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
+      { key: 'close', label: '收盘价', sortKey: 'close', tip: COLUMN_TIPS.close, render: (r) => price(r.close, meta.digits) },
+      { key: 'change_pct', label: '涨跌幅', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
+      { key: 'vol_ann', label: '年化波动', sortKey: 'vol_ann', tip: COLUMN_TIPS.vol_ann, render: (r) => pctField(r, 'vol_ann', 1) },
+      { key: 'atr_pct', label: 'ATR%', sortKey: 'atr_pct', tip: COLUMN_TIPS.atr_pct, render: (r) => pctField(r, 'atr_pct', 2) },
+      { key: 'adf_p', label: 'ADF p', sortKey: 'adf_p', tip: COLUMN_TIPS.adf_p, render: (r) => num(r.adf_p, 3) },
+      { key: 'hurst', label: 'Hurst', sortKey: 'hurst', tip: COLUMN_TIPS.hurst, render: (r) => num(r.hurst, 2) },
+      { key: 'half_life', label: '半衰期', sortKey: 'half_life', tip: COLUMN_TIPS.half_life, render: (r) => days(r.half_life) },
+      { key: 'adx', label: 'ADX', sortKey: 'adx', tip: COLUMN_TIPS.adx, render: (r) => num(r.adx, 1) },
+      { key: 'ch_width', label: '通道宽度', sortKey: 'ch_width', tip: COLUMN_TIPS.ch_width, render: (r) => pctField(r, 'ch_width', 2) },
+      { key: 'crossings', label: '穿越次数', sortKey: 'crossings', tip: COLUMN_TIPS.crossings, render: (r) => int(r.crossings) },
+      { key: 'slope_ann', label: '趋势斜率', sortKey: 'slope_ann', tip: COLUMN_TIPS.slope_ann, render: (r) => signedPctField(r, 'slope_ann', 1) },
+      { key: 'avg_amount', label: '20日均成交额', sortKey: 'avg_amount', tip: COLUMN_TIPS.avg_amount, render: (r) => money(r.avg_amount) },
     ];
     if (asset === 'stock') {
       base.push(
-        { key: 'turnover', label: '换手率', align: 'right', sortKey: 'turnover', tip: COLUMN_TIPS.turnover, render: (r) => ratioPct(r.turnover, 2) },
-        { key: 'limit_ratio', label: '涨跌停占比', align: 'right', sortKey: 'limit_ratio', tip: COLUMN_TIPS.limit_ratio, render: (r) => ratioPct(r.limit_ratio, 2) },
+        { key: 'turnover', label: '换手率', sortKey: 'turnover', tip: COLUMN_TIPS.turnover, render: (r) => ratioPct(r.turnover, 2) },
+        { key: 'limit_ratio', label: '涨跌停占比', sortKey: 'limit_ratio', tip: COLUMN_TIPS.limit_ratio, render: (r) => ratioPct(r.limit_ratio, 2) },
       );
     }
-    base.push({ key: 'suspend_ratio', label: '停牌占比', align: 'right', sortKey: 'suspend_ratio', tip: COLUMN_TIPS.suspend_ratio, render: (r) => ratioPct(r.suspend_ratio, 2) });
+    base.push({ key: 'suspend_ratio', label: '停牌占比', sortKey: 'suspend_ratio', tip: COLUMN_TIPS.suspend_ratio, render: (r) => ratioPct(r.suspend_ratio, 2) });
     return [...base, ...commonEnd];
   }, [asset, navigate]);
 

@@ -1,5 +1,5 @@
-import { useCallback } from 'react';
-import { BaseEChart, ChartPalette } from './BaseEChart';
+import { useMemo, useRef, useState } from 'react';
+import { useTheme } from '@/hooks/useTheme';
 import { isNum } from '@/lib/format';
 import { StateEmpty } from '@/components/ui/StatePanel';
 
@@ -14,8 +14,49 @@ export interface MatrixHeatmapChartProps {
   readonly yTitle?: string;
   readonly ariaLabel?: string;
   readonly height?: number;
+  readonly colorScale?: 'linear' | 'rank';
+  readonly symmetricSelect?: boolean;
+  readonly hideZeroLabel?: boolean;
   readonly highlightCell?: { readonly xi: number; readonly yi: number } | null;
   readonly onCellClick?: (xi: number, yi: number, value: number | null) => void;
+}
+
+const LIGHT_SWATCHES = ['#EFF6FF', '#DBEAFE', '#93C5FD', '#3B82F6', '#1D4ED8'] as const;
+const DARK_SWATCHES = ['#162235', '#1E3A5F', '#1D4ED8', '#3B82F6', '#60A5FA'] as const;
+
+const LIGHT_RAMP: readonly [number, readonly [number, number, number]][] = [
+  [0.0, [239, 246, 255]],
+  [0.35, [191, 219, 254]],
+  [0.68, [96, 165, 250]],
+  [1.0, [29, 78, 216]],
+];
+
+const DARK_RAMP: readonly [number, readonly [number, number, number]][] = [
+  [0.0, [24, 36, 56]],
+  [0.35, [30, 58, 95]],
+  [0.68, [37, 99, 235]],
+  [1.0, [96, 165, 250]],
+];
+
+function lerpChannel(a: number, b: number, t: number): number {
+  return Math.round(a + (b - a) * t);
+}
+
+function sampleRamp(
+  stops: readonly [number, readonly [number, number, number]][],
+  t: number,
+): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  for (let i = 1; i < stops.length; i += 1) {
+    if (clamped <= stops[i][0]) {
+      const [t0, c0] = stops[i - 1];
+      const [t1, c1] = stops[i];
+      const u = (clamped - t0) / Math.max(t1 - t0, 1e-6);
+      return `rgb(${lerpChannel(c0[0], c1[0], u)},${lerpChannel(c0[1], c1[1], u)},${lerpChannel(c0[2], c1[2], u)})`;
+    }
+  }
+  const last = stops[stops.length - 1][1];
+  return `rgb(${last[0]},${last[1]},${last[2]})`;
 }
 
 export function MatrixHeatmapChart({
@@ -28,147 +69,369 @@ export function MatrixHeatmapChart({
   xTitle = '',
   yTitle = '',
   ariaLabel = '矩阵热力图',
-  height = 420,
+  colorScale = 'linear',
+  symmetricSelect = false,
+  hideZeroLabel = false,
   highlightCell,
   onCellClick,
 }: Readonly<MatrixHeatmapChartProps>) {
-  const nums: number[] = [];
-  const dataPoints: Array<{ value: [number, number, number | null]; itemStyle?: Record<string, unknown> }> = [];
+  const { resolvedDark } = useTheme();
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [hoverCell, setHoverCell] = useState<{ xi: number; yi: number; x: number; y: number } | null>(null);
 
-  for (let yi = 0; yi < yLabels.length; yi += 1) {
-    for (let xi = 0; xi < xLabels.length; xi += 1) {
-      const v = getValue(xi, yi);
-      if (isNum(v)) nums.push(v);
-      const isSelected = highlightCell && ((highlightCell.xi === xi && highlightCell.yi === yi) || (highlightCell.xi === yi && highlightCell.yi === xi));
-      dataPoints.push({
-        value: [xi, yi, isNum(v) ? v : null],
-        ...(isSelected
-          ? {
-              itemStyle: {
-                borderColor: '#15803D',
-                borderWidth: 2.5,
-              },
-            }
-          : {}),
-      });
+  const xs = xLabels;
+  const ys = yLabels;
+
+  const { values, min, max, pool } = useMemo(() => {
+    const vals: number[] = [];
+    const offDiagPos: number[] = [];
+    for (let yi = 0; yi < ys.length; yi += 1) {
+      for (let xi = 0; xi < xs.length; xi += 1) {
+        const v = getValue(xi, yi);
+        if (isNum(v)) {
+          vals.push(v);
+          if (v > 0 && xi !== yi) offDiagPos.push(v);
+        }
+      }
     }
-  }
+    offDiagPos.sort((a, b) => a - b);
+    const minVal = isNum(minValue) ? minValue : vals.length ? Math.min(...vals) : 0;
+    const maxVal = isNum(maxValue) ? maxValue : vals.length ? Math.max(...vals) : 1;
+    return { values: vals, min: minVal, max: maxVal, pool: offDiagPos };
+  }, [xs, ys, getValue, minValue, maxValue]);
 
-  const min = isNum(minValue) ? minValue : nums.length ? Math.min(...nums) : 0;
-  const max = isNum(maxValue) ? maxValue : nums.length ? Math.max(...nums) : 1;
-
-  const buildOption = useCallback(
-    (p: ChartPalette) => {
-      const colors = p.dark
-        ? ['#161F2C', '#1D3354', '#1E4E8C', '#2563EB', '#60A5FA']
-        : ['#F1F5F9', '#DBEAFE', '#93C5FD', '#3B82F6', '#1D4ED8'];
-      const rotateX = xLabels.length > 7 ? 32 : 0;
-      return {
-        animationDuration: 220,
-        grid: {
-          left: yLabels.some((l) => l.length > 5) ? 92 : 76,
-          right: 20,
-          top: 26,
-          bottom: rotateX ? 74 : 52,
-        },
-        tooltip: {
-          position: 'top',
-          backgroundColor: p.tooltipBg,
-          borderColor: p.border,
-          textStyle: { color: p.text, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
-          formatter: (params: { value?: [number, number, number | null] }) => {
-            const [xi, yi, val] = params.value || [0, 0, null];
-            return `${yLabels[yi] || ''} × ${xLabels[xi] || ''}<br/><b>${valueFormat(val)}</b>`;
-          },
-        },
-        xAxis: {
-          type: 'category',
-          data: [...xLabels],
-          name: xTitle,
-          nameLocation: 'middle',
-          nameGap: rotateX ? 54 : 30,
-          nameTextStyle: { color: p.text3, fontSize: 11 },
-          axisLine: { lineStyle: { color: p.border } },
-          axisLabel: {
-            color: p.text2,
-            fontSize: 11,
-            rotate: rotateX,
-            fontFamily: 'JetBrains Mono, monospace',
-          },
-          splitArea: { show: true, areaStyle: { color: [p.surface, p.surface] } },
-        },
-        yAxis: {
-          type: 'category',
-          data: [...yLabels],
-          name: yTitle,
-          nameTextStyle: { color: p.text3, fontSize: 11 },
-          axisLine: { lineStyle: { color: p.border } },
-          axisLabel: { color: p.text2, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' },
-        },
-        visualMap: {
-          min,
-          max: max === min ? min + 1 : max,
-          calculable: false,
-          orient: 'horizontal',
-          left: 'center',
-          bottom: 2,
-          itemWidth: 12,
-          itemHeight: 120,
-          text: ['高', '低'],
-          textStyle: { color: p.text3, fontSize: 11 },
-          inRange: { color: colors },
-        },
-        series: [
-          {
-            type: 'heatmap',
-            data: dataPoints.map((d) => ({
-              value: [d.value[0], d.value[1], d.value[2] == null ? '-' : d.value[2]],
-              itemStyle: d.itemStyle,
-            })),
-            label: {
-              show: xLabels.length <= 16 && yLabels.length <= 16,
-              fontSize: 10,
-              fontFamily: 'JetBrains Mono, monospace',
-              color: p.text,
-              formatter: (params: { value?: [number, number, number | string] }) => {
-                const raw = params.value?.[2];
-                return typeof raw === 'number' ? valueFormat(raw) : '';
-              },
-            },
-            emphasis: {
-              itemStyle: {
-                shadowBlur: 6,
-                shadowColor: 'rgba(29, 78, 216, 0.35)',
-              },
-            },
-          },
-        ],
-      };
-    },
-    [xLabels, yLabels, dataPoints, min, max, xTitle, yTitle, valueFormat],
-  );
-
-  if (!xLabels.length || !yLabels.length || !nums.length) {
+  if (!xs.length || !ys.length || !values.length) {
     return <StateEmpty title="暂无热力图数据" desc="矩阵数值为空或未返回有效单元格。" />;
   }
 
-  return (
-    <BaseEChart
-      buildOption={buildOption}
-      height={height}
-      ariaLabel={ariaLabel}
-      onChartClick={
-        onCellClick
-          ? (raw) => {
-              const p = raw as { value?: [number, number, number | string] };
-              if (!p || !Array.isArray(p.value)) return;
-              const xi = Number(p.value[0]);
-              const yi = Number(p.value[1]);
-              const val = typeof p.value[2] === 'number' ? p.value[2] : null;
-              onCellClick(xi, yi, val);
-            }
-          : undefined
+  const swatches = resolvedDark ? DARK_SWATCHES : LIGHT_SWATCHES;
+  const rampStops = resolvedDark ? DARK_RAMP : LIGHT_RAMP;
+  const minOff = pool.length ? pool[0] : 0;
+  const maxOff = pool.length ? pool[pool.length - 1] : 1;
+
+  const angleX = xs.length > 8;
+  const maxYLen = ys.reduce((acc, l) => Math.max(acc, String(l || '').length), 0);
+  const left = Math.max(66, Math.min(92, maxYLen * 11 + 14));
+  const top = angleX ? 62 : yTitle ? 32 : 24;
+  const right = angleX ? 34 : 16;
+  const bottom = xTitle ? 24 : 8;
+
+  const cellW = Math.max(40, Math.min(92, (820 - left - right) / xs.length));
+  const W = Math.max(820, left + cellW * xs.length + right);
+  const cellH = Math.max(27, Math.min(44, 420 / ys.length));
+  const H = top + cellH * ys.length + bottom;
+
+  const accentHex = resolvedDark ? '#60A5FA' : '#1D4ED8';
+  const guideStroke = resolvedDark ? '#60A5FA' : '#60A5FA';
+  const selectStroke = resolvedDark ? '#FBBF24' : '#D97706';
+
+  const getCellStyle = (value: number | null, xi: number, yi: number) => {
+    if (!isNum(value)) {
+      return {
+        fill: resolvedDark ? '#1C2430' : '#EEF1F5',
+        strong: false,
+        isSelf: false,
+        isZero: false,
+      };
+    }
+    const isZero = value === 0;
+    if (isZero && colorScale === 'rank') {
+      return {
+        fill: resolvedDark ? '#151B23' : '#FFFFFF',
+        strong: false,
+        isSelf: false,
+        isZero: true,
+      };
+    }
+    if (colorScale === 'rank') {
+      if (xi === yi) {
+        return {
+          fill: resolvedDark ? '#334155' : '#334155',
+          strong: true,
+          isSelf: true,
+          isZero: false,
+        };
       }
-    />
+      const rankRatio =
+        pool.length <= 1
+          ? 0.5
+          : (pool.indexOf(value) + pool.lastIndexOf(value)) / 2 / (pool.length - 1);
+      const valRatio = Math.sqrt(Math.max(0, Math.min(1, (value - minOff) / Math.max(maxOff - minOff, 1e-6))));
+      const t = Math.max(0, Math.min(1, 0.4 * rankRatio + 0.6 * valRatio));
+      return {
+        fill: sampleRamp(rampStops, t),
+        strong: t >= 0.62,
+        isSelf: false,
+        isZero: false,
+      };
+    }
+
+    const span = Math.max(max - min, 1e-6);
+    const ratio = Math.max(0, Math.min(1, (value - min) / span));
+    const bucket = Math.min(4, Math.floor(ratio * 5));
+    return {
+      fill: swatches[bucket],
+      strong: bucket >= 3,
+      isSelf: false,
+      isZero: false,
+    };
+  };
+
+  const activeXi = hoverCell?.xi ?? -1;
+  const activeYi = hoverCell?.yi ?? -1;
+  const hasHover = activeXi >= 0 && activeYi >= 0;
+  const plotW = cellW * xs.length;
+  const plotH = cellH * ys.length;
+
+  const updateTooltipPos = (xi: number, yi: number, e: React.MouseEvent<SVGGElement>) => {
+    const rect = wrapRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const x = Math.min(Math.max(12, e.clientX - rect.left + 12), Math.max(12, rect.width - 170));
+    const y = Math.max(8, e.clientY - rect.top - 38);
+    setHoverCell({ xi, yi, x, y });
+  };
+
+  const hoverVal = hasHover ? getValue(activeXi, activeYi) : null;
+
+  return (
+    <div
+      ref={wrapRef}
+      className="relative w-full"
+      onMouseLeave={() => setHoverCell(null)}
+    >
+      <svg
+        className="block w-full h-auto select-none"
+        viewBox={`0 0 ${W.toFixed(0)} ${H.toFixed(0)}`}
+        role="img"
+        aria-label={ariaLabel}
+      >
+        {/* Crosshair row/column guide bands behind cells */}
+        {hasHover && (
+          <g pointerEvents="none">
+            <rect
+              x={left}
+              y={top + activeYi * cellH}
+              width={plotW}
+              height={cellH}
+              rx={3}
+              fill={resolvedDark ? 'rgba(96, 165, 250, 0.08)' : 'rgba(59, 130, 246, 0.06)'}
+            />
+            <rect
+              x={left + activeXi * cellW}
+              y={top}
+              width={cellW}
+              height={plotH}
+              rx={3}
+              fill={resolvedDark ? 'rgba(96, 165, 250, 0.08)' : 'rgba(59, 130, 246, 0.06)'}
+            />
+            <line
+              x1={left - 4}
+              y1={top + activeYi * cellH + cellH / 2}
+              x2={left + plotW}
+              y2={top + activeYi * cellH + cellH / 2}
+              stroke={guideStroke}
+              strokeWidth={1.1}
+              strokeDasharray="3 3"
+              opacity={0.75}
+            />
+            <line
+              x1={left + activeXi * cellW + cellW / 2}
+              y1={top - 4}
+              x2={left + activeXi * cellW + cellW / 2}
+              y2={top + plotH}
+              stroke={guideStroke}
+              strokeWidth={1.1}
+              strokeDasharray="3 3"
+              opacity={0.75}
+            />
+          </g>
+        )}
+
+        {/* X axis labels (top) */}
+        {xs.map((label, xi) => {
+          const x = left + cellW * xi + cellW / 2;
+          const y = top - 8;
+          const isAxisHover = xi === activeXi;
+          const fill = isAxisHover ? accentHex : resolvedDark ? '#8B949E' : '#64748B';
+          return (
+            <text
+              key={`x-${xi}-${label}`}
+              data-axis-col={xi}
+              x={x.toFixed(1)}
+              y={y.toFixed(1)}
+              textAnchor={angleX ? 'start' : 'middle'}
+              transform={angleX ? `rotate(-38 ${x.toFixed(1)} ${y.toFixed(1)})` : undefined}
+              fill={fill}
+              fontSize={10.5}
+              fontWeight={isAxisHover ? 700 : 500}
+              className="font-sans transition-colors"
+            >
+              {label}
+            </text>
+          );
+        })}
+
+        {/* Y axis labels (left) */}
+        {ys.map((label, yi) => {
+          const y = top + cellH * yi + cellH / 2 + 3.5;
+          const isAxisHover = yi === activeYi;
+          const fill = isAxisHover ? accentHex : resolvedDark ? '#8B949E' : '#64748B';
+          return (
+            <text
+              key={`y-${yi}-${label}`}
+              data-axis-row={yi}
+              x={(left - 9).toFixed(1)}
+              y={y.toFixed(1)}
+              textAnchor="end"
+              fill={fill}
+              fontSize={10.5}
+              fontWeight={isAxisHover ? 700 : 500}
+              className="font-sans transition-colors"
+            >
+              {label}
+            </text>
+          );
+        })}
+
+        {/* Heatmap Cells */}
+        {ys.map((_, yi) =>
+          xs.map((__, xi) => {
+            const value = getValue(xi, yi);
+            const st = getCellStyle(value, xi, yi);
+            const x = left + cellW * xi;
+            const y = top + cellH * yi;
+            const isSelected = Boolean(
+              highlightCell &&
+                ((highlightCell.xi === xi && highlightCell.yi === yi) ||
+                  (symmetricSelect && highlightCell.xi === yi && highlightCell.yi === xi)),
+            );
+            const isCellHover = activeXi === xi && activeYi === yi;
+            const isCrossHover = hasHover && !isCellHover && (activeXi === xi || activeYi === yi);
+
+            let rectFill = st.fill;
+            if (st.isZero && isCrossHover) {
+              rectFill = resolvedDark ? 'rgba(96, 165, 250, 0.14)' : '#EFF6FF';
+            }
+
+            let stroke = resolvedDark ? '#151B23' : '#FFFFFF';
+            let strokeWidth = 1;
+            if (st.isZero) {
+              stroke = resolvedDark ? '#26303D' : '#E2E8F0';
+            }
+            if (isCrossHover) {
+              stroke = st.isZero ? (resolvedDark ? '#60A5FA' : '#93C5FD') : guideStroke;
+              strokeWidth = 1.4;
+            }
+            if (isCellHover) {
+              stroke = accentHex;
+              strokeWidth = 2;
+            }
+            if (isSelected) {
+              stroke = selectStroke;
+              strokeWidth = 2.4;
+            }
+
+            const showText = !(hideZeroLabel && st.isZero) && xs.length <= 18 && ys.length <= 18;
+            const labelText = showText ? valueFormat(value) : '';
+            const textColor = st.strong
+              ? '#FFFFFF'
+              : st.isSelf
+                ? '#FFFFFF'
+                : resolvedDark
+                  ? '#CBD5E1'
+                  : '#334155';
+
+            return (
+              <g
+                key={`c-${xi}-${yi}`}
+                data-col={xi}
+                data-row={yi}
+                onMouseEnter={(e) => updateTooltipPos(xi, yi, e)}
+                onMouseMove={(e) => updateTooltipPos(xi, yi, e)}
+                onClick={onCellClick ? () => onCellClick(xi, yi, value) : undefined}
+                className={onCellClick ? 'cursor-pointer' : undefined}
+              >
+                <rect
+                  x={(x + 1.5).toFixed(1)}
+                  y={(y + 1.5).toFixed(1)}
+                  width={Math.max(1, cellW - 3).toFixed(1)}
+                  height={Math.max(1, cellH - 3).toFixed(1)}
+                  rx={3}
+                  fill={rectFill}
+                  stroke={stroke}
+                  strokeWidth={strokeWidth}
+                />
+                {labelText ? (
+                  <text
+                    x={(x + cellW / 2).toFixed(1)}
+                    y={(y + cellH / 2 + 3.5).toFixed(1)}
+                    textAnchor="middle"
+                    fill={textColor}
+                    fontSize={10}
+                    fontWeight={st.strong || isSelected ? 600 : 500}
+                    pointerEvents="none"
+                    className="font-mono"
+                  >
+                    {labelText}
+                  </text>
+                ) : null}
+              </g>
+            );
+          }),
+        )}
+
+        {/* Axis Titles */}
+        {xTitle ? (
+          <text
+            x={left}
+            y={H - 6}
+            fill={resolvedDark ? '#8B949E' : '#64748B'}
+            fontSize={10.5}
+          >
+            {xTitle}
+          </text>
+        ) : null}
+        {yTitle ? (
+          <text
+            x={left - 9}
+            y={Math.max(12, top - 16)}
+            textAnchor="end"
+            fill={resolvedDark ? '#8B949E' : '#64748B'}
+            fontSize={10.5}
+          >
+            {yTitle}
+          </text>
+        ) : null}
+      </svg>
+
+      {/* Compact discrete legend */}
+      <div className="mt-2 flex items-center gap-1.5 text-[11px] text-ink-3 px-0.5">
+        <span>低</span>
+        {swatches.map((hex, i) => (
+          <i
+            key={i}
+            className="inline-block h-2.5 w-4 rounded-[2px] border border-border/50"
+            style={{ backgroundColor: hex }}
+          />
+        ))}
+        <span>高</span>
+        <span className="ml-auto font-mono">
+          {valueFormat(min)} ~ {valueFormat(max)}
+        </span>
+      </div>
+
+      {/* Floating Tooltip */}
+      {hasHover && hoverCell && (
+        <div
+          className="pointer-events-none absolute z-20 rounded-control border border-border bg-surface/95 px-2.5 py-1.5 text-xs shadow-card backdrop-blur-sm"
+          style={{ left: hoverCell.x, top: hoverCell.y }}
+        >
+          <div className="text-ink-2">
+            {ys[activeYi]} × {xs[activeXi]}
+          </div>
+          <div className="font-mono font-semibold text-ink">{valueFormat(hoverVal)}</div>
+        </div>
+      )}
+    </div>
   );
 }

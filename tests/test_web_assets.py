@@ -372,4 +372,4 @@ def test_screener_table_numeric_alignment():
     table_tsx = _read(DATA_TABLE_TSX)
     screener_tsx = _read(FE_PAGES / "ScreenerPage.tsx")
     assert "font-mono" in table_tsx or "tabular-nums" in _read(CSS), "表格数值列应使用等宽对齐"
-    assert "align: 'right'" in screener_tsx, "筛选数值列应右对齐便于纵比"
+    assert "align: 'right'" not in screener_tsx and "align: 'center'" not in screener_tsx, "筛选表格全列应左对齐"

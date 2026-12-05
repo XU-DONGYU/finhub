@@ -320,8 +320,9 @@ finhub/
   `#/track`、`#/overlap`、`#/ops`、`#/wiki`；`#/backtest` 作为网格分析页的
   5 分钟回测兼容入口保留（复用 `<GridPage defaultMode="5m" />`），因此共 8 条
   Hash 路由。未知路由由 `App.tsx` 回退 `#/overview`。
-- 全站数据图表使用按需 tree-shaking 的 **ECharts**（价格/布林/Keltner 通道、120 日收盘+网格档位叠加、
-  5 分钟回测权益/回撤曲线、参数高原二维热力图、ETF 重叠热力图/对比柱图、主力资金趋势图）；
+- 价格/布林/Keltner 通道、120 日收盘+网格档位叠加、5 分钟回测权益/回撤曲线与主力资金趋势图使用按需 tree-shaking 的 **ECharts**；
+  参数高原与 `#/overlap` 指数重叠矩阵使用带悬停十字辅助线及阶梯色标的原生交互式 `<svg>` 热力图（`MatrixHeatmapChart.tsx`），
+  成分板块与行业分布使用水平堆叠/对照条形图（`OverlapCharts.tsx`）；全站筛选表格全列左对齐；
   零外链 CDN、零内联 `<script>` 与内联 `on*` 事件，严格满足服务端 CSP 策略。
 - `#/wiki`「网格百科」是独立知识页（`frontend/src/pages/WikiPage.tsx` + `frontend/src/data/wikiData.js`）：按
   「本质与前提 → 筛选 → 网格构建 → 5 分钟回测 → 组合/追踪/运维 → 术语表」
