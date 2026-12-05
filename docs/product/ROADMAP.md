@@ -43,6 +43,18 @@
   证据：`tests/test_cli_sync.py::test_sync_screen_uses_live_bars_and_run_screen`、
   `tests/cli/test_cli_sync_contract.py::test_cli_sync_screen_exit_zero`
 
+## Sprint 5 (网格百科与全站口径校准)
+- [x] 完成全站维度、指标、公式与文案交叉验证并输出《网格百科产品规格书》（证据：`docs/product/WIKI_SPEC.md`、`docs/product/CROSS_VALIDATION_AND_IDEAS.md`）
+- [ ] 新增 `#/wiki`「网格百科」页面：逻辑体系、维度指标公式图解与全站专有名词检索表（#126）
+- [ ] 修复交叉验证发现的筛选文案与上市天数口径错误（`screen_rules.py` 与 `screener.js`，#127）
+
+### 候选演进池（来自全站交叉验证）
+- 百科与工作台双向联动：各页面 `ⓘ` 提示点击直达 `#/wiki?term=<key>`
+- `#/grid` 总结看板「最低佣金侵蚀」实时警示（单格成交额 × 费率 < 最低佣金时预警）
+- 动态移网 / 滚动再锚定 5 分钟回测模式
+- 多标的低重叠 ETF 组合联合回测（打通 `#/overlap` 与 `#/grid`）
+- `#/grid` 总结看板底仓格数与资金估算精确等比化
+
 ## Sprint 5 (离线冷启动与空态真实性)
 - [x] `weekly-notify` 空库下数据源状态区分「尚未同步」与「全部正常」（父单 #98，子单 #107，PR #110）；
   证据：`tests/test_weekly_notify_empty_db.py::test_empty_initdb_source_status_not_normal`、
