@@ -75,6 +75,13 @@ jobs:
           fi
 
           HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
+          HEAD_SHA="$(gh pr view "${PR_NUM}" --json headRefOid --jq '.headRefOid[0:7]')"
+          LAST_REWORK_COMMENT="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [DEV-REWORK] -->"))] | last // ""')"
+          if echo "${LAST_REWORK_COMMENT}" | grep -q "(${HEAD_SHA})"; then
+            echo "[DEDUP] PR #${PR_NUM} 在提交 ${HEAD_SHA} 已执行过返工，跳过重复派发。"
+            exit 0
+          fi
+
           git fetch origin "${HEAD_REF}"
           git checkout -B "${HEAD_REF}" "origin/${HEAD_REF}"
 
@@ -122,6 +129,7 @@ jobs:
           python -m pytest -q
 
           HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
+          ORIG_SHA="$(gh pr view "${PR_NUM}" --json headRefOid --jq '.headRefOid[0:7]')"
           REWORK_ROUNDS="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [DEV-REWORK] -->"))] | length')"
           NEXT_ROUND=$((REWORK_ROUNDS + 1))
 
@@ -131,4 +139,4 @@ jobs:
           git commit -m "fix(rework): address QA review on PR #${PR_NUM} (round ${NEXT_ROUND})"
           git push origin "${HEAD_REF}"
 
-          gh pr comment "${PR_NUM}" --body "$(printf '<!-- [DEV-REWORK] -->\n🔧 **Dev 自动返工完成（第 %s/%s 轮）**：已根据最新 QA 审查意见修复并提交至 `%s`，本地 `pytest` 全绿，等待门禁与 QA 复审。' "${NEXT_ROUND}" "${MAX_FIX_ROUNDS}" "${HEAD_REF}")"
+          gh pr comment "${PR_NUM}" --body "$(printf '<!-- [DEV-REWORK] -->\n🔧 **Dev 自动返工完成（第 %s/%s 轮，基于 %s）**：已修复并提交至 `%s`，本地 `pytest` 全绿。' "${NEXT_ROUND}" "${MAX_FIX_ROUNDS}" "${ORIG_SHA}" "${HEAD_REF}")"
