@@ -1,4 +1,4 @@
-"""静态检查：前端资源存在、模块引用可解析、无外链、无内联事件、六页路由已注册。
+"""静态检查：前端资源存在、模块引用可解析、无外链、无内联事件、七页导航已注册。
 
 这些检查不启动浏览器、不访问网络，只读本地文件，适合在 CI 中快速发现
 「页面被删 / 改错 import 路径 / 误引 CDN」这类前端回归。
@@ -13,8 +13,8 @@ INDEX = WEB / "index.html"
 CSS = WEB / "static" / "css" / "app.css"
 JS_DIR = WEB / "static" / "js"
 PAGES = JS_DIR / "pages"
-ROUTES = ["overview", "screener", "grid", "backtest", "track", "overlap", "ops"]
-NAV_ROUTES = ["overview", "screener", "grid", "track", "overlap", "ops"]
+ROUTES = ["overview", "screener", "grid", "backtest", "track", "overlap", "ops", "wiki"]
+NAV_ROUTES = ["overview", "screener", "grid", "track", "overlap", "ops", "wiki"]
 PAGE_FILES = [PAGES / f"{name}.js" for name in ROUTES]
 
 
@@ -95,6 +95,8 @@ def test_all_routes_registered_and_linked():
     html = _read(INDEX)
     for route in NAV_ROUTES:
         assert f'href="#/{route}"' in html, f"index.html 导航缺少 #/{route}"
+    assert 'data-route="wiki"' in html, "index.html 导航缺少 wiki 的 data-route"
+    assert "网格百科" in html, "index.html 导航缺少「网格百科」入口文案"
 
 
 def test_pages_export_mount():

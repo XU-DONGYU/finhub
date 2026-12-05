@@ -137,7 +137,7 @@ finhub/
 │  │  ├─ deps.py           # 依赖注入
 │  │  ├─ schemas.py        # Pydantic 契约
 │  │  └─ routers/          # overview/screener/grid/track/overlap/ops
-│  └─ web/                 # index.html + static/{css,js}
+│  └─ web/                 # index.html + static/{css,js}（含 pages/wiki.js 百科）
 ├─ scripts/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
 │  ├─ rework_push.py       # CI 入口：HEAD_REF → finhub.ci.rework_push
@@ -314,8 +314,18 @@ finhub/
 
 ## 7. 前端
 
-- `/hub/` 单页应用，Hash 路由：`#/overview`、`#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`。
+- `/hub/` 单页应用，主导航 Hash 路由：`#/overview`、`#/screener`、`#/grid`、
+  `#/track`、`#/overlap`、`#/ops`、`#/wiki`；`#/backtest` 作为网格分析页的
+  5 分钟回测入口保留（复用 `grid.mount(..., {mode:'5m'})`）。
 - 原生 ES Modules，无构建、无 CDN、无内联事件；SVG 自绘图表。
+- `#/wiki`「网格百科」是独立知识页（`pages/wiki.js` + `.wiki-*` 样式）：按
+  「本质与前提 → 筛选 → 网格构建 → 5 分钟回测 → 组合/追踪/运维 → 术语表」
+  六章解释全站维度、指标、方法、精确公式与缩写；内置 3 幅原生 `<svg>`
+  原理图。它**只读前端常量、不调用 API、不复制业务计算**，并通过
+  `#/wiki?section=<sec>`（兼容 `ch1`/`chapter-1`）与 `#/wiki?term=<id>`
+  定位章节/词条；第六章支持关键词实时搜索与模块标签筛选。
+  口径来源仍以 `core/`、`backtest5m/` 与 `docs/technical/METRIC-SOURCES.md`
+  为准，页面文案由 `tests/test_wiki_page.py` 静态锁定。
 - 所有页面共享：顶部导航、数据日期条、加载骨架、错误提示、空状态。空态引导与错误态
   严格分离：筛选页用 `has_run`、主力追踪页与 ETF 重叠页用 `has_sync`；空库提示
   「尚未执行/同步」并给出入口（`#/ops` 或重新加载），真实异常才显示红色错误态与重试。
@@ -391,7 +401,7 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
   （需 `pip install rqalpha` + `rqalpha download-bundle --confirm`）；
   对齐清单见 [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)。
 - 旧 screener 5,324 只股票可迁移并复现四类资产通过数；单票分析在固定夹具上复现旧指标。
-- 页面可打开六个页签；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据。
+- 页面可打开七个导航页（含新增 `#/wiki` 网格百科）；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据；百科六章、3 幅 SVG 与术语搜索/定位可用。
 - 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
 - 安全：无密钥入库/入前端；写接口需登录 + CSRF；SQL 注入与路径穿越测试通过。
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、

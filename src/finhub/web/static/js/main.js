@@ -1,5 +1,6 @@
 /**
- * FinHub 前端入口：注册七页 Hash 路由、探测服务健康状态、安装全局错误兜底。
+ * FinHub 前端入口：注册 Hash 路由（6 个业务页 + 5 分钟回测 + 网格百科）、
+ * 探测服务健康状态、安装全局错误兜底。
  */
 
 import { api } from './api.js';
@@ -11,6 +12,7 @@ import * as gridPage from './pages/grid.js';
 import * as trackPage from './pages/track.js';
 import * as overlapPage from './pages/overlap.js';
 import * as opsPage from './pages/ops.js';
+import * as wikiPage from './pages/wiki.js';
 
 const routes = {
   overview: { title: '总览', mount: overviewPage.mount },
@@ -23,6 +25,7 @@ const routes = {
   track: { title: '主力追踪', mount: trackPage.mount },
   overlap: { title: 'ETF 重叠', mount: overlapPage.mount },
   ops: { title: '数据与任务', mount: opsPage.mount },
+  wiki: { title: '网格百科', mount: wikiPage.mount },
 };
 
 async function checkHealth() {

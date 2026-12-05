@@ -48,7 +48,7 @@
 
 | 图中位置 | 层 | 目录 | 职责 | 不做什么 |
 |---|---|---|---|---|
-| 左列第 1 层 | 显示层 | `finhub/web/` | 原生 HTML + ES Modules，Hash 路由七页 | 不写业务公式、不拼 SQL |
+| 左列第 1 层 | 显示层 | `finhub/web/` | 原生 HTML + ES Modules，Hash 路由八页（含 `#/wiki` 百科） | 不写业务公式、不拼 SQL |
 | 左列第 2 层 | 接口层 | `finhub/api/` | FastAPI 路由、Pydantic 契约、中间件（CSP/GZip/CSRF/静态缓存） | 不写 SQL、不做计算 |
 | 左列第 3 层 | 应用层 | `finhub/services/` | 用例编排：行情、分析、筛选、追踪、同步、任务、运维 | 不实现指标公式 |
 | 左列第 4 层 | 核心层 | `finhub/core/` | 纯计算：指标、网格、回测、筛选规则、可转债、ETF 申赎、重叠 | 不导入 FastAPI/requests/sqlite3 |
@@ -339,8 +339,11 @@ flowchart LR
 ## 5. 前端
 
 - **零构建**：原生 HTML + ES Modules，无打包器、无 CDN、无内联事件；
-- **七页 Hash 路由**：`#/overview`、`#/screener`、`#/grid`、`#/backtest`、
-  `#/track`、`#/overlap`、`#/ops`；
+- **八页 Hash 路由**：`#/overview`、`#/screener`、`#/grid`、`#/backtest`、
+  `#/track`、`#/overlap`、`#/ops`、`#/wiki`；
+- `#/wiki`「网格百科」是纯前端知识页（`pages/wiki.js`）：六章正文、3 幅原生
+  SVG、可搜索/筛选的术语总表，支持 `?section=`/`?term=` 定位；不调用 API、
+  不复制业务公式，口径以 `core/` / `backtest5m/` 与 `METRIC-SOURCES.md` 为准；
 - 公共模块：`api.js`（fetch 封装/超时/取消）、`ui.js`（loading/空态/错误/表格/徽章）、
   `charts.js`（SVG 图表：权益、热力图）、`format.js`（数字/百分比/金额）、`memory.js`（输入记忆）；
 - **安全**：CSP 只允许同源脚本、禁止 frame 嵌入；静态资源 `no-cache`；

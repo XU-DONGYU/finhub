@@ -14,6 +14,7 @@ const ROUTE_TITLES = {
   overlap: 'ETF 重叠',
   backtest: '5分钟回测',
   ops: '数据与任务',
+  wiki: '网格百科',
 };
 
 /** 解析当前 hash，返回 { route, params, query }。 */
