@@ -131,9 +131,25 @@ def test_unknown_asset_is_400(client):
     assert r.json()["error"]["code"] == "INVALID_ARGUMENT"
 
 
-def test_overlap_missing_is_404(client):
+def test_overlap_empty_db_is_structured_200(client):
+    """Issue #120：空库不再返回 404/503，而是 200 + has_sync=false 空态。"""
     r = client.get("/api/v1/overlap/pairs?a=000300&b=000905")
-    assert r.status_code in (404, 503)
+    assert r.status_code == 200
+    data = r.json()["data"]
+    assert data["has_sync"] is False
+    assert data["pairs"] == []
+
+
+def test_overlap_missing_pair_is_404_after_sync(client):
+    """已同步但请求不存在的指数组合仍是 404，不能把参数/数据错误洗成空态。"""
+    from finhub.api.deps import get_repos
+
+    repos = get_repos()
+    repos.track.replace_index_weights(
+        "000300", "2026-10-30", [("600000", "浦发银行", None, 1.0, None)]
+    )
+    r = client.get("/api/v1/overlap/pairs?a=000300&b=999999")
+    assert r.status_code == 404
 
 
 def _assert_friendly_validation_error(response):

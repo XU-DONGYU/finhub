@@ -55,7 +55,9 @@
   `tests/scripts/test_seed_offline_demo.py::test_seeded_intraday_supports_verify_concurrency`
 
 ## Sprint 6 (金融真实性与空态一致性深化)
-- [ ] `backtest5m` 参数高原与 TPE 寻优补齐标的 `lot_size`（可转债 10 张/手）、`t_plus`（可转债 T+0）与 `auto_base_from_price` 透传，并对齐 `11xxxx`/`92xxxx` 裸代码归一化口径（#119）；
-  基线：`tests/test_backtest5m_rules.py::test_cb_t_plus_0_and_lot_size_10`、`tests/test_backtest5m_service.py::test_plateau_structure_and_no_lookahead_windows`（新增测试落点见 Issue #119）
-- [ ] `#/overlap` 空库返回 `has_sync: false` 结构化空态并引导前往 `#/ops`，区分「尚未同步指数重叠数据」与真实接口异常（#120）；
-  基线：`tests/test_api_smoke.py::test_overlap_missing_is_404`、`tests/frontend/test_track_page_empty_state.py::test_track_empty_state_uses_has_sync_flag`（新增测试落点见 Issue #120）
+- [ ] `backtest5m` 参数高原与 TPE 寻优补齐标的 `lot_size`（可转债 10 张/手）、`t_plus`（可转债 T+0）与 `auto_base_from_price` 透传，并对齐 `11xxxx`/`12xxxx`/`92xxxx` 裸代码归一化口径（#119）；
+  基线：`tests/test_backtest5m_rules.py::test_cb_t_plus_0_and_lot_size_10`、`tests/test_backtest5m_service.py::test_plateau_structure_and_no_lookahead_windows`；
+  本轮 AC 验证落点：`tests/test_backtest5m_service.py::test_plateau_passes_lot_size_t_plus_and_auto_base`、`tests/test_backtest5m_service.py::test_optimize_passes_lot_size_t_plus_and_auto_base`、`tests/test_backtest5m_data.py::test_normalize_code_variants`、`tests/test_backtest5m_data.py::test_normalize_code_92xxxx_is_bse_and_rejected_with_reason`
+- [ ] `#/overlap` 空库返回 `has_sync: false` 结构化空态并引导前往 `#/ops`，区分「尚未同步指数重叠数据」「已同步但无重叠」与真实接口异常（#120）；
+  空态优先级：空库 200 + `has_sync=false` → 已同步无重叠 200 + `has_sync=true` + 空数组 → 真实故障 503（不含 `has_sync`）；未知指数/显式错误日期保留 404；
+  本轮 AC 验证落点：`tests/test_overlap_empty_state.py::test_overlap_pair_empty_db_returns_200_contract`、`tests/test_overlap_empty_state.py::test_overlap_synced_but_no_pairs_has_sync_true`、`tests/api/test_overlap_api_empty_state.py::test_overlap_pairs_empty_db_returns_200_empty_contract`、`tests/frontend/test_overlap_page_empty_state.py::test_overlap_empty_state_uses_has_sync_flag`

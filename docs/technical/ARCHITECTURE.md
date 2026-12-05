@@ -185,6 +185,20 @@ finhub/
   模块级常量。前端 `#/track` 据此渲染「尚未同步主力追踪数据」空态及 `#/ops`「主力追踪同步」
   入口，并提示可运行 `python -m finhub.cli sync track`；真正的读库/上游异常才走错误态。
   该口径与筛选页 `has_run` 一致：空库不等于业务结论（「没有数据」不是「没有主力资金」）。
+- 指数重叠空态语义：`services.tracking.overlap_indices/pair/matrix()` 共用
+  `_overlap_sync_state()`，以 `overlap_pair`、`index_weight` 物化表与旧
+  `last_overlap` 标记推导 `has_sync`，并提供三态优先级矩阵：
+  1. 空库（刚 `initdb`，无权重、无重叠物化）→ `indices` 返回 `has_sync=false`；
+     `/overlap/pairs` 与 `/overlap/matrix` 返回 HTTP 200 的结构化空态
+     （`has_sync=false`、`weight_date=null`、`pairs/codes/values=[]`），
+     不再用 503「暂无指数重叠数据」冒充服务故障；
+  2. 已同步权重但尚未物化重叠 → `has_sync=true` + 空数组（「暂无重叠」而不是
+     「尚未同步」）；请求不存在的指数代码仍返回 404，显式传入不存在的
+     `weight_date` 的矩阵请求也保留 404；
+  3. 真实读库/上游异常 → 继续抛 `DATA_UNAVAILABLE`(503)，响应体不含 `has_sync`。
+  前端 `#/overlap` 据此在 `has_sync === false` 时渲染「尚未同步指数重叠数据」
+  与「前往数据与任务」`#/ops` 入口；`has_sync=true` 但矩阵为空时渲染
+  「暂无矩阵数据」，真正的接口异常才走错误态。
 - API 单位：为兼容旧 screener 契约，`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
 - 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。
@@ -275,8 +289,8 @@ finhub/
 | GET | `/backtest5m/options` | 独立 5 分钟回测可用代码/默认参数 |
 | GET | `/backtest5m/trade-rules` | 按代码解析涨跌停/费用规则（不读行情缓存，供冒烟/自检） |
 | POST | `/backtest5m/run` | 独立 5 分钟单次回测（T+1/费用/涨跌停/止损/权益；回显 `resolved`） |
-| POST | `/backtest5m/plateau` | 独立 5 分钟滚动参数高原（k × 止损；默认 TPE 采样 / grid 穷举） |
-| POST | `/backtest5m/optimize` | 参数搜索（optuna TPE，缺包退化网格）+ 样本外验证 |
+| POST | `/backtest5m/plateau` | 独立 5 分钟滚动参数高原（k × 止损；默认 TPE 采样 / grid 穷举；回显 `resolved`） |
+| POST | `/backtest5m/optimize` | 参数搜索（optuna TPE，缺包退化网格）+ 样本外验证；回显 `resolved` |
 | POST | `/backtest5m/report` | 生成绩效 HTML 报告（内置渲染 / quantstats） |
 | GET | `/backtest5m/report/{file}` | 下载/预览报告（文件名白名单） |
 | GET | `/market/quote` | 实时快照 |
@@ -285,8 +299,9 @@ finhub/
 | GET | `/track/etf/series` | 分组净申赎序列 |
 | GET | `/track/etf/signals` | L1/L2 推断线索 |
 | GET | `/track/dragon-tiger` | 龙虎榜/机构榜/游资榜 |
-| GET | `/overlap/pairs` | 两指数重叠 |
-| GET | `/overlap/matrix` | 多指数矩阵 |
+| GET | `/overlap/indices` | 可用指数与权重日期；空库返回 `has_sync=false` |
+| GET | `/overlap/pairs` | 两指数重叠；空库 200 + `has_sync=false`，已同步无重叠 200 + 空 `pairs` |
+| GET | `/overlap/matrix` | 多指数矩阵；空库 200 + `has_sync=false`，已同步未物化 200 + 空矩阵 |
 | GET | `/overlap/members` | 交集/差集明细（代码、名称，不含权重） |
 | GET | `/ops/status` | 源状态、任务、数据日期 |
 | POST | `/ops/jobs/{name}` | 触发同步（CSRF + 限流） |
@@ -420,10 +435,12 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 4~8 路并发 `/run` 与客户端 429 退避 | `tests/test_backtest5m_concurrent.py::test_4_to_8_parallel_runs_with_backoff`、`::test_parallel_run_endpoint_handles_4_and_8_workers` |
 | `ensure` 进程内串行锁拒绝并发补数，释放后可再次补数 | `tests/test_backtest5m_concurrent.py::test_ensure_lock_rejects_concurrent`、`::test_ensure_endpoint_serializes_concurrent_requests` |
 | T+1：当日买入不可当日卖出，逐笔按同档位最近买入日校验 | `tests/test_backtest5m_rules.py::test_same_day_buy_cannot_be_sold` |
-| 可转债 `lot_size=10` / `t_plus=0` 在参数高原 grid/tpe 的样本内、样本外与盲测全链路透传 | `tests/test_backtest5m_service.py::test_plateau_propagates_cb_lot_size_and_t_plus` |
+| 可转债 `lot_size=10` / `t_plus=0` 在参数高原 grid/tpe 的样本内、样本外与盲测全链路透传 | `tests/test_backtest5m_service.py::test_plateau_propagates_cb_lot_size_and_t_plus`、`tests/test_backtest5m_service.py::test_plateau_passes_lot_size_t_plus_and_auto_base` |
 | `auto_base_position` 在参数高原 grid/tpe 的样本内、样本外与盲测口径一致 | `tests/test_backtest5m_service.py::test_plateau_grid_and_tpe_respect_auto_base_position` |
-| 参数搜索样本内与样本外一致透传可转债 `lot_size=10` / `t_plus=0` | `tests/test_backtest5m_service.py::test_optimize_propagates_cb_lot_size_and_t_plus` |
-| 裸代码 `11xxxx` → `sh`、`92xxxx` → `bj` 并按缓存不支持 `bj` 报错 | `tests/test_backtest5m_data.py::test_normalize_code_cb_sh_and_bj_92` |
+| 参数搜索样本内与样本外一致透传可转债 `lot_size=10` / `t_plus=0` | `tests/test_backtest5m_service.py::test_optimize_propagates_cb_lot_size_and_t_plus`、`tests/test_backtest5m_service.py::test_optimize_passes_lot_size_t_plus_and_auto_base` |
+| 裸代码 `11xxxx` → `sh`、`12xxxx` → `sz`、`92xxxx` → `bj` 并按缓存不支持 `bj` 报错 | `tests/test_backtest5m_data.py::test_normalize_code_cb_sh_and_bj_92`、`tests/test_backtest5m_data.py::test_normalize_code_variants`、`tests/test_backtest5m_data.py::test_normalize_code_92xxxx_is_bse_and_rejected_with_reason` |
+| 可转债免印花税/过户费、股票 T+1 / 100 股一手（PRD §2 费用口径） | `tests/test_backtest5m_rules.py::test_cb_t_plus_0_and_lot_size_10` |
+| 指数重叠空态三态：空库 `has_sync=false`、已同步无重叠 `has_sync=true`、真实故障 503 | `tests/test_overlap_empty_state.py::test_overlap_pair_empty_db_returns_200_contract`、`tests/test_overlap_empty_state.py::test_overlap_synced_but_no_pairs_has_sync_true`、`tests/api/test_overlap_api_empty_state.py::test_overlap_pairs_empty_db_returns_200_empty_contract`、`tests/frontend/test_overlap_page_empty_state.py::test_overlap_empty_state_uses_has_sync_flag` |
 | 停牌 `volume=0` 不撮合，仅记录权益 | `tests/test_backtest5m_rules.py::test_zero_volume_suspended_bar_does_not_trade` |
 | 停牌 bar 阻断止损清仓，复牌后才清仓 | `tests/test_backtest5m_rules.py::test_zero_volume_bar_blocks_stop_liquidation` |
 | `volume` 字段缺失时兼容历史调用方 | `tests/test_backtest5m_rules.py::test_missing_volume_field_keeps_legacy_matching` |

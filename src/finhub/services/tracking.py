@@ -244,14 +244,35 @@ def _signal_text(s: dict) -> str:
             f"{abs(float(s.get('amount_est') or 0)) / 1e8:.2f} 亿元")
 
 
+def _overlap_sync_state(repos: Repos) -> tuple[list[str], list[str], bool]:
+    """Return (pair_dates, weight_dates, has_sync) for the overlap domain.
+
+    ``has_sync`` is the single source of truth for "empty DB, never synced" vs
+    "synced but no overlap rows".  It is intentionally derived from the
+    materialized tables (plus the legacy ``last_overlap`` meta marker) so a
+    genuine read failure still propagates as 503 instead of being disguised as
+    an empty state.
+    """
+    pair_dates = repos.track.overlap_dates()
+    weight_dates = repos.track.weight_months()
+    marker = repos.ops.get_meta("last_overlap")
+    return pair_dates, weight_dates, bool(pair_dates or weight_dates or marker)
+
+
 def overlap_indices(repos: Repos) -> dict:
-    dates = repos.track.overlap_dates()
+    pair_dates, weight_dates, has_sync = _overlap_sync_state(repos)
+    dates = pair_dates or list(reversed(weight_dates))
     weight_date = dates[0] if dates else None
     rows: list[dict] = []
     for code in ("000001", *MATRIX_CODES):
         rows.append({"code": code, "name": INDEX_NAMES.get(code, code),
                      "in_matrix": code in MATRIX_CODES})
-    return {"weight_date": weight_date, "dates": dates, "indices": rows}
+    return {
+        "weight_date": weight_date,
+        "dates": dates,
+        "indices": rows,
+        "has_sync": has_sync,
+    }
 
 
 def _board_of(code: str) -> str:
@@ -284,14 +305,38 @@ def _board_dist(repos: Repos, weight_date: str, a: str, b: str) -> list[dict]:
 
 
 def overlap_pair(repos: Repos, a: str, b: str, weight_date: str | None = None) -> dict:
-    dates = repos.track.overlap_dates()
-    target = weight_date or (dates[0] if dates else None)
+    pair_dates, weight_dates, has_sync = _overlap_sync_state(repos)
+    target = weight_date or (
+        pair_dates[0] if pair_dates else (weight_dates[-1] if weight_dates else None)
+    )
     if not target:
-        raise DataUnavailableError("暂无指数重叠数据")
+        # 空库：HTTP 200 + has_sync=false + 空数组，由前端引导去 #/ops 同步，
+        # 而不是把「尚未同步」伪装成 503 服务故障。
+        return {
+            "has_sync": has_sync,
+            "weight_date": None,
+            "a": a,
+            "b": b,
+            "pairs": [],
+            "metrics": None,
+        }
     pair = repos.track.overlap_pair(target, a, b)
     if not pair:
-        raise NotFoundError(f"未找到 {a} / {b} 的重叠数据")
+        # 有该期权重但未物化该组合：优先判定指数是否存在，未知指数仍是 404；
+        # 已知指数但无重叠记录则返回 200 + has_sync=true + 空 pairs（场景 B）。
+        weights = repos.track.load_weights(target)
+        if a not in weights or b not in weights:
+            raise NotFoundError(f"未找到 {a} / {b} 在 {target} 的指数权重")
+        return {
+            "has_sync": has_sync,
+            "weight_date": target,
+            "a": a,
+            "b": b,
+            "pairs": [],
+            "metrics": None,
+        }
     pair["weight_date"] = target
+    pair["has_sync"] = has_sync
     pair["metrics"] = {k: pair.get(k) for k in (
         "inter", "only_a", "only_b", "cov_a_b", "cov_b_a", "jaccard",
         "sigma_min", "cw_a_b", "cw_b_a", "mv_a_b", "mv_b_a")}
@@ -301,15 +346,35 @@ def overlap_pair(repos: Repos, a: str, b: str, weight_date: str | None = None) -
 
 
 def overlap_matrix(repos: Repos, mode: str = "smin", weight_date: str | None = None) -> dict:
-    dates = repos.track.overlap_dates()
-    target = weight_date or (dates[0] if dates else None)
+    pair_dates, weight_dates, has_sync = _overlap_sync_state(repos)
+    target = weight_date or (
+        pair_dates[0] if pair_dates else (weight_dates[-1] if weight_dates else None)
+    )
     if not target:
-        raise DataUnavailableError("暂无指数重叠数据")
+        return {
+            "has_sync": has_sync,
+            "weight_date": None,
+            "mode": mode,
+            "codes": [],
+            "values": [],
+        }
     payload = repos.track.overlap_matrix(target, mode)
     if not payload:
-        raise NotFoundError("未找到该口径的矩阵")
+        # 已同步权重但尚未物化该口径矩阵：200 + has_sync=true + 空矩阵；
+        # 显式指定不存在的 weight_date 才保留 404，避免参数错误被洗成空态。
+        known_dates = set(pair_dates) | set(weight_dates)
+        if weight_date and weight_date not in known_dates:
+            raise NotFoundError("未找到该口径的矩阵")
+        return {
+            "has_sync": has_sync,
+            "weight_date": target,
+            "mode": mode,
+            "codes": [],
+            "values": [],
+        }
     codes = payload.get("codes") or list(MATRIX_CODES)
     return {"weight_date": target, "mode": mode,
+            "has_sync": has_sync,
             "codes": [{"code": c, "name": INDEX_NAMES.get(c, c)} for c in codes],
             "values": payload.get("values", payload.get("smin", []))}
 

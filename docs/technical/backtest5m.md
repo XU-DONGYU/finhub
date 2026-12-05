@@ -317,6 +317,20 @@ curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
 未知格式返回 400，未知但合法的 `999999` 降级主板 `9.9` 且
 `board_detected=false`。
 
+裸代码号段与资产类别（`data.normalize_code` 与 `service._instrument_trade_rules`
+必须一致，参数高原/TPE/单次回测共用同一口径）：
+
+| 号段 | 归一化 | 资产 | 涨跌停默认 | `lot_size` | `t_plus` | 印花税/过户费 |
+|---|---|---|---|---|---|---|
+| `11xxxx` | `sh.11xxxx` | 沪市可转债 | 19.9% | 10 张/手 | 0（T+0） | 0 / 0 |
+| `12xxxx` | `sz.12xxxx` | 深市可转债 | 19.9% | 10 张/手 | 0（T+0） | 0 / 0 |
+| `60/00/30/68xxxx` | `sh.*` / `sz.*` | 沪深股票 | 9.9%（创业/科创 19.9%） | 100 股/手 | 1（T+1） | 卖出 0.05% / 每边 0.001% |
+| `92xxxx` | 北交所 | 北交所股票 | 29.9% | 100 股/手 | 1（T+1） | —（5 分钟缓存不覆盖，归一化显式拒绝） |
+
+T+0 允许同一交易日买入后卖出；T+1 当日买入不可卖。一字涨停 bar 买入拒绝、
+一字跌停 bar 卖出拒绝；停牌 `volume=0` 不撮合。可转债 10 张/手的成交手数必须为
+10 的整数倍。
+
 ### 6.2 单次回测
 
 ```bash
@@ -424,8 +438,10 @@ curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/plateau \
        "final_blind_days":63,"min_oos_days":30}'
 ```
 
-响应 `data` 顶层：`context, config, k_values, stop_losses, in_sample_days,
+响应 `data` 顶层：`context, config, resolved, k_values, stop_losses, in_sample_days,
 oos_days, folds, cells, parameter_stability, locked, summary, data_snapshot`。
+`resolved` 与 `/run` 同构，回显本次按标的解析出的 `asset/board/lot_size/t_plus`
+与费用口径；grid、tpe、样本外与最终盲测都使用同一组交易规则。
 
 `locked` 示例：
 
@@ -459,8 +475,9 @@ curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/optimize \
        "n_trials":40,"seed":42,"sampler":"tpe","primary_metric":"total_return_pct"}'
 ```
 
-响应 `data` 顶层：`context, config, space, search, best, baseline_grid, top, trials,
-summary, data_snapshot`。
+响应 `data` 顶层：`context, config, resolved, space, search, best, baseline_grid,
+top, trials, summary, data_snapshot`。`resolved` 同样回显可转债 T+0/10 张或股票
+T+1/100 股规则，样本内评估与样本外验证共用该规则。
 
 - `search.strategy`：`"tpe"`（optuna 可用）或 `"grid"`（缺包/显式请求时退化），
   `search.grid_points` 是完整组合数，`search.evaluated` 是真实调用回测的次数；

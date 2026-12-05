@@ -44,6 +44,12 @@ def isolate_cache_env(monkeypatch):
         ("300888", "sz.300888"),
         ("002541", "sz.002541"),
         (" 601398 ", "sh.601398"),
+        # 可转债号段：11xxxx 沪市、12xxxx 深市，不能按首字符 1 兜底成深市。
+        ("113050", "sh.113050"),
+        ("110059", "sh.110059"),
+        ("sh.113050", "sh.113050"),
+        ("123456", "sz.123456"),
+        ("128136", "sz.128136"),
     ],
 )
 def test_normalize_code_variants(raw, expected):
@@ -79,6 +85,18 @@ def test_normalize_code_rejects_invalid_and_bj():
         data.normalize_code("12345")
     with pytest.raises(data.CodeFormatError):
         data.normalize_code("bj430047")
+
+
+def test_normalize_code_92xxxx_is_bse_and_rejected_with_reason():
+    """92xxxx 是北交所新号段，不能被首字符 9 误判为沪市股票。
+
+    5 分钟缓存当前只覆盖沪深（sh/sz），因此显式抛错并说明资产类别；
+    ``test_price_limit_resolve.py`` 的交易规则解析仍允许 ``bj.920001`` 做纯规则推导。
+    """
+    with pytest.raises(data.CodeFormatError, match="92xxxx"):
+        data.normalize_code("920001")
+    with pytest.raises(data.CodeFormatError, match="北交所"):
+        data.normalize_code("920001")
 
 
 # ---------------------------------------------------------------------------

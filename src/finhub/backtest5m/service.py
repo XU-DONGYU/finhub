@@ -608,6 +608,8 @@ def _canonical_trade_rule_code(code: str) -> str:
     digits = match.group("digits")
     prefix = match.group("prefix1") or match.group("prefix2")
     if prefix is None:
+        # 号段映射与 data.normalize_code 共用 infer_bare_prefix：11xxxx 是沪市
+        # 可转债、12xxxx 是深市可转债、92xxxx 是北交所，不能按首字符兜底。
         prefix = data.infer_bare_prefix(digits)
     return f"{prefix}.{digits}"
 
@@ -1116,6 +1118,7 @@ def run_plateau(
         code, start=config["start"], end=config["end"], path=path
     )
     trade_rules = _effective_trade_rules(normalized, config)
+    configured_limit = config.get("price_limit_pct")
     _apply_resolved_trade_rules(config, trade_rules)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
@@ -1568,6 +1571,9 @@ def run_plateau(
         {
             "context": context,
             "config": config,
+            "resolved": _resolved_trade_rules_payload(
+                normalized, trade_rules, configured_limit
+            ),
             "k_values": k_list,
             "stop_losses": stop_losses,
             "in_sample_days": in_sample_days,
@@ -1609,6 +1615,7 @@ def run_optimize(
         code, start=config["start"], end=config["end"], path=path
     )
     trade_rules = _effective_trade_rules(normalized, config)
+    configured_limit = config.get("price_limit_pct")
     _apply_resolved_trade_rules(config, trade_rules)
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
@@ -1848,6 +1855,9 @@ def run_optimize(
         {
             "context": context,
             "config": output_config,
+            "resolved": _resolved_trade_rules_payload(
+                normalized, trade_rules, configured_limit
+            ),
             "space": space,
             "search": {
                 "strategy": search["strategy"],

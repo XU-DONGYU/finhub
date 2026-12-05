@@ -91,7 +91,26 @@ def infer_bare_prefix(digits: str) -> str:
 
 
 def normalize_code(code: str | int) -> str:
-    """把 ``600000`` / ``sh600000`` / ``sh.600000`` / ``600000.SH`` 归一为 ``sh.600000``。"""
+    """把 ``600000`` / ``sh600000`` / ``sh.600000`` / ``600000.SH`` 归一为 ``sh.600000``。
+
+    裸代码的号段按资产类别显式映射，避免首字符兜底把 ``11xxxx``（沪市可转债）
+    误判为深市、把 ``92xxxx``（北交所）误判为沪市股票：
+
+    ==========  ==========  ==========================================
+    号段         市场        资产类别
+    ----------  ----------  ------------------------------------------
+    11xxxx      sh          沪市可转债（T+0、10 张/手）
+    12xxxx      sz          深市可转债（T+0、10 张/手）
+    92xxxx      bj          北交所股票（5 分钟缓存暂不覆盖）
+    4/8xxxxx    bj          北交所股票（5 分钟缓存暂不覆盖）
+    6/5/9xxxxx  sh          沪市股票 / ETF
+    0/1/2/3xxxx sz          深市股票 / ETF
+    ==========  ==========  ==========================================
+
+    北交所代码显式报错而不是悄悄落到别的市场；``92xxxx`` 先于首字符 ``9``
+    的沪市兜底判断，避免归一化结果与 :func:`service._instrument_trade_rules`
+    的 ``bse`` 规则冲突。
+    """
     text = str(code or "").strip().lower()
     match = _CODE_RE.match(text)
     if not match:
@@ -104,7 +123,11 @@ def normalize_code(code: str | int) -> str:
         prefix = infer_bare_prefix(digits)
     if prefix == "bj":
         # 当前 BaoStock 缓存只有沪深；显式报错而不是悄悄落到别的市场
-        raise CodeFormatError("当前 5 分钟缓存只覆盖沪深股票（sh/sz），不支持 bj 代码")
+        segment = "北交所 92xxxx" if digits.startswith("92") else "北交所"
+        raise CodeFormatError(
+            "当前 5 分钟缓存只覆盖沪深股票与可转债（sh/sz），"
+            f"不支持 bj（{segment}）代码"
+        )
     return f"{prefix}.{digits}"
 
 

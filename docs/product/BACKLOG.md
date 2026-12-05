@@ -12,13 +12,18 @@ gh issue list --state open --label user-feedback
 ```
 
 - 2026-12-05 02:05 UTC / 2026-12-05 10:05 香港时间复核：核对 `gh issue list -R XU-DONGYU/finhub --state open` 与近期已合入 PR（#100~#118）；PR #118 已完成 #98/#107/#108 对账，当前开放队列原无待开发 Issue，经只读核查 `src/finhub/backtest5m/` 与 `src/finhub/services/tracking.py`、`src/finhub/web/static/js/pages/overlap.js` 后新增 2 项 `ready-for-dev` Issue（`#119`、`#120`），实时队列请以上述 `gh issue list` 命令输出为准。
-- 2026-12-04 16:56 UTC / 2026-12-05 00:56 香港时间复核：子单 #107（PR #110）与 #108（PR #114）及文档 PR #109 均已合入并关闭，测试证据已复跑通过，父反馈单 #98 已关闭；当时无待分诊的 `user-feedback` 与 `ready-for-dev` 开放 Issue。
+- 历史快照（非当前队列，2026-12-04 16:56 UTC / 2026-12-05 00:56 香港时间）：子单 #107（PR #110）与 #108（PR #114）及文档 PR #109 均已合入并关闭，测试证据已复跑通过，父反馈单 #98 已关闭；当时无待分诊的 `user-feedback` 与 `ready-for-dev` 开放 Issue。
 - 若命令输出与本条不一致，以 GitHub 为准，更新本条时间戳与结论；**禁止沿用旧快照，禁止写死 `open=0`**。
 
 ## 当前规划项（2026-12-05 主动巡检）
 
-- **#119**（`ready-for-dev`, `bug`）：补齐 `backtest5m` 中 `run_plateau`（`grid`/`tpe`）、`_blind_test` 与 `run_optimize` 对 `lot_size`、`t_plus` 与 `auto_base_from_price` 的透传，并对齐 `data.normalize_code` 的 `11xxxx` / `92xxxx` 号段规则；计划验证落点：`tests/test_backtest5m_service.py`、`tests/test_backtest5m_data.py`。
-- **#120**（`ready-for-dev`, `enhancement`, `user-facing`）：`tracking.overlap_indices` 新增 `has_sync` 空态标志，`#/overlap` 空库时渲染「尚未同步指数重叠数据」引导前往 `#/ops`（保留 `/overlap/pairs` 与 `/overlap/matrix` 404/503 契约及真实故障错误态）；计划验证落点：`tests/test_overlap_empty_state.py`、`tests/api/test_overlap_empty_state.py`、`tests/frontend/test_overlap_page_empty_state.py`。
+- **#119**（`ready-for-dev`, `bug`）：补齐 `backtest5m` 中 `run_plateau`（`grid`/`tpe`）、`_blind_test` 与 `run_optimize` 对 `lot_size`、`t_plus` 与 `auto_base_from_price` 的透传，并对齐 `data.normalize_code` 的 `11xxxx` / `92xxxx` 号段规则。
+  - 可测 AC：可转债 `11xxxx`/`12xxxx` → `lot_size=10`、`t_plus=0`、印花税/过户费均为 0；股票 `60xxxx` → `lot_size=100`、`t_plus=1`、过户费每边 0.001%。`run_plateau` 的 grid/tpe、样本外与 `_blind_test`，以及 `run_optimize` 的样本内评估/样本外验证，都必须把同一组规则传给 `grid.build_grid` 与 `engine.run_backtest`，并在响应 `resolved` 回显。
+  - 号段 AC：`11xxxx` 归一为 `sh.*`（沪市可转债）、`12xxxx` 为 `sz.*`（深市可转债）、`92xxxx` 为北交所（5 分钟缓存只覆盖沪深，显式拒绝并说明资产类别）。
+  - 验证落点：`tests/test_backtest5m_service.py::test_plateau_passes_lot_size_t_plus_and_auto_base`、`tests/test_backtest5m_service.py::test_optimize_passes_lot_size_t_plus_and_auto_base`、`tests/test_backtest5m_data.py::test_normalize_code_variants`、`tests/test_backtest5m_data.py::test_normalize_code_92xxxx_is_bse_and_rejected_with_reason`。
+- **#120**（`ready-for-dev`, `enhancement`, `user-facing`）：`tracking.overlap_indices` 新增 `has_sync` 空态标志，`#/overlap` 空库时渲染「尚未同步指数重叠数据」引导前往 `#/ops`。
+  - 空态优先级矩阵：A 空库 → `/overlap/pairs` 与 `/overlap/matrix` 均 200 + `has_sync=false` + 空数组；B 已同步权重但无重叠物化 → 200 + `has_sync=true` + 空数组（文案「暂无重叠」）；C 真实读库/上游故障 → 503 且响应体不含 `has_sync`。未知指数或显式不存在的 `weight_date` 仍保留 404。
+  - 验证落点：`tests/test_overlap_empty_state.py`、`tests/api/test_overlap_api_empty_state.py`、`tests/frontend/test_overlap_page_empty_state.py`。
 
 ## 已合入项与验收证据
 

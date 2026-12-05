@@ -52,7 +52,7 @@ function codeName(code) {
 }
 
 function normalizeIndices(data) {
-  if (!isObj(data)) return { weight_date: null, dates: [], indices: [] };
+  if (!isObj(data)) return { weight_date: null, dates: [], indices: [], has_sync: false };
   const list = arr(data.indices).map((item) => {
     if (typeof item === 'string') return { code: item, name: codeName(item) };
     return {
@@ -63,7 +63,13 @@ function normalizeIndices(data) {
   }).filter((item) => item.code);
   const dates = arr(data.dates).filter(Boolean);
   if (!dates.length && data.weight_date) dates.push(data.weight_date);
-  return { weight_date: data.weight_date || dates[0] || null, dates, indices: list };
+  return {
+    weight_date: data.weight_date || dates[0] || null,
+    dates,
+    indices: list,
+    // 老版本 API 没有 has_sync 时按「已同步」处理，避免把兼容响应误判成空库。
+    has_sync: data.has_sync !== false,
+  };
 }
 
 function normalizeMatrix(data) {
@@ -134,6 +140,7 @@ export function mount(root, ctx) {
     indices: [],
     dates: [],
     weightDate: null,
+    hasSync: true,
     indicesError: null,
     indicesLoading: true,
     a: store.text('a', '000300'),
@@ -179,6 +186,14 @@ export function mount(root, ctx) {
     )).join('') + '</span>';
   }
 
+  function notSyncedHtml() {
+    return stateEmpty(
+      '尚未同步指数重叠数据',
+      '请先在数据与任务页同步指数月末权重，再查看重叠矩阵与成分对比。',
+      [{ label: '前往数据与任务', action: 'goto-ops', kind: 'primary' }],
+    );
+  }
+
   function weightDateFoot() {
     if (state.dates.length > 1) {
       return '<label class="ov-date-inline">权重日期 <select id="ov-date" class="select select-compact">' +
@@ -197,6 +212,10 @@ export function mount(root, ctx) {
     const el = root.querySelector('#ov-matrix');
     if (!el) return;
     const titleHtml = '<span>重叠矩阵</span>' + modesHtml();
+    if (state.hasSync === false) {
+      el.innerHTML = sectionCard({ title: titleHtml, className: 'ov-matrix-card', body: notSyncedHtml() });
+      return;
+    }
     if (state.matrixError && !state.matrix) {
       el.innerHTML = sectionCard({ title: titleHtml, className: 'ov-matrix-card', body: stateError(state.matrixError, 'matrix', '矩阵加载失败') });
       return;
@@ -298,6 +317,10 @@ export function mount(root, ctx) {
     const title = `${nameA} vs ${nameB}`;
     const sub = `${state.a} / ${state.b}`;
 
+    if (state.hasSync === false) {
+      el.innerHTML = sectionCard({ title, subtitle: sub, body: notSyncedHtml() });
+      return;
+    }
     if (state.pairError && !state.pair) {
       el.innerHTML = sectionCard({ title, subtitle: sub, body: stateError(state.pairError, 'pair', '重叠对比加载失败') });
       return;
@@ -377,6 +400,10 @@ export function mount(root, ctx) {
   function renderBreakdown() {
     const el = root.querySelector('#ov-breakdown');
     if (!el) return;
+    if (state.hasSync === false) {
+      el.innerHTML = '';
+      return;
+    }
     if (state.pairLoading && !state.pair) {
       el.innerHTML = sectionCard({ title: '成分结构分布', body: stateLoading('正在统计成分分布…', 'chart') });
       return;
@@ -421,6 +448,10 @@ export function mount(root, ctx) {
   function renderMembers() {
     const el = root.querySelector('#ov-members');
     if (!el) return;
+    if (state.hasSync === false) {
+      el.innerHTML = '';
+      return;
+    }
     const members = state.members;
     const m = state.pair ? pairMetrics(state.pair) : null;
     const summaryText = m && isNum(m.inter)
@@ -527,11 +558,18 @@ export function mount(root, ctx) {
     try {
       const { data } = await api.overlapIndices({ signal: ctx.signal });
       const normalized = normalizeIndices(data);
+      state.hasSync = normalized.has_sync;
       if (normalized.indices.length) state.indices = normalized.indices;
       if (normalized.dates.length) state.dates = normalized.dates;
       if (!state.weightDate && normalized.weight_date) {
         state.weightDate = normalized.weight_date;
         setGlobalDates({ overlap: normalized.weight_date });
+      }
+      if (state.hasSync === false) {
+        state.matrix = null;
+        state.pair = null;
+        state.matrixError = null;
+        state.pairError = null;
       }
       state.indicesError = null;
     } catch (error) {
@@ -540,10 +578,20 @@ export function mount(root, ctx) {
     } finally {
       state.indicesLoading = false;
       renderControls();
+      renderMatrix();
+      renderDetail();
+      renderBreakdown();
     }
   }
 
   async function loadMatrix() {
+    if (state.hasSync === false) {
+      state.matrixLoading = false;
+      state.matrix = null;
+      state.matrixError = null;
+      renderMatrix();
+      return;
+    }
     const seq = ++state.matrixSeq;
     state.matrixLoading = true;
     state.matrixError = null;
@@ -578,6 +626,14 @@ export function mount(root, ctx) {
   }
 
   async function loadPair() {
+    if (state.hasSync === false) {
+      state.pairLoading = false;
+      state.pair = null;
+      state.pairError = null;
+      renderDetail();
+      renderBreakdown();
+      return;
+    }
     const seq = ++state.pairSeq;
     state.pairLoading = true;
     state.pairError = null;
@@ -609,7 +665,7 @@ export function mount(root, ctx) {
   }
 
   async function loadMembers() {
-    if (!state.members.expanded) return;
+    if (!state.members.expanded || state.hasSync === false) return;
     const seq = ++state.members.seq;
     const members = state.members;
     members.loading = true;
@@ -668,6 +724,10 @@ export function mount(root, ctx) {
   root.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+    if (target.closest('[data-action="goto-ops"]')) {
+      location.hash = '#/ops';
+      return;
+    }
     const modeButton = target.closest('[data-mode]');
     if (modeButton) {
       const mode = modeButton.getAttribute('data-mode');

@@ -537,3 +537,98 @@ def test_plateau_and_optimize_concurrency_lock(monkeypatch):
         assert r2.status_code == 409
     finally:
         bt_router._HEAVY_BACKTEST_LOCK.release()
+
+
+# ---------------------------------------------------------------------------
+# 标的交易规则透传（可转债 T+0 / 10 张一手；股票 T+1 / 100 股一手）
+# ---------------------------------------------------------------------------
+
+def _capture_trade_rule_plumbing(monkeypatch):
+    """替换 grid/engine 边界，记录 service 实际传入的规则参数。"""
+    captured = {"lot_size": set(), "t_plus": set(), "auto_base": set()}
+    real_build = service.grid.build_grid
+    real_run = service.engine.run_backtest
+
+    def spy_build(*args, **kwargs):
+        captured["lot_size"].add(kwargs.get("lot_size"))
+        return real_build(*args, **kwargs)
+
+    def spy_run(*args, **kwargs):
+        captured["t_plus"].add(kwargs.get("t_plus"))
+        captured["auto_base"].add(kwargs.get("auto_base_from_price"))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(service.grid, "build_grid", spy_build)
+    monkeypatch.setattr(service.engine, "run_backtest", spy_run)
+    return captured
+
+
+@pytest.mark.parametrize(
+    ("code", "cache_code", "asset", "lot_size", "t_plus"),
+    [
+        ("600000", "sh.600000", "stock", 100, 1),
+        ("113050", "sh.113050", "cb", 10, 0),
+    ],
+)
+@pytest.mark.parametrize("sampler", ["grid", "tpe"])
+def test_plateau_passes_lot_size_t_plus_and_auto_base(
+    tmp_path, monkeypatch, code, cache_code, asset, lot_size, t_plus, sampler
+):
+    """参数高原的 grid / TPE 两条路径都必须透传标的规则，不能只改 run_single。"""
+    db, _daily, _bars = default_bundle(
+        tmp_path / f"{code}-{sampler}.sqlite3", code=cache_code
+    )
+    _use(monkeypatch, db)
+    captured = _capture_trade_rule_plumbing(monkeypatch)
+    params = {
+        **SMALL_PLATEAU,
+        "sampler": sampler,
+        "n_trials": 4,
+        "seed": 7,
+        "startup_trials": 2,
+        "auto_base_position": True,
+    }
+
+    result = service.run_plateau(code, params)
+
+    resolved = result["resolved"]
+    assert resolved["asset"] == asset
+    assert resolved["lot_size"] == lot_size
+    assert resolved["t_plus"] == t_plus
+    assert captured["lot_size"] == {lot_size}
+    assert captured["t_plus"] == {t_plus}
+    assert captured["auto_base"] == {True}
+
+
+@pytest.mark.parametrize("sampler", ["grid", "tpe"])
+def test_optimize_passes_lot_size_t_plus_and_auto_base(tmp_path, monkeypatch, sampler):
+    """参数搜索的样本内评估与样本外验证都必须沿用可转债 T+0 / 10 张规则。"""
+    db, _daily, _bars = default_bundle(
+        tmp_path / f"opt-{sampler}.sqlite3", code="sh.113050"
+    )
+    _use(monkeypatch, db)
+    captured = _capture_trade_rule_plumbing(monkeypatch)
+    params = {
+        "capital": 100_000.0,
+        "k_start": 0.6,
+        "k_end": 1.0,
+        "k_step": 0.2,
+        "stop_losses": [0.0, 3.0],
+        "in_sample_ratio": 0.7,
+        "min_oos_days": 6,
+        "n_trials": 4,
+        "seed": 7,
+        "startup_trials": 2,
+        "sampler": sampler,
+        "auto_base_position": True,
+    }
+
+    result = service.run_optimize("113050", params)
+
+    resolved = result["resolved"]
+    assert resolved["asset"] == "cb"
+    assert resolved["lot_size"] == 10
+    assert resolved["t_plus"] == 0
+    assert captured["lot_size"] == {10}
+    assert captured["t_plus"] == {0}
+    assert captured["auto_base"] == {True}

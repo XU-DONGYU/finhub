@@ -382,10 +382,19 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 
 | 方法 | 路径 | 参数 |
 |---|---|---|
-| GET | `/overlap/indices` | —（含可用权重日期列表 `dates`） |
+| GET | `/overlap/indices` | —（含可用权重日期列表 `dates` 与空态标志 `has_sync`） |
 | GET | `/overlap/pairs` | `a`、`b`（6 位指数代码）、`weight_date` |
 | GET | `/overlap/matrix` | `mode=smin|count|jac`、`weight_date` |
 | GET | `/overlap/members` | `a`、`b`、`belong=both|a|b|all`、`page`、`page_size`、`weight_date`、`q` |
+
+空态优先级矩阵（`has_sync` 是唯一判据）：
+
+| 状态 | HTTP | 响应 `data` |
+|---|---|---|
+| A 空库（刚 `initdb`） | 200 | `indices`：`has_sync=false`、`weight_date=null`、`dates=[]`；`pairs/matrix`：`has_sync=false`、`pairs=[]` / `codes=[]`、`values=[]` |
+| B 已同步权重但无重叠物化 | 200 | `has_sync=true`，`pairs=[]` / `codes=[]`、`values=[]`（「暂无重叠」） |
+| C 真实读库/上游故障 | 503 | 统一错误信封 `{"ok":false,"error":{...}}`，不含 `has_sync` |
+| D 未知指数 / 显式不存在的 `weight_date` | 404 | `NOT_FOUND`，不洗成空态 |
 
 `sigma_min` = 权重重叠 Σmin；`cw_a_b` = A 的权重落在 B 成分里的比例；`cov_a_b` = 数量覆盖；
 `jaccard` = 名单相似度。小样本（1–2 只）会置 null 并标记 `suppressed="small_n"`；
