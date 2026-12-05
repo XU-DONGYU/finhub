@@ -251,7 +251,11 @@ def overlap_indices(repos: Repos) -> dict:
     for code in ("000001", *MATRIX_CODES):
         rows.append({"code": code, "name": INDEX_NAMES.get(code, code),
                      "in_matrix": code in MATRIX_CODES})
-    return {"weight_date": weight_date, "dates": dates, "indices": rows}
+    # 与 #/screener 的 has_run、#/track 的 has_sync 同口径：空库尚未同步指数
+    # 权重时返回 false，让前端展示 #/ops 引导空态；pairs/matrix 仍保留原有
+    # 404/503 契约，前端不得在 has_sync=false 时再请求它们。
+    return {"has_sync": bool(dates), "weight_date": weight_date,
+            "dates": dates, "indices": rows}
 
 
 def _board_of(code: str) -> str:

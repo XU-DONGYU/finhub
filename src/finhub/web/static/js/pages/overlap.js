@@ -28,6 +28,10 @@ const BELONGS = [
   { key: 'all', label: '全部' },
 ];
 
+const SYNC_EMPTY_HINT =
+  '当前数据库还没有指数月末权重同步记录。请前往「数据与任务」（#/ops）执行「ETF 重叠同步」，' +
+  '或在命令行运行 python -m finhub.cli sync overlap 后点击「重新加载」。';
+
 const FALLBACK_CODES = [
   { code: '000016', name: '上证50' },
   { code: '000300', name: '沪深300' },
@@ -52,7 +56,7 @@ function codeName(code) {
 }
 
 function normalizeIndices(data) {
-  if (!isObj(data)) return { weight_date: null, dates: [], indices: [] };
+  if (!isObj(data)) return { has_sync: null, weight_date: null, dates: [], indices: [] };
   const list = arr(data.indices).map((item) => {
     if (typeof item === 'string') return { code: item, name: codeName(item) };
     return {
@@ -63,7 +67,14 @@ function normalizeIndices(data) {
   }).filter((item) => item.code);
   const dates = arr(data.dates).filter(Boolean);
   if (!dates.length && data.weight_date) dates.push(data.weight_date);
-  return { weight_date: data.weight_date || dates[0] || null, dates, indices: list };
+  // has_sync 由后端显式给出；旧响应没有该字段时保留 null，交由日期兜底判定。
+  const hasSync = data.has_sync === true ? true : (data.has_sync === false ? false : null);
+  return {
+    has_sync: hasSync,
+    weight_date: data.weight_date || dates[0] || null,
+    dates,
+    indices: list,
+  };
 }
 
 function normalizeMatrix(data) {
@@ -136,6 +147,8 @@ export function mount(root, ctx) {
     weightDate: null,
     indicesError: null,
     indicesLoading: true,
+    indicesReady: false,
+    hasSync: null,
     a: store.text('a', '000300'),
     b: store.text('b', '000510'),
     mode: MODES.some((item) => item.key === savedMode) ? savedMode : 'smin',
@@ -189,6 +202,24 @@ export function mount(root, ctx) {
     return state.weightDate ? '权重日期 ' + esc(dateFull(state.weightDate)) : '';
   }
 
+  /**
+   * 空库尚未同步与真正的接口异常是两种状态，不能都渲染成红色错误态。
+   * 只有 /overlap/indices 成功返回后，才信任 has_sync / dates 的空态语义。
+   */
+  function notSynced() {
+    if (!state.indicesReady || state.indicesError) return false;
+    if (state.hasSync === false) return true;
+    // 兼容旧后端：既无权重日期也无日期列表时同样按未同步处理。
+    return !state.dates.length && !state.weightDate;
+  }
+
+  function syncEmptyState() {
+    return stateEmpty('尚未同步指数重叠数据', SYNC_EMPTY_HINT, [
+      { label: '前往数据与任务', action: 'goto-ops', kind: 'primary' },
+      { label: '重新加载', action: 'reload-overlap' },
+    ]);
+  }
+
   function renderControls() {
     renderMatrix();
   }
@@ -203,6 +234,10 @@ export function mount(root, ctx) {
     }
     if (state.matrixLoading && !state.matrix) {
       el.innerHTML = sectionCard({ title: titleHtml, className: 'ov-matrix-card', body: stateLoading('正在加载矩阵…', 'chart') });
+      return;
+    }
+    if (notSynced()) {
+      el.innerHTML = sectionCard({ title: titleHtml, className: 'ov-matrix-card', body: syncEmptyState() });
       return;
     }
     if (!state.matrix || !state.matrix.codes.length) {
@@ -304,6 +339,10 @@ export function mount(root, ctx) {
     }
     if (state.pairLoading && !state.pair) {
       el.innerHTML = sectionCard({ title, subtitle: sub, body: stateLoading('正在计算重叠…', 'cards') });
+      return;
+    }
+    if (notSynced()) {
+      el.innerHTML = sectionCard({ title, subtitle: sub, body: syncEmptyState() });
       return;
     }
     if (!state.pair) {
@@ -524,26 +563,80 @@ export function mount(root, ctx) {
 
   async function loadIndices() {
     state.indicesLoading = true;
+    state.indicesReady = false;
     try {
       const { data } = await api.overlapIndices({ signal: ctx.signal });
       const normalized = normalizeIndices(data);
       if (normalized.indices.length) state.indices = normalized.indices;
-      if (normalized.dates.length) state.dates = normalized.dates;
-      if (!state.weightDate && normalized.weight_date) {
-        state.weightDate = normalized.weight_date;
-        setGlobalDates({ overlap: normalized.weight_date });
+      state.dates = normalized.dates;
+      state.hasSync = normalized.has_sync;
+      if (normalized.weight_date) {
+        if (!state.weightDate) {
+          state.weightDate = normalized.weight_date;
+          setGlobalDates({ overlap: normalized.weight_date });
+        }
+      } else {
+        state.weightDate = null;
       }
       state.indicesError = null;
+      state.indicesReady = true;
+      return normalized;
     } catch (error) {
-      if (isAbortError(error)) return;
+      if (isAbortError(error)) return null;
       state.indicesError = error;
+      state.indicesReady = false;
+      return null;
     } finally {
       state.indicesLoading = false;
       renderControls();
     }
   }
 
+  /**
+   * 页面启动顺序：先取 /overlap/indices 判定是否已同步；未同步时只渲染
+   * #/ops 引导空态，绝不再并发请求 matrix/pairs。接口真实失败或已同步时
+   * 才继续加载矩阵与对比，错误仍由各自区块的错误态呈现。
+   */
+  async function bootstrap() {
+    state.hasSync = null;
+    state.indicesReady = false;
+    state.indicesError = null;
+    state.matrix = null;
+    state.matrixError = null;
+    state.matrixLoading = true;
+    state.pair = null;
+    state.pairError = null;
+    state.pairLoading = true;
+    renderMatrix();
+    renderDetail();
+    renderBreakdown();
+    await loadIndices();
+    if (ctx.signal && ctx.signal.aborted) return;
+    if (notSynced()) {
+      state.matrixLoading = false;
+      state.pairLoading = false;
+      renderControls();
+      renderMatrix();
+      renderDetail();
+      renderBreakdown();
+      return;
+    }
+    await Promise.all([loadMatrix(), loadPair()]);
+  }
+
+  function reloadOverlap() {
+    bootstrap();
+  }
+
   async function loadMatrix() {
+    // 未同步空库不再请求 /overlap/matrix，避免制造 503 红字错误态。
+    if (notSynced()) {
+      state.matrix = null;
+      state.matrixError = null;
+      state.matrixLoading = false;
+      renderMatrix();
+      return;
+    }
     const seq = ++state.matrixSeq;
     state.matrixLoading = true;
     state.matrixError = null;
@@ -578,6 +671,15 @@ export function mount(root, ctx) {
   }
 
   async function loadPair() {
+    // 未同步空库不再请求 /overlap/pairs，空态由 #ov-detail 统一引导。
+    if (notSynced()) {
+      state.pair = null;
+      state.pairError = null;
+      state.pairLoading = false;
+      renderDetail();
+      renderBreakdown();
+      return;
+    }
     const seq = ++state.pairSeq;
     state.pairLoading = true;
     state.pairError = null;
@@ -705,6 +807,14 @@ export function mount(root, ctx) {
       }
       return;
     }
+    if (target.closest('[data-action="goto-ops"]')) {
+      location.hash = '#/ops';
+      return;
+    }
+    if (target.closest('[data-action="reload-overlap"]')) {
+      reloadOverlap();
+      return;
+    }
     const retry = target.closest('[data-retry]');
     if (retry) {
       const key = retry.getAttribute('data-retry');
@@ -733,9 +843,7 @@ export function mount(root, ctx) {
   renderMatrix();
   renderDetail();
   renderMembers();
-  loadIndices();
-  loadMatrix();
-  loadPair();
+  bootstrap();
 
   return {
     destroy() {
