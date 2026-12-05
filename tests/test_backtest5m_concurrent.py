@@ -169,3 +169,77 @@ def test_ensure_endpoint_serializes_concurrent_requests(monkeypatch):
         third = client.post("/api/v1/backtest5m/ensure", json={"code": "600000"})
     assert third.status_code == 200
     assert _BlockingRepository.created == 2, "锁释放后应允许新的补数任务"
+
+
+def test_plateau_lock_contention_returns_409_and_does_not_block_run(monkeypatch):
+    """L3 回归：参数高原持锁时其余重任务 409，且 4 路 /run 仍可并发完成。
+
+    该用例把 workflow 里的冒烟观察升级为可断言的锁生命周期：
+    1. 第一个 ``/plateau`` 持锁并阻塞在 service 内；
+    2. 第二个 ``/plateau`` 立即 409，不能排队死等；
+    3. 同一时段 4 路 ``/run`` 全部 200，证明轻量回测未被重型锁误伤；
+    4. 首个任务释放后，新的 ``/plateau`` 可以再次进入。
+    """
+    entered = threading.Event()
+    release = threading.Event()
+    guard = threading.Lock()
+    calls = {"plateau": 0, "run": 0}
+
+    def fake_run_plateau(code, params=None):
+        with guard:
+            calls["plateau"] += 1
+        entered.set()
+        if not release.wait(10):
+            raise AssertionError("测试未释放参数高原锁")
+        return {"code": code, "cells": [], "folds": [], "locked": {"blind": None}}
+
+    def fake_run_single(code, params=None, *, path=None):
+        with guard:
+            calls["run"] += 1
+        return {"context": {"code": code}, "summary": {"total_return_pct": 0.0}}
+
+    monkeypatch.setattr(service, "run_plateau", fake_run_plateau)
+    monkeypatch.setattr(service, "run_single", fake_run_single)
+    app = create_app()
+
+    def call_plateau():
+        with TestClient(app) as client:
+            return client.post(
+                "/api/v1/backtest5m/plateau", json={"code": "600000"}
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(call_plateau)
+        try:
+            assert entered.wait(10), "第一个 /plateau 未取得重型锁"
+            with TestClient(app) as client:
+                blocked = client.post(
+                    "/api/v1/backtest5m/plateau", json={"code": "600000"}
+                )
+            assert blocked.status_code == 409
+            assert "已有 5 分钟参数高原/搜索任务在运行" in blocked.json()["detail"]
+
+            def call_run(index: int):
+                with TestClient(app) as client:
+                    return client.post(
+                        "/api/v1/backtest5m/run",
+                        json={"code": "600000", "k": 0.5 + index / 100.0},
+                    )
+
+            with ThreadPoolExecutor(max_workers=4) as run_pool:
+                runs = list(run_pool.map(call_run, range(4)))
+            assert [response.status_code for response in runs] == [200] * 4
+            assert all(response.json()["ok"] is True for response in runs)
+            assert calls["run"] == 4, "4 路 /run 必须全部真正进入 service"
+        finally:
+            release.set()
+        first_response = first.result(timeout=10)
+
+    assert first_response.status_code == 200
+    assert first_response.json()["ok"] is True
+    assert calls["plateau"] == 1
+
+    with TestClient(app) as client:
+        after = client.post("/api/v1/backtest5m/plateau", json={"code": "600000"})
+    assert after.status_code == 200
+    assert calls["plateau"] == 2, "锁释放后新的参数高原任务应可进入"

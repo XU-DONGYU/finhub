@@ -163,3 +163,32 @@ def test_grid_analyze_supports_etf_codes(client, monkeypatch):
     data = r.json()["data"]
     assert data["quote"]["code"] == "510300"
     assert data["quote"]["name"] == "沪深300ETF"
+
+
+def test_l4_low_capital_min_fee_erosion_is_exposed_in_grid_analyze(client):
+    """L4 回归：小资金单格金额被最低佣金顶高时，分析结果必须显式反映侵蚀。
+
+    workflow 的 L4 冒烟只把 ``round_trip_cost_pct`` 打进日志；这里把
+    「低资金 vs 高资金」的实际费率差固化为断言，防止最低佣金口径退化。
+    """
+    def analyze(capital: float) -> dict:
+        response = client.post(
+            "/api/v1/grid/analyze",
+            json={
+                "code": "510300",
+                "capital": capital,
+                "fee_pct": 0.025,
+                "min_fee": 5.0,
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["data"]["main_grid"]
+
+    small = analyze(15_000)
+    large = analyze(1_000_000)
+
+    assert small["round_trip_cost_pct"] > large["round_trip_cost_pct"] * 3
+    assert large["round_trip_cost_pct"] == pytest.approx(0.1)
+    # 网格最小间距必须覆盖含最低佣金在内的往返成本。
+    assert small["min_gap_pct"] >= small["round_trip_cost_pct"]
+    assert large["min_gap_pct"] >= large["round_trip_cost_pct"]

@@ -99,16 +99,52 @@ def _create_issue(repo: str, title: str, body: str) -> None:
         print(f"[WARN] 创建 Issue 失败: {res.stderr.strip()}", file=sys.stderr)
 
 
+_PERSONA_DEFAULT_TIER = {
+    "新手用户": "L1",
+    "边界探索者": "L2",
+    "高并发重度用户": "L3",
+    "量化组合实战员": "L4",
+}
+_VALID_CATEGORIES = ("bug", "ux_gap", "capability_gap")
+_VALID_TIERS = ("L1", "L2", "L3", "L4")
+
+
+def resolve_scenario_tier(persona: str, raw_tier: str | None) -> str:
+    """把画像/显式入参归一为四级场景；非法显式值安全降级到 L1。"""
+    tier = str(raw_tier or "").strip() or _PERSONA_DEFAULT_TIER.get(persona, "L1")
+    return tier if tier in _VALID_TIERS else "L1"
+
+
+def normalize_category(raw_category: object) -> str:
+    """把模型输出的分类归一为三类；缺失或非法值按 ``bug`` 处理。"""
+    category = str(raw_category or "bug").strip()
+    return category if category in _VALID_CATEGORIES else "bug"
+
+
+def normalize_tier(raw_tier: object, fallback: str) -> str:
+    """校验模型回填的场景层级；非法值回退到本次真实执行的层级。"""
+    tier = str(raw_tier or fallback).strip()
+    return tier if tier in _VALID_TIERS else fallback
+
+
+def build_issue_body(*, tier: str, category: str, body: str) -> str:
+    """在反馈正文前写入机器可读的场景/分类元信息，便于 PM 分诊。"""
+    return f"> Meta: scenario_tier=`{tier}`, category=`{category}`\n\n{body}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--prompt-file", required=True)
     parser.add_argument("--guide-file", required=True)
     parser.add_argument("--smoke-log", required=True)
     parser.add_argument("--persona", required=True)
+    parser.add_argument("--scenario-tier", default="")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--model", default=os.environ.get("DEEPSEEK_MODEL", "deepseek-chat"))
     parser.add_argument("--out-file", required=True)
     args = parser.parse_args()
+
+    scenario_tier = resolve_scenario_tier(args.persona, args.scenario_tier)
 
     system_prompt = Path(args.prompt_file).read_text(encoding="utf-8")
     guide = Path(args.guide_file).read_text(encoding="utf-8")
@@ -116,15 +152,17 @@ def main() -> None:
     recent_issues = _list_recent_feedback(args.repo)
 
     user_prompt = (
-        f"当前扮演画像：{args.persona}\n\n"
+        f"当前扮演画像：{args.persona}（场景层级：{scenario_tier}）\n\n"
         f"## 近期已有（含已关闭）的 user-feedback Issues（请先去重，若问题已存在或高度相似则在 duplicate_of 填对应编号）：\n"
         f"{json.dumps(recent_issues, ensure_ascii=False)}\n\n"
         f"## 用户手册 (USER_GUIDE.md)：\n{guide[:12000]}\n\n"
-        f"## 本次零源码沙箱真实冒烟执行日志：\n{smoke[:8000]}\n\n"
+        f"## 本次零源码沙箱真实冒烟执行日志：\n{smoke[:12000]}\n\n"
         "请严格输出一个 JSON 对象（不要输出其他多余文字），字段如下：\n"
-        '{"has_issue": true/false, "severity": "High|Medium|Low|None", "duplicate_of": null或整数编号, '
+        '{"has_issue": true/false, "severity": "High|Medium|Low|None", '
+        '"category": "bug|ux_gap|capability_gap", "scenario_tier": "' + scenario_tier + '", '
+        '"duplicate_of": null或整数编号, '
         '"title": "[VU][' + args.persona + '] 简明问题标题", '
-        '"body": "### 扮演画像\\n...\\n### 复现步骤\\n...\\n### 期望行为\\n...\\n### 实际输出\\n...\\n### 体验痛点等级\\n...", '
+        '"body": "### 扮演画像\\n...\\n### 问题分类与场景层级\\n...\\n### 复现步骤\\n...\\n### 期望行为\\n...\\n### 实际输出\\n...\\n### 体验痛点等级\\n...", '
         '"summary": "一句话总结本次黑盒验收结论"}'
     )
 
@@ -145,11 +183,14 @@ def main() -> None:
         and verdict.get("title")
         and verdict.get("body")
     ):
+        category = normalize_category(verdict.get("category"))
+        tier = normalize_tier(verdict.get("scenario_tier"), scenario_tier)
+        body = build_issue_body(tier=tier, category=category, body=verdict["body"])
         sim_num = _find_similar_issue(verdict["title"], recent_issues)
         if sim_num is not None:
             print(f"[DEDUP] 本地相似度拦截：与近期 Issue #{sim_num} 高度相似，跳过建单。")
         else:
-            _create_issue(args.repo, verdict["title"], verdict["body"])
+            _create_issue(args.repo, verdict["title"], body)
     elif verdict.get("duplicate_of"):
         print(f"[DEDUP] 问题与已有 Issue #{verdict['duplicate_of']} 重复，跳过建单。")
     else:

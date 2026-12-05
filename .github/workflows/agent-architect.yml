@@ -34,6 +34,9 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Collect architecture context
         env:
@@ -76,10 +79,18 @@ jobs:
               cat docs/product/PRD.md
             } > /tmp/arch-ctx/input.md
           else
+            PYTHONPATH=src python3 scripts/collect_telemetry.py > /tmp/arch-ctx/telemetry.md 2>&1 || echo "(telemetry unavailable)" > /tmp/arch-ctx/telemetry.md
             {
-              echo "## Mode: rfc (Global Codebase Scan)"
-              echo "请审视仓库结构、架构文档与开放队列；仅当满足准入门槛时按约定格式输出 1 个 [RFC] 提案；否则严禁凑数，仅输出 NO_HIGH_IMPACT_PROPOSAL。"
+              echo "## Mode: rfc (Global Codebase + Telemetry + North Star Scan)"
+              echo "请审视运行态遥测摘要、北极星能力矩阵与全局代码库；仅当满足准入门槛时按约定格式输出 1 个 [RFC] 提案；若连续 2 次无高价值优化且 Stage B 已饱和，按协议输出 1 个 [STRATEGIC-PROPOSAL] 战略换挡提案；否则严禁凑数，仅输出 NO_HIGH_IMPACT_PROPOSAL。"
               echo ""
+              cat /tmp/arch-ctx/telemetry.md
+              echo ""
+              if [ -f docs/product/NORTH_STAR.md ]; then
+                echo "### docs/product/NORTH_STAR.md"
+                cat docs/product/NORTH_STAR.md
+                echo ""
+              fi
               echo "### Repository File Tree (src/ & docs/)"
               find src docs -maxdepth 4 -type f | sort
               echo ""
@@ -134,7 +145,7 @@ jobs:
             } > /tmp/arch-ctx/comment.md
             gh issue comment "${TARGET}" --body-file /tmp/arch-ctx/comment.md
           else
-            TITLE="$(grep -m1 '^## \[RFC\]' /tmp/arch-ctx/out.md | sed 's/^## //')"
+            TITLE="$(grep -m1 -E '^## \[(RFC|STRATEGIC-PROPOSAL)\]' /tmp/arch-ctx/out.md | sed 's/^## //')"
             if [ -z "${TITLE}" ]; then
               TITLE="[RFC] 架构演进提案"
             fi

@@ -1127,6 +1127,7 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 | `test_workflow_condition_evaluator_rejects_unmapped_syntax` | 受限求值只接受白名单 token，未映射标识符/字面量显式失败 |
 | `test_architecture_lists_only_existing_triage_test_anchors` | §14.3 每个测试锚点都能在测试文件中找到真实函数体 |
 | `test_architect_prompt_contract_and_sleep_guard` | 首席软件架构师提示词、`NO_HIGH_IMPACT_PROPOSAL` 休眠与六角色协作契约 |
+| `test_self_evolving_loop_contracts` | 北极星战略换挡、遥测采样接入与四级渐进式虚拟用户契约 |
 
 ## 15. 六角色多 Agent 协作与首席架构师机制
 
@@ -1143,3 +1144,35 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
    - 架构师审视全局代码库，仅当满足「核心功能跃升 / 量化性能突破 >30% / 关键架构解耦 / 核心体验重塑」至少一项时提出 `[RFC]` Issue（`rfc` 标签）；不存在重大优化点时严禁凑数，强制休眠并仅输出 `NO_HIGH_IMPACT_PROPOSAL`（`agent-architect.yml` 识别该信号后静默退出不建单）。
 4. **PR 三审门禁**：
    - 常规功能与边界覆盖由 QA（`<!-- [QA-REVIEW] -->`）负责，安全与凭证合规由 Security（`<!-- [SEC-AUDIT] -->`）负责，重大/跨层 PR 由架构师补充结构合规复核（`<!-- [ARCH-REVIEW] -->`）。
+
+### 15.1 自进化三引擎闭环（North Star + Telemetry + 4-Tier Virtual User）
+
+为防止 6-Agent 体系在静态源码优化收敛后陷入停滞或凑数，系统引入外部演进信号与防失控战略换挡机制：
+
+1. **阶段能力矩阵与战略换挡（`docs/product/NORTH_STAR.md`）**：
+   - PM 与架构师围绕 `NORTH_STAR.md` 当前活跃阶段（`Stage B`）协同推进，严禁未经批准擅自开启下一阶段（`Stage C`）。
+   - 当架构师连续 2 次主动扫描输出 `NO_HIGH_IMPACT_PROPOSAL`、`Stage B` 已全部完成或均有 OPEN Issue/PR 推进、且不存在 High 级阻塞单时，联合输出 `[STRATEGIC-PROPOSAL]`（`rfc` + `needs-human-decision`）请维护者拍板下一阶段方向；三条件由 §15.2 的确定性函数判定，提示词只负责描述行为。
+   - 契约锚点：`tests/test_pm_docs_contract.py::test_self_evolving_loop_contracts`、`tests/test_pm_docs_contract.py::test_architecture_lists_existing_self_evolving_test_anchors`。
+2. **只读运行态遥测采样器（`scripts/collect_telemetry.py`）**：
+   - `agent-architect.yml`（`rfc` 模式）及本地每周巡检前先运行 `scripts/collect_telemetry.py`（纯只读 SQLite 核查 + 离线 5m 引擎微基准 + `backtest5m` 隔离验证 + `Stage B` 进度统计），确保架构提案锚定真实运行压力与内存预算（`MemoryMax=700M`）。
+   - 只读性由 SQLite 只读 URI 保证：库文件不存在时返回 `offline_no_db` 且不创建目录/空库；采样前后数据库字节与 mtime 必须不变，且不产生 `-wal`/`-shm` 附属文件。无附属文件时连接串叠加 `immutable=1`（避免 WAL 模式库被只读连接重新创建 `-wal`/`-shm`）；服务仍在运行、附属文件已存在时退回 `mode=ro` 以读取最新已提交数据。`backtest5m` 隔离检查覆盖绝对导入、`from finhub import core` 与 `from .. import services` 等相对导入形态。
+   - 锚点：`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_offline_no_db_returns_clean_json`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_never_mutates_existing_sqlite_files`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_wal_mode_db_does_not_create_sidecars`、`tests/scripts/test_collect_telemetry.py::test_open_ro_connection_rejects_writes`、`tests/scripts/test_collect_telemetry.py::test_backtest5m_isolation_detector_catches_all_forbidden_forms`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_benchmark_and_markdown_output`。
+3. **四级渐进式虚拟用户（`L1~L4`）**：
+   - `.github/workflows/virtual-user-loop.yml` 每日轮换 `新手用户(L1)` / `边界探索者(L2)` / `高并发重度用户(L3)` / `量化组合实战员(L4)`，正确解包 `data = d.get("data")` 与传递 `slippage_pct`，并将反馈细分为 `bug`、`ux_gap` 与 `capability_gap` 回流 PM 与北极星队列。
+   - 画像/层级与分类的归一化抽成 `resolve_scenario_tier` / `normalize_category` / `normalize_tier` 纯函数：非法显式层级降级 `L1`，非法分类降级 `bug`，模型回填的非法层级回退到本次真实执行层级，避免自由文本污染 Issue 元信息。
+   - L1/L2 不依赖 workflow 冒烟才算验证：空库冷启动由 API 级用例断言 `has_run` / `has_sync` 与「暂无合格标的」文案不误报；A 股规则由无行情缓存依赖的 `trade-rules` 用例锁定主板/ETF/创业板/可转债口径，空代码中文提示与 T+1/停牌语义分别由 API 与引擎既有黄金用例兜底。
+   - L3/L4 同样有断言级回归：L3 锁定参数高原重型锁持有时返回 409、锁释放后可再次进入，且 4 路 `/run` 不被重型锁误伤；L4 用低资金 vs 高资金网格分析锁定最低佣金侵蚀（`round_trip_cost_pct` / `min_gap_pct`）不会被静默吞掉。
+   - 锚点：`tests/scripts/test_virtual_user_contracts.py::test_invalid_scenario_tier_degrades_to_l1`、`tests/scripts/test_virtual_user_contracts.py::test_category_normalization_never_leaks_unknown_values`、`tests/scripts/test_virtual_user_contracts.py::test_l1_empty_db_cold_start_has_no_misleading_no_target_message`、`tests/scripts/test_virtual_user_contracts.py::test_l2_a_share_rules_are_exposed_without_market_cache`、`tests/scripts/test_virtual_user_contracts.py::test_l2_empty_code_returns_readable_chinese_validation_message`、`tests/test_backtest5m_rules.py::test_same_day_buy_cannot_be_sold`、`tests/test_backtest5m_rules.py::test_zero_volume_suspended_bar_does_not_trade`、`tests/test_backtest5m_concurrent.py::test_plateau_lock_contention_returns_409_and_does_not_block_run`、`tests/test_grid_api.py::test_l4_low_capital_min_fee_erosion_is_exposed_in_grid_analyze`、`tests/test_pm_docs_contract.py::test_self_evolving_loop_contracts`。
+
+### 15.2 战略换挡的确定性判定
+
+`scripts/collect_telemetry.py` 除遥测外，还提供与提示词解耦的三条件判定函数 `evaluate_strategic_shift()`：输入连续休眠次数、`Stage B` 完成/剩余/已推进数量与 High 阻塞数，输出 `eligible`、`stage_b_saturated` 与未满足原因。CLI 通过 `--sleep-streak`、`--stage-b-open-work`、`--high-blockers` 传入运行态计数；未传 `--sleep-streak` 时报告 `strategic_shift.status=not_requested`，不干扰常规遥测。
+
+判定规则：
+
+- `stage_b_saturated = remaining == 0 or open_work >= remaining`；
+- `eligible = consecutive_sleeps >= 2 and stage_b_saturated and high_blockers == 0`；
+- 五个计数（休眠次数、Stage B 完成/剩余/已推进数、High 阻塞数）任一为负都直接抛出 `ValueError`，CLI 随之非零退出，禁止用非法状态绕过门禁。
+
+锚点：`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_requires_all_three_conditions`、`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_rejects_every_negative_counter`、`tests/scripts/test_collect_telemetry.py::test_collector_cli_surfaces_negative_counter_without_bypassing_gate`、`tests/scripts/test_collect_telemetry.py::test_collector_markdown_exposes_strategic_shift_decision`。
+

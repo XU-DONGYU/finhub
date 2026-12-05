@@ -13,8 +13,9 @@ on:
         options:
           - ''
           - 新手用户
-          - 高并发重度用户
           - 边界探索者
+          - 高并发重度用户
+          - 量化组合实战员
 
 permissions:
   contents: read
@@ -34,35 +35,50 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Select persona (rotate daily if not manually specified)
+      - name: Select persona and scenario tier (rotate daily if not manually specified)
         id: persona
         run: |
           INPUT_P="${{ inputs.persona }}"
           if [ -n "$INPUT_P" ]; then
-            echo "value=$INPUT_P" >> "$GITHUB_OUTPUT"
+            P="$INPUT_P"
           else
             DOW=$(date -u +%u)
             case "$DOW" in
-              1|4) echo "value=新手用户" >> "$GITHUB_OUTPUT" ;;
-              2|5) echo "value=高并发重度用户" >> "$GITHUB_OUTPUT" ;;
-              *)   echo "value=边界探索者" >> "$GITHUB_OUTPUT" ;;
+              1|5) P="新手用户" ;;
+              2)   P="边界探索者" ;;
+              3|6) P="高并发重度用户" ;;
+              *)   P="量化组合实战员" ;;
             esac
           fi
+          case "$P" in
+            新手用户)       TIER="L1" ;;
+            边界探索者)     TIER="L2" ;;
+            高并发重度用户) TIER="L3" ;;
+            量化组合实战员) TIER="L4" ;;
+            *)              TIER="L1" ;;
+          esac
+          echo "value=${P}" >> "$GITHUB_OUTPUT"
+          echo "tier=${TIER}" >> "$GITHUB_OUTPUT"
 
-      - name: Install package and run zero-source black-box realism test
+      - name: Install package and run zero-source 4-tier black-box checks
+        env:
+          PERSONA: ${{ steps.persona.outputs.value }}
+          TIER: ${{ steps.persona.outputs.tier }}
         run: |
-          mkdir -p /tmp/vu-sandbox/data
+          mkdir -p /tmp/vu-sandbox/empty-data /tmp/vu-sandbox/data
           cp docs/product/USER_GUIDE.md /tmp/vu-sandbox/USER_GUIDE.md
           cp .agents/prompts/virtual-user.md /tmp/vu-sandbox/prompt.md
           cp .agents/scripts/virtual_user_runner.py /tmp/vu-sandbox/runner.py
+          cp scripts/seed_offline_demo.py /tmp/vu-sandbox/seed_offline_demo.py
 
           python -m venv /tmp/vu-sandbox/venv
           /tmp/vu-sandbox/venv/bin/pip install --quiet .
 
-          # 离开源码目录，在零源码沙箱里构造离线真实仿真行情并按用户手册黑盒运行
+          # 先在仓库之外初始化演示数据与扩展标的缓存（85 个交易日 5m + 日线）
           cd /tmp/vu-sandbox
-          export FINHUB_DATA_DIR=/tmp/vu-sandbox/data
-          export FINHUB_INTRADAY_CACHE=/tmp/vu-sandbox/data/intraday.sqlite3
+          FINHUB_DATA_DIR=/tmp/vu-sandbox/data \
+          FINHUB_INTRADAY_CACHE=/tmp/vu-sandbox/data/intraday.sqlite3 \
+          /tmp/vu-sandbox/venv/bin/python /tmp/vu-sandbox/seed_offline_demo.py --force
 
           /tmp/vu-sandbox/venv/bin/python - <<'PY'
           import datetime as dt
@@ -70,26 +86,21 @@ jobs:
           import sqlite3
 
           db = sqlite3.connect("/tmp/vu-sandbox/data/intraday.sqlite3")
-          db.execute("""
-            CREATE TABLE IF NOT EXISTS bars (
-              code TEXT, frequency TEXT, adjustflag TEXT,
-              timestamp TEXT, trading_day TEXT,
-              open REAL, high REAL, low REAL, close REAL,
-              volume REAL, amount REAL,
-              PRIMARY KEY (code, frequency, adjustflag, timestamp)
-            )
-          """)
-
           start = dt.date(2026, 7, 1)
           days = []
           d = start
-          while len(days) < 80:
+          while len(days) < 85:
             if d.weekday() < 5:
               days.append(d)
             d += dt.timedelta(days=1)
 
           rows = []
-          for code, base, amp in [("sh.600000", 10.0, 0.45), ("sh.510300", 4.0, 0.16)]:
+          for code, base, amp in [
+            ("sh.600000", 10.0, 0.45),
+            ("sh.510300", 4.0, 0.16),
+            ("sz.300888", 22.0, 0.90),
+            ("sh.113050", 118.0, 2.40),
+          ]:
             for di, day in enumerate(days):
               day_str = day.strftime("%Y-%m-%d")
               d_open = round(base + amp * math.sin(di * 0.35), 3)
@@ -99,8 +110,6 @@ jobs:
               rows.append((code, "d", "2", day_str, day_str, d_open, d_high, d_low, d_close, 1_000_000.0, 10_000_000.0))
 
               for bi in range(48):
-                hh = 9 + (bi // 12) if bi < 24 else 13 + ((bi - 24) // 12)
-                mm = (bi % 12) * 5 + (30 if bi < 24 and (bi // 12) == 0 else 0)
                 if bi < 24:
                   t0 = dt.datetime(day.year, day.month, day.day, 9, 35) + dt.timedelta(minutes=5 * bi)
                   if t0.hour == 11 and t0.minute > 30 or t0.hour > 11:
@@ -118,42 +127,101 @@ jobs:
           PY
 
           {
-            echo "=== 1. CLI --help ==="
+            echo "=== 0. Scenario: ${PERSONA} (${TIER}) ==="
+            echo "=== 1. CLI --help & Empty Cold-Start Check ==="
             /tmp/vu-sandbox/venv/bin/python -m finhub.cli --help 2>&1 || true
-            echo "=== 2. CLI initdb ==="
+
+            FINHUB_DATA_DIR=/tmp/vu-sandbox/empty-data \
+            FINHUB_INTRADAY_CACHE=/tmp/vu-sandbox/empty-data/intraday.sqlite3 \
             /tmp/vu-sandbox/venv/bin/python -m finhub.cli initdb 2>&1 || true
 
-            echo "=== 3. Start web server & run realistic A-share / ETF checks ==="
+            FINHUB_DATA_DIR=/tmp/vu-sandbox/empty-data \
+            FINHUB_INTRADAY_CACHE=/tmp/vu-sandbox/empty-data/intraday.sqlite3 \
+            /tmp/vu-sandbox/venv/bin/python -m finhub.cli serve --host 127.0.0.1 --port 18201 > /tmp/vu-sandbox/empty_server.log 2>&1 &
+            EMPTY_PID=$!
+            sleep 3
+            echo "EMPTY GET /api/v1/health -> $(curl -s http://127.0.0.1:18201/api/v1/health | head -c 260)"
+            echo "EMPTY GET /api/v1/screener/items -> $(curl -s 'http://127.0.0.1:18201/api/v1/screener/items?asset=stock' | head -c 220)"
+            echo "EMPTY GET /api/v1/track/main-force -> $(curl -s http://127.0.0.1:18201/api/v1/track/main-force | head -c 220)"
+            echo "EMPTY GET /api/v1/overlap/indices -> $(curl -s http://127.0.0.1:18201/api/v1/overlap/indices | head -c 220)"
+            kill "$EMPTY_PID" 2>/dev/null || true
+            wait "$EMPTY_PID" 2>/dev/null || true
+
+            echo "=== 2. Seeded Offline Full-Stack Server Checks ==="
+            export FINHUB_DATA_DIR=/tmp/vu-sandbox/data
+            export FINHUB_INTRADAY_CACHE=/tmp/vu-sandbox/data/intraday.sqlite3
             /tmp/vu-sandbox/venv/bin/python -m finhub.cli serve --host 127.0.0.1 --port 18200 > /tmp/vu-sandbox/server.log 2>&1 &
             SRV_PID=$!
             sleep 3
+
             echo "GET /api/v1/health -> $(curl -s -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/health)"
-            echo "GET /api/v1/backtest5m/options -> $(curl -s -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/options | head -c 400)"
+            echo "GET /api/v1/backtest5m/options -> $(curl -s http://127.0.0.1:18200/api/v1/backtest5m/options | head -c 400)"
 
-            echo "=== 4. Stock 600000 5m backtest (check stamp_tax=0.05%, transfer_fee=0.001%, tick=0.01, T+1) ==="
-            curl -s -X POST -H 'Content-Type: application/json' \
-              -d '{"code":"600000","k":0.7,"fee":0.025,"min_fee":5.0,"slippage":0.0}' \
-              http://127.0.0.1:18200/api/v1/backtest5m/run | /tmp/vu-sandbox/venv/bin/python -c '
+            echo "=== 3. Baseline Realism Check: Stock 600000 vs ETF 510300 (fixed data envelope + slippage_pct) ==="
+            for CODE in 600000 510300; do
+              curl -s -X POST -H 'Content-Type: application/json' \
+                -d "{\"code\":\"${CODE}\",\"k\":0.7,\"fee\":0.025,\"min_fee\":5.0,\"slippage_pct\":0.0}" \
+                http://127.0.0.1:18200/api/v1/backtest5m/run | /tmp/vu-sandbox/venv/bin/python -c '
           import json, sys
           d = json.load(sys.stdin)
-          s = d.get("summary") or d
-          keys = ["ok","code","asset","return_pct","annual_pct","max_drawdown_pct","total_fees","buy_count","sell_count","rounds","tick_size","stamp_tax_rate","transfer_fee_pct","price_limit_pct","skipped_buys"]
-          print(json.dumps({k: s.get(k) for k in keys if k in s or k == "ok"}, ensure_ascii=False))
+          data = d.get("data") or {}
+          s = data.get("summary") or {}
+          r = data.get("resolved") or {}
+          ctx = data.get("context") or {}
+          out = {
+            "ok": d.get("ok"),
+            "code": ctx.get("code"),
+            "asset": r.get("asset"),
+            "total_return_pct": s.get("total_return_pct"),
+            "total_annual_pct": s.get("total_annual_pct"),
+            "max_drawdown_pct": s.get("max_drawdown_pct"),
+            "total_fees": s.get("total_fees"),
+            "buy_count": s.get("buy_count"),
+            "sell_count": s.get("sell_count"),
+            "trade_count": s.get("trade_count"),
+            "tick_size": r.get("tick_size"),
+            "stamp_tax_rate": r.get("stamp_tax_rate"),
+            "transfer_fee_pct": r.get("transfer_fee_pct"),
+            "price_limit_pct": r.get("price_limit_pct"),
+            "t_plus": r.get("t_plus"),
+            "lot_size": r.get("lot_size"),
+          }
+          print(json.dumps(out, ensure_ascii=False))
           ' 2>&1 || true
+            done
 
-            echo "=== 5. ETF 510300 5m backtest (check stamp_tax=0, transfer_fee=0, tick=0.001) ==="
-            curl -s -X POST -H 'Content-Type: application/json' \
-              -d '{"code":"510300","k":0.7,"fee":0.025,"min_fee":5.0,"slippage":0.0}' \
-              http://127.0.0.1:18200/api/v1/backtest5m/run | /tmp/vu-sandbox/venv/bin/python -c '
-          import json, sys
-          d = json.load(sys.stdin)
-          s = d.get("summary") or d
-          keys = ["ok","code","asset","return_pct","annual_pct","max_drawdown_pct","total_fees","buy_count","sell_count","rounds","tick_size","stamp_tax_rate","transfer_fee_pct","price_limit_pct","skipped_buys"]
-          print(json.dumps({k: s.get(k) for k in keys if k in s or k == "ok"}, ensure_ascii=False))
-          ' 2>&1 || true
-
-            echo "=== 6. Boundary: empty code ==="
-            echo "POST /api/v1/backtest5m/run (empty code) -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":""}' -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/run)"
+            if [ "${TIER}" = "L1" ]; then
+              echo "=== L1: Beginner Screener / Grid / Wiki Asset Checks ==="
+              echo "GET / -> HTTP $(curl -s -o /tmp/vu-sandbox/index.html -w '%{http_code}' http://127.0.0.1:18200/)"
+              echo "GET /static/js/pages/wiki.js -> HTTP $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18200/static/js/pages/wiki.js)"
+              echo "GET /api/v1/screener/items -> $(curl -s 'http://127.0.0.1:18200/api/v1/screener/items?asset=stock' | head -c 350)"
+              echo "POST /api/v1/grid/analyze -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":"600000","capital":100000}' http://127.0.0.1:18200/api/v1/grid/analyze | head -c 350)"
+            elif [ "${TIER}" = "L2" ]; then
+              echo "=== L2: Boundary & Cross-Asset Trade-Rules (ChiNext 300888, CB 113050, Invalid) ==="
+              for CODE in 600000 510300 300888 113050; do
+                echo "GET /trade-rules?code=${CODE} -> $(curl -s "http://127.0.0.1:18200/api/v1/backtest5m/trade-rules?code=${CODE}")"
+              done
+              echo "POST 113050 backtest -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":"113050","k":0.7,"fee":0.025,"min_fee":1.0,"slippage_pct":0.0}' http://127.0.0.1:18200/api/v1/backtest5m/run | head -c 400)"
+              echo "POST empty code -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":""}' -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/run)"
+              echo "POST invalid k=99 -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":"600000","k":99}' -w ' HTTP:%{http_code}' http://127.0.0.1:18200/api/v1/backtest5m/run)"
+            elif [ "${TIER}" = "L3" ]; then
+              echo "=== L3: Concurrent 4x /run, /plateau TPE & /report ==="
+              for C in 600000 510300 300888 113050; do
+                curl -s -o "/tmp/vu-sandbox/run_${C}.json" -w "4x /run ${C} HTTP:%{http_code} time:%{time_total}s\n" \
+                  -X POST -H 'Content-Type: application/json' \
+                  -d "{\"code\":\"${C}\",\"k\":0.7,\"slippage_pct\":0.0}" \
+                  http://127.0.0.1:18200/api/v1/backtest5m/run &
+              done
+              wait
+              echo "POST /backtest5m/plateau (TPE) -> $(curl -s -w ' HTTP:%{http_code} time:%{time_total}s' -X POST -H 'Content-Type: application/json' -d '{"code":"600000","window_days":28,"in_sample_ratio":0.7,"final_blind_days":10,"min_oos_days":10,"sampler":"tpe","n_trials":12}' http://127.0.0.1:18200/api/v1/backtest5m/plateau | head -c 450)"
+              echo "POST /backtest5m/report -> $(curl -s -w ' HTTP:%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"code":"600000","k":0.7,"engine":"auto"}' http://127.0.0.1:18200/api/v1/backtest5m/report | head -c 350)"
+            else
+              echo "=== L4: Quant Portfolio Workflow & Capability Gap Probe ==="
+              echo "GET /api/v1/screener/items -> $(curl -s 'http://127.0.0.1:18200/api/v1/screener/items?asset=stock' | head -c 300)"
+              echo "GET /api/v1/overlap/indices -> $(curl -s http://127.0.0.1:18200/api/v1/overlap/indices | head -c 300)"
+              echo "POST /api/v1/grid/analyze (low capital 15000 min_fee erosion) -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":"510300","capital":15000,"fee_pct":0.025,"min_fee":5.0}' http://127.0.0.1:18200/api/v1/grid/analyze | head -c 400)"
+              echo "POST /api/v1/backtest5m/run (510300 capital=15000 min_fee=5) -> $(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":"510300","capital":15000,"fee":0.025,"min_fee":5.0,"slippage_pct":0.0}' http://127.0.0.1:18200/api/v1/backtest5m/run | head -c 400)"
+            fi
 
             kill "$SRV_PID" 2>/dev/null || true
             wait "$SRV_PID" 2>/dev/null || true
@@ -165,6 +233,7 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PERSONA: ${{ steps.persona.outputs.value }}
+          TIER: ${{ steps.persona.outputs.tier }}
           REPO: ${{ github.repository }}
         run: |
           python3 /tmp/vu-sandbox/runner.py \
@@ -172,6 +241,7 @@ jobs:
             --guide-file /tmp/vu-sandbox/USER_GUIDE.md \
             --smoke-log /tmp/vu-sandbox/smoke.log \
             --persona "${PERSONA}" \
+            --scenario-tier "${TIER}" \
             --repo "${REPO}" \
             --out-file /tmp/vu-sandbox/feedback.json
           if [ -s /tmp/vu-sandbox/feedback.json ]; then
