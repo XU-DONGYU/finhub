@@ -190,6 +190,43 @@ def test_open_ro_connection_rejects_writes(tmp_path: Path) -> None:
         conn.close()
 
 
+def test_collect_telemetry_wal_mode_db_does_not_create_sidecars(tmp_path: Path) -> None:
+    """WAL 模式库正常关闭后无 ``-wal``/``-shm``，采样不得把它们重新创建出来。"""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    db_path = data_dir / "finhub.db"
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(
+        """
+        CREATE TABLE instrument (id INTEGER PRIMARY KEY, code TEXT);
+        INSERT INTO instrument VALUES (1, '600000');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    wal = Path(f"{db_path}-wal")
+    shm = Path(f"{db_path}-shm")
+    assert not wal.exists() and not shm.exists(), "前置条件：WAL 库关闭后不应残留附属文件"
+
+    proc = _run_collector(
+        "--repo-root",
+        str(ROOT),
+        "--data-dir",
+        str(data_dir),
+        "--skip-bench",
+        "--json",
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["runtime_db"]["finhub_db"]["status"] == "ok"
+    assert payload["runtime_db"]["finhub_db"]["counts"]["instrument"] == 1
+    assert not wal.exists(), "只读遥测不得为 WAL 库重新创建 -wal"
+    assert not shm.exists(), "只读遥测不得为 WAL 库重新创建 -shm"
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [

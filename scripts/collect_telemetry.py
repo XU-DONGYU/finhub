@@ -170,8 +170,18 @@ def collect_engine_benchmark(repo_root: Path, *, trials: int = 12, days: int = 6
 
 
 def _open_ro(path: Path) -> sqlite3.Connection:
+    """以只读 URI 打开 SQLite，且不对目标库产生任何附属文件。
+
+    ``mode=ro`` 本身不会写主库，但若目标库是 WAL 模式且 ``-wal``/``-shm``
+    已被正常关闭清理，SQLite 仍会为只读连接重新创建这两个附属文件。遥测是
+    旁路采样，不能反向影响被测服务，因此无附属文件时追加 ``immutable=1``；
+    若服务仍在运行、附属文件已存在，则继续用 ``mode=ro`` 以读取最新已提交
+    数据（此时不会新增文件）。
+    """
     resolved = path.expanduser().resolve()
-    return sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True, timeout=5)
+    sidecars = (Path(f"{resolved}-wal"), Path(f"{resolved}-shm"))
+    suffix = "mode=ro" if any(item.exists() for item in sidecars) else "mode=ro&immutable=1"
+    return sqlite3.connect(f"{resolved.as_uri()}?{suffix}", uri=True, timeout=5)
 
 
 def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
