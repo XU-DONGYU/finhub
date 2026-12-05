@@ -235,6 +235,10 @@ Dev 需将下表完整录入 `wiki.js` 的 `GLOSSARY` 数据源，支持搜索�
 
 ## 4. 验收标准（供 `tests/test_wiki_page.py` 与 QA 核对）
 
+> 实现落点：`src/finhub/web/static/js/pages/wiki.js`；静态守卫见
+> `tests/test_wiki_page.py::test_six_logical_sections_and_three_self_drawn_svgs` 与
+> `tests/frontend/test_wiki_page.py::test_term_and_section_query_params_are_honored`。
+
 1. `index.html` 主导航存在 `href="#/wiki"` 且 `main.js` 已注册 `wiki` 路由；`tests/test_web_assets.py` 的 `ROUTES` 与 `NAV_ROUTES` 同步更新并通过。
 2. `wiki.js` 零外链 URL、零 CDN、零内联事件（通过 `test_web_assets.py` 全部静态守卫）。
 3. 页面完整渲染 6 大逻辑章节、至少 3 幅内置 `<svg>` 原理简图、所有核心维度指标与公式、以及上述专有名词/缩写词典（支持搜索框与模块筛选交互，支持 `#/wiki?term=...` 定位）。

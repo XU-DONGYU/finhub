@@ -45,8 +45,12 @@
 
 ## Sprint 5 (网格百科与全站口径校准)
 - [x] 完成全站维度、指标、公式与文案交叉验证并输出《网格百科产品规格书》（证据：`docs/product/WIKI_SPEC.md`、`docs/product/CROSS_VALIDATION_AND_IDEAS.md`）
-- [ ] 新增 `#/wiki`「网格百科」页面：逻辑体系、维度指标公式图解与全站专有名词检索表（#126）
-- [ ] 修复交叉验证发现的筛选文案与上市天数口径错误（`screen_rules.py` 与 `screener.js`，#127）
+- [x] 新增 `#/wiki`「网格百科」页面：逻辑体系、维度指标公式图解与全站专有名词检索表（#126）；
+  证据：`tests/test_wiki_page.py::test_six_logical_sections_and_three_self_drawn_svgs`、
+  `tests/frontend/test_wiki_page.py::test_term_and_section_query_params_are_honored`
+- [x] 修复交叉验证发现的筛选文案与上市天数口径错误（`screen_rules.py` 与 `screener.js`，#127）；
+  证据：`tests/test_wiki_page.py::test_screener_tooltips_match_source_calculations`、
+  `tests/test_screen_rules.py::test_etf_listing_detail_shows_one_year`
 
 ### 候选演进池（来自全站交叉验证）
 - 百科与工作台双向联动：各页面 `ⓘ` 提示点击直达 `#/wiki?term=<key>`
@@ -55,7 +59,7 @@
 - 多标的低重叠 ETF 组合联合回测（打通 `#/overlap` 与 `#/grid`）
 - `#/grid` 总结看板底仓格数与资金估算精确等比化
 
-## Sprint 5 (离线冷启动与空态真实性)
+## Sprint 6 (离线冷启动与空态真实性)
 - [x] `weekly-notify` 空库下数据源状态区分「尚未同步」与「全部正常」（父单 #98，子单 #107，PR #110）；
   证据：`tests/test_weekly_notify_empty_db.py::test_empty_initdb_source_status_not_normal`、
   `tests/test_weekly_notify_empty_db.py::test_initialized_healthy_sources_show_all_normal`、
@@ -66,7 +70,7 @@
   `tests/scripts/test_seed_offline_demo.py::test_seeded_intraday_supports_5m_backtest_run`、
   `tests/scripts/test_seed_offline_demo.py::test_seeded_intraday_supports_verify_concurrency`
 
-## Sprint 6 (金融真实性与空态一致性深化)
+## Sprint 7 (金融真实性与空态一致性深化)
 - [ ] `backtest5m` 参数高原与 TPE 寻优补齐标的 `lot_size`（可转债 10 张/手）、`t_plus`（可转债 T+0）与 `auto_base_from_price` 透传，并对齐 `11xxxx`/`92xxxx` 裸代码归一化口径（#119）；
   基线：`tests/test_backtest5m_rules.py::test_cb_t_plus_0_and_lot_size_10`、`tests/test_backtest5m_service.py::test_plateau_structure_and_no_lookahead_windows`（新增测试落点见 Issue #119）
 - [ ] `#/overlap` 空库返回 `has_sync: false` 结构化空态并引导前往 `#/ops`，区分「尚未同步指数重叠数据」与真实接口异常（#120）；

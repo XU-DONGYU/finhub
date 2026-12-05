@@ -147,6 +147,32 @@ def test_short_listing_detail_still_reports_threshold_years(asset):
     assert check["detail"] == "要求 ≥ 365 天（1 年）"
 
 
+def test_etf_listing_365_and_stock_730_boundaries():
+    """ETF 上市门槛是 365 天（1 年），不是股票的 730 天（2 年）。"""
+    today = _dt.date.today()
+
+    def listing(days: int) -> str:
+        return (today - _dt.timedelta(days=days)).isoformat()
+
+    etf = _stock_item(asset="etf", code="510300", name="沪深300ETF", avg_amount=2.0e8)
+    assert rules.evaluate_pool("etf", [dict(etf, listing_date=listing(365))])[0]["passed"] is True
+    etf_failed = rules.evaluate_pool("etf", [dict(etf, listing_date=listing(364))])[0]
+    assert etf_failed["passed"] is False
+    assert any("上市满期" in reason for reason in etf_failed["fail_reasons"])
+
+    assert rules.evaluate_pool("stock", [_stock_item(listing_date=listing(730))])[0]["passed"] is True
+    stock_failed = rules.evaluate_pool("stock", [_stock_item(listing_date=listing(729))])[0]
+    assert stock_failed["passed"] is False
+    assert any("上市满期" in reason for reason in stock_failed["fail_reasons"])
+
+
+def test_listing_threshold_detail_supports_non_integer_years():
+    """非整年阈值也要动态换算，不能只特判 365/730。"""
+    assert rules._listing_threshold_detail(365) == "要求 ≥ 365 天（1 年）"
+    assert rules._listing_threshold_detail(730) == "要求 ≥ 730 天（2 年）"
+    assert rules._listing_threshold_detail(548) == "要求 ≥ 548 天（约 1.5 年）"
+
+
 def test_stock_fails_st_name():
     assert rules.evaluate_pool("stock", [_stock_item(name="*ST测试")])[0]["passed"] is False
     assert rules.evaluate_pool("stock", [_stock_item(name="退市整理")])[0]["passed"] is False

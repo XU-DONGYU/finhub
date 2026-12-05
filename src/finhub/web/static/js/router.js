@@ -12,6 +12,7 @@ const ROUTE_TITLES = {
   grid: '网格分析',
   track: '主力追踪',
   overlap: 'ETF 重叠',
+  wiki: '网格百科',
   backtest: '5分钟回测',
   ops: '数据与任务',
 };

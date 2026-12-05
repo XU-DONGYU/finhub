@@ -314,7 +314,8 @@ finhub/
 
 ## 7. 前端
 
-- `/hub/` 单页应用，Hash 路由：`#/overview`、`#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`。
+- `/hub/` 单页应用，Hash 路由共 8 个：`#/overview`、`#/screener`、`#/grid`、`#/backtest`（兼容入口，挂载网格分析的 5 分钟回测）、`#/track`、`#/overlap`、`#/wiki`、`#/ops`。顶栏主导航为 7 项（不含兼容入口），顺序为总览 → 网格筛选 → 网格分析 → 主力追踪 → ETF 重叠 → 网格百科 → 数据与任务。
+- `/wiki` 是**纯前端只读知识页**：`src/finhub/web/static/js/pages/wiki.js` 内置 6 章正文、3 幅自绘 SVG 与 `GLOSSARY` 术语表，不请求 `/api/v1/*`，也不依赖 MathJax/KaTeX。术语表支持关键词搜索、模块 chips、`#/wiki?term=<id>` 精准定位与 `#/wiki?section=<id>` 章节定位。页面阈值必须与 `core/screen_rules.py`、`core/screen_config.py`、`core/metrics_canonical.py`、`backtest5m/metrics.py` 及 `backtest5m/router.py` 的默认值一致；`tests/test_wiki_page.py` 对这些口径做静态守卫，修改源码阈值时须同步更新百科与规格书。
 - 原生 ES Modules，无构建、无 CDN、无内联事件；SVG 自绘图表。
 - 所有页面共享：顶部导航、数据日期条、加载骨架、错误提示、空状态。空态引导与错误态
   严格分离：筛选页用 `has_run`、主力追踪页与 ETF 重叠页用 `has_sync`；空库提示
@@ -391,7 +392,7 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
   （需 `pip install rqalpha` + `rqalpha download-bundle --confirm`）；
   对齐清单见 [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)。
 - 旧 screener 5,324 只股票可迁移并复现四类资产通过数；单票分析在固定夹具上复现旧指标。
-- 页面可打开六个页签；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据。
+- 页面可打开七个主导航页签；筛选分页/排序/搜索/详情可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据；`#/wiki` 六章正文、3 幅 SVG 与术语搜索/`?term=` 定位可用。
 - 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
 - 安全：无密钥入库/入前端；写接口需登录 + CSRF；SQL 注入与路径穿越测试通过。
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、
