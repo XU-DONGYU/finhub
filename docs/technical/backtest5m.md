@@ -74,7 +74,10 @@ CREATE TABLE bars (
 ### 2.3 代码归一化
 
 支持 `600000`、`sh600000`、`SH.600000`、`600000.SH`、`sz000001` 等写法，
-统一为 `sh.600000` / `sz.000001`。当前缓存只覆盖沪深股票，`bj` 代码会明确报错。
+统一为 `sh.600000` / `sz.000001`。裸代码号段与 `service._canonical_trade_rule_code`
+共用同一套规则：`11xxxx` 归沪市可转债（`sh.113050`）、`12xxxx` 归深市可转债
+（`sz.128001`）、`92xxxx` 归北交所（`bj.920001`）。当前 5 分钟缓存只覆盖沪深，
+`bj` 代码会明确抛 `CodeFormatError`，不会悄悄落到其他市场。
 
 ### 2.4 当前缓存覆盖（重要限制）
 
@@ -126,7 +129,8 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 - 固定锚定：锚定价 = 窗口前最后一个日线收盘价，回测期间不重新锚定；
 - 间距：`gap = max(k × ATR14%, 往返成本 + 双边滑点 + 缓冲)`，上限 8%
   （成本门槛更高时以成本门槛为准）；
-- 等比档位，最高档不买入；每格 100 股整数倍；
+- 等比档位，最高档不买入；每格数量按标的 `lot_size` 取整（股票/ETF 100 股/手，
+  可转债 10 张/手，见 `_instrument_trade_rules`）；
 - 每格资金 = 总资金 / 可买档位数；资金不足一手时自动拉宽间距并标记
   `capital_constrained`。
 
@@ -136,7 +140,8 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 
 - 路径近似：开盘 → 最低/最高 → 最高/最低 → 收盘（按阳线/阴线决定中间顺序）；
 - 跳空：开盘价已穿越的档位按开盘价成交，不假设能在中间价成交；
-- T+1：按 `trading_day` 判断，当日买入仓位当日不可卖；
+- T+0/T+1：按标的 `t_plus` 与 `trading_day` 判断；股票/ETF 为 T+1（当日买入不可卖），
+  可转债为 T+0（当日买入可当日卖出）；
 - 涨跌停：`price_limit_pct`（未指定/null=按标的自动，0=关闭）> 0 时，若某根 bar 高开低收完全走平
   （`high == low`）且相对**前一交易日收盘**涨跌幅达到阈值，视为一字板锁死，该 bar 不撮合，
   计入 `limit_locked_bars` / `limit_locked_days`；未指定时按标的代码自动取阈值：
@@ -148,7 +153,9 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 - 佣金：`max(金额 × fee%, min_fee)`；卖出另计印花税 `0.05%`（2023-08-28 后税率）；
 - 滑点：买入 `成交价 × (1 + slippage%)`，卖出 `× (1 - slippage%)`，双边；
 - 破网止损：价格跌破 `lower × (1 - stop_loss%)` 时清仓并停止新交易；
-  当日买入仓位受 T+1 限制，后续交易日按开盘价继续清仓；
+  当日买入仓位受 T+1 限制，后续交易日按开盘价继续清仓（可转债 T+0 不受此限制）；
+- `auto_base_position=True` 时按当前价格自动建立底仓；单次回测、参数高原的
+  样本内/样本外/盲测与参数搜索的样本内/样本外使用同一口径；
 - `max_positions > 0` 时限制同时持仓格数；
 - 权益曲线每个 bar 记录一次；不变量：
   - `cash + holdings == capital + net_profit`
@@ -194,6 +201,13 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 | `n_trials` | 24 | TPE 每个窗口的回测预算（仅 `sampler=tpe` 生效） |
 | `seed` | 42 | TPE 随机种子（同 seed 结果可复现） |
 | `startup_trials` | 8 | TPE 先随机探索的 trial 数 |
+
+所有阶段（样本内 `grid_for` / TPE `evaluate_candidate`、样本外 `oos_grid`、
+最终 `_blind_test`）都透传同一份标的交易规则：`lot_size`、`t_plus`、
+`stamp_tax_rate`、`transfer_fee_pct`、`tick_size`，以及
+`auto_base_from_price=config["auto_base_position"]`。因此可转债在样本内、样本外与
+盲测均按 10 张/手、T+0 建格与撮合，不会出现 IS 按 100 股/T+1、OOS 按 10 张/T+0
+的口径分裂；股票/ETF 仍保持 100 股/手与 T+1。
 
 流程（`sampler=grid`，穷举；非默认）：
 

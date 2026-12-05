@@ -608,12 +608,7 @@ def _canonical_trade_rule_code(code: str) -> str:
     digits = match.group("digits")
     prefix = match.group("prefix1") or match.group("prefix2")
     if prefix is None:
-        if digits.startswith(("4", "8", "92")):
-            prefix = "bj"
-        elif digits.startswith(("6", "5", "9")):
-            prefix = "sh"
-        else:
-            prefix = "sz"
+        prefix = data.infer_bare_prefix(digits)
     return f"{prefix}.{digits}"
 
 
@@ -1053,6 +1048,8 @@ def _blind_test(
         "stamp_tax_rate": engine.STAMP_TAX,
         "transfer_fee_pct": 0.0,
         "tick_size": 0.001,
+        "lot_size": grid.LOT_SIZE,
+        "t_plus": 1,
     }
     daily_context = _daily_before(daily, blind_days[0])
     if len(daily_context) < DAILY_CONTEXT_MIN:
@@ -1068,6 +1065,7 @@ def _blind_test(
             stamp_tax_rate=trade_rules["stamp_tax_rate"],
             transfer_fee_pct=trade_rules["transfer_fee_pct"],
             tick_size=trade_rules["tick_size"],
+            lot_size=trade_rules["lot_size"],
             lower_override=config.get("lower"),
             upper_override=config.get("upper"),
             single_lot=config.get("single_lot", False),
@@ -1185,6 +1183,7 @@ def run_plateau(
                     stamp_tax_rate=trade_rules["stamp_tax_rate"],
                     transfer_fee_pct=trade_rules["transfer_fee_pct"],
                     tick_size=trade_rules["tick_size"],
+                    lot_size=trade_rules["lot_size"],
                     lower_override=config.get("lower"),
                     upper_override=config.get("upper"),
                     single_lot=config.get("single_lot", False),
@@ -1225,6 +1224,7 @@ def run_plateau(
                     price_limit_pct=config["price_limit_pct"],
                     stamp_tax_rate=trade_rules["stamp_tax_rate"],
                     transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                    t_plus=trade_rules["t_plus"],
                     record_trades=False,
                     daily_equity_only=True,
                     auto_base_from_price=config.get("auto_base_position", False),
@@ -1280,8 +1280,10 @@ def run_plateau(
                         price_limit_pct=config["price_limit_pct"],
                         stamp_tax_rate=trade_rules["stamp_tax_rate"],
                         transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                        t_plus=trade_rules["t_plus"],
                         record_trades=False,
                         daily_equity_only=True,
+                        auto_base_from_price=config.get("auto_base_position", False),
                     )
                     fold_metric = metrics.compute_metrics(backtest, float(grid_dict["capital"]))
                     fold_metrics[(k, stop)] = fold_metric
@@ -1319,6 +1321,7 @@ def run_plateau(
                 stamp_tax_rate=trade_rules["stamp_tax_rate"],
                 transfer_fee_pct=trade_rules["transfer_fee_pct"],
                 tick_size=trade_rules["tick_size"],
+                lot_size=trade_rules["lot_size"],
                 lower_override=config.get("lower"),
                 upper_override=config.get("upper"),
                 single_lot=config.get("single_lot", False),
@@ -1347,6 +1350,7 @@ def run_plateau(
             price_limit_pct=config["price_limit_pct"],
             stamp_tax_rate=trade_rules["stamp_tax_rate"],
             transfer_fee_pct=trade_rules["transfer_fee_pct"],
+            t_plus=trade_rules["t_plus"],
             auto_base_from_price=config.get("auto_base_position", False),
         )
         oos_metric = metrics.compute_metrics(oos_backtest, float(oos_grid["capital"]))
@@ -1654,6 +1658,7 @@ def run_optimize(
                 stamp_tax_rate=trade_rules["stamp_tax_rate"],
                 transfer_fee_pct=trade_rules["transfer_fee_pct"],
                 tick_size=trade_rules["tick_size"],
+                lot_size=trade_rules["lot_size"],
                 lower_override=config.get("lower"),
                 upper_override=config.get("upper"),
                 single_lot=config.get("single_lot", False),
@@ -1677,6 +1682,7 @@ def run_optimize(
             price_limit_pct=config["price_limit_pct"],
             stamp_tax_rate=trade_rules["stamp_tax_rate"],
             transfer_fee_pct=trade_rules["transfer_fee_pct"],
+            t_plus=trade_rules["t_plus"],
             record_trades=False,
             daily_equity_only=True,
             auto_base_from_price=config.get("auto_base_position", False),

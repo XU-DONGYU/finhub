@@ -76,6 +76,20 @@ def cache_path() -> Path:
     return root_candidate
 
 
+def infer_bare_prefix(digits: str) -> str:
+    """按 6 位裸代码号段推断交易所前缀（与 service 交易规则解析共用）。
+
+    - ``4/8/92`` → ``bj``（北交所；``92`` 是 2024 年后的新号段）；
+    - ``5/6/9/11/7`` → ``sh``（沪市股票/ETF、沪市可转债、新股配售）；
+    - 其余（``0/1/2/3``、``12`` 深市可转债、``15/16`` 深市 ETF）→ ``sz``。
+    """
+    if digits.startswith(("4", "8", "92")):
+        return "bj"
+    if digits.startswith(("6", "5", "9", "11", "7")):
+        return "sh"
+    return "sz"
+
+
 def normalize_code(code: str | int) -> str:
     """把 ``600000`` / ``sh600000`` / ``sh.600000`` / ``600000.SH`` 归一为 ``sh.600000``。"""
     text = str(code or "").strip().lower()
@@ -87,14 +101,7 @@ def normalize_code(code: str | int) -> str:
     prefix = match.group("prefix1") or match.group("prefix2")
     digits = match.group("digits")
     if prefix is None:
-        if digits[0] in "659":
-            prefix = "sh"
-        elif digits[0] in "0123":
-            prefix = "sz"
-        elif digits[0] in "48":
-            prefix = "bj"
-        else:  # 例如 7xxxxx 新股/配股，按沪市兜底
-            prefix = "sh"
+        prefix = infer_bare_prefix(digits)
     if prefix == "bj":
         # 当前 BaoStock 缓存只有沪深；显式报错而不是悄悄落到别的市场
         raise CodeFormatError("当前 5 分钟缓存只覆盖沪深股票（sh/sz），不支持 bj 代码")
