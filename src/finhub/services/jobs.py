@@ -153,9 +153,11 @@ def run_job(job_id: int, name: str, *, repos: Repos, db, settings: Settings) -> 
             result = screening.run_screen(repos, trigger=f"job:{job_id}")
             result["live_bars"] = live
         elif name == "track":
+            track_data = tracking.sync_track_data(repos)
             weights_res = tracking.sync_overlap_weights(repos)
             result = tracking.rebuild_all(repos)
             if isinstance(result, dict):
+                result["track_data"] = track_data
                 result["overlap_weights"] = weights_res
         elif name == "overlap":
             weights_res = tracking.sync_overlap_weights(repos)

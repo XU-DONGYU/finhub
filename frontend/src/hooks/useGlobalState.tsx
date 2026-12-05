@@ -75,86 +75,12 @@ export function GlobalStateProvider({ children }: Readonly<GlobalStateProviderPr
       }
     }
 
-    async function seedDates() {
-      const filled = { market: false, screen: false, track: false, overlap: false };
-      const screenTask = api
-        .screenerAssets({ timeoutMs: 15000 })
-        .then(({ data }) => {
-          if (!cancelled && data && data.as_of) {
-            setGlobalDates({ screen: String(data.as_of) });
-            filled.screen = true;
-          }
-        })
-        .catch(() => {});
-
-      const overviewTask = api
-        .overview({ timeoutMs: 12000 })
-        .then(({ data }) => {
-          if (cancelled || !data || typeof data !== 'object') return;
-          const m = (data.market && typeof data.market === 'object' ? data.market : {}) as Record<string, unknown>;
-          const sc = (data.screener && typeof data.screener === 'object' ? data.screener : {}) as Record<string, unknown>;
-          const tr = (data.track && typeof data.track === 'object' ? data.track : {}) as Record<string, unknown>;
-          const ov = (data.overlap && typeof data.overlap === 'object' ? data.overlap : {}) as Record<string, unknown>;
-          const next: Partial<GlobalDates> = {
-            market: (m.as_of || m.date || m.trade_date || null) as string | null,
-            screen: (sc.as_of || sc.date || null) as string | null,
-            track: (tr.flow_date || tr.date || tr.trade_date || null) as string | null,
-            overlap: (ov.weight_date || ov.date || ov.as_of || null) as string | null,
-          };
-          setGlobalDates(next);
-          if (next.market) filled.market = true;
-          if (next.screen) filled.screen = true;
-          if (next.track) filled.track = true;
-          if (next.overlap) filled.overlap = true;
-          if (Array.isArray(data.sources)) {
-            setStale(data.sources.some((s: unknown) => !!s && typeof s === 'object' && !!(s as { stale?: boolean }).stale));
-          }
-        })
-        .catch(() => {});
-
-      await Promise.allSettled([screenTask, overviewTask]);
-      if (cancelled) return;
-      const pending: Promise<void>[] = [];
-      if (!filled.screen) {
-        pending.push(
-          api
-            .screenerAssets({ timeoutMs: 15000 })
-            .then(({ data }) => {
-              if (!cancelled && data && data.as_of) setGlobalDates({ screen: String(data.as_of) });
-            })
-            .catch(() => {}),
-        );
-      }
-      if (!filled.overlap) {
-        pending.push(
-          api
-            .overlapIndices({ timeoutMs: 15000 })
-            .then(({ data }) => {
-              if (!cancelled && data && data.weight_date) setGlobalDates({ overlap: String(data.weight_date) });
-            })
-            .catch(() => {}),
-        );
-      }
-      if (!filled.track) {
-        pending.push(
-          api
-            .etfFlow({}, { timeoutMs: 20000 })
-            .then(({ data }) => {
-              if (!cancelled && data && data.date) setGlobalDates({ track: String(data.date) });
-            })
-            .catch(() => {}),
-        );
-      }
-      if (pending.length) await Promise.allSettled(pending);
-    }
-
     checkHealth();
-    seedDates();
 
     return () => {
       cancelled = true;
     };
-  }, [setGlobalDates]);
+  }, []);
 
   const value = useMemo(
     () => ({ dates, stale, service, setGlobalDates, setStaleFlag }),

@@ -55,7 +55,8 @@ def test_main_force_payload_service(tmp_path, monkeypatch):
     monkeypatch.setenv("FINHUB_HOME", str(tmp_path))
     from finhub.config import get_settings
     get_settings.cache_clear()
-    from finhub.api.deps import get_db, get_repos
+    from finhub.api.deps import get_db, get_repos, reset_state
+    reset_state()
     from finhub.services import tracking
 
     db = get_db()

@@ -59,6 +59,10 @@ def test_sync_track_syncs_overlap_weights_then_rebuilds_all(wired, monkeypatch, 
     _, repos = wired
     calls: list = []
 
+    def fake_track_data(repos_arg):
+        calls.append(("track_data", repos_arg))
+        return {"shares": 12, "navs": 20, "closes": 20}
+
     def fake_weights(repos_arg):
         calls.append(("weights", repos_arg))
         return {"updated": ["000300"], "count": 1}
@@ -67,14 +71,16 @@ def test_sync_track_syncs_overlap_weights_then_rebuilds_all(wired, monkeypatch, 
         calls.append(("rebuild_all", repos_arg))
         return {"flow": {"rows": 4}, "overlap": {"pairs": 2}}
 
+    monkeypatch.setattr(cli.tracking, "sync_track_data", fake_track_data)
     monkeypatch.setattr(cli.tracking, "sync_overlap_weights", fake_weights)
     monkeypatch.setattr(cli.tracking, "rebuild_all", fake_rebuild)
 
     assert cli.main(["sync", "track"]) == 0
     payload = _stdout_json(capsys)
     assert payload["flow"]["rows"] == 4
+    assert payload["track_data"]["shares"] == 12
     assert payload["overlap_weights"]["count"] == 1
-    assert calls == [("weights", repos), ("rebuild_all", repos)]
+    assert calls == [("track_data", repos), ("weights", repos), ("rebuild_all", repos)]
 
 
 def test_sync_overlap_rebuilds_only_overlap(wired, monkeypatch, capsys):
