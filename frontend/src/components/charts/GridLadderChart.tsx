@@ -110,7 +110,7 @@ export function GridLadderChart({
               formatter: (isEdge ? (idx === 0 ? '下轨 ' : '上轨 ') : '') + lvl.toFixed(digits),
               color: p.accent,
               fontSize: 10,
-              fontFamily: 'JetBrains Mono, monospace',
+              fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
             },
           });
         });
@@ -132,7 +132,7 @@ export function GridLadderChart({
               color: p.up,
               fontWeight: 'bold',
               fontSize: 11,
-              fontFamily: 'JetBrains Mono, monospace',
+              fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
             },
           });
         }
@@ -146,7 +146,7 @@ export function GridLadderChart({
               formatter: '止损 ' + stopLossPrice.toFixed(digits),
               color: p.down,
               fontSize: 10,
-              fontFamily: 'JetBrains Mono, monospace',
+              fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
             },
           });
         }
@@ -158,13 +158,13 @@ export function GridLadderChart({
             trigger: 'axis',
             backgroundColor: p.tooltipBg,
             borderColor: p.border,
-            textStyle: { color: p.text, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+            textStyle: { color: p.text, fontSize: 12, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
           },
           xAxis: {
             type: 'category',
             data: bars.map((b) => b.date),
             axisLine: { lineStyle: { color: p.border } },
-            axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' },
+            axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
           },
           yAxis: {
             type: 'value',
@@ -174,7 +174,7 @@ export function GridLadderChart({
             axisLabel: {
               color: p.text3,
               fontSize: 11,
-              fontFamily: 'JetBrains Mono, monospace',
+              fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
               formatter: (v: number) => v.toFixed(digits),
             },
           },
@@ -206,7 +206,7 @@ export function GridLadderChart({
           trigger: 'axis',
           backgroundColor: p.tooltipBg,
           borderColor: p.border,
-          textStyle: { color: p.text, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+          textStyle: { color: p.text, fontSize: 12, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
         },
         xAxis: {
           type: 'category',
@@ -221,7 +221,7 @@ export function GridLadderChart({
           axisLabel: {
             color: p.text3,
             fontSize: 11,
-            fontFamily: 'JetBrains Mono, monospace',
+            fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
             formatter: (v: number) => v.toFixed(digits),
           },
         },
@@ -242,7 +242,7 @@ export function GridLadderChart({
                     {
                       yAxis: currentPrice,
                       lineStyle: { color: p.up, width: 2 },
-                      label: { formatter: '现价 ' + currentPrice.toFixed(digits), color: p.up, fontFamily: 'JetBrains Mono, monospace' },
+                      label: { formatter: '现价 ' + currentPrice.toFixed(digits), color: p.up, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
                     },
                   ],
                 }

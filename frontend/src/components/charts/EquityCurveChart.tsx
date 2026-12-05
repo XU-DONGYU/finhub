@@ -54,7 +54,7 @@ export function EquityCurveChart({
           trigger: 'axis',
           backgroundColor: p.tooltipBg,
           borderColor: p.border,
-          textStyle: { color: p.text, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+          textStyle: { color: p.text, fontSize: 12, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
         },
         legend: {
           top: 0,
@@ -66,7 +66,7 @@ export function EquityCurveChart({
           type: 'category',
           data: daily.map((d) => d.day),
           axisLine: { lineStyle: { color: p.border } },
-          axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' },
+          axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
         },
         yAxis: [
           {
@@ -78,7 +78,7 @@ export function EquityCurveChart({
             axisLabel: {
               color: p.text3,
               fontSize: 11,
-              fontFamily: 'JetBrains Mono, monospace',
+              fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
               formatter: (v: number) => (Math.abs(v) >= 1e4 ? (v / 1e4).toFixed(1) + '万' : v.toFixed(0)),
             },
           },
@@ -93,7 +93,7 @@ export function EquityCurveChart({
                   axisLabel: {
                     color: p.text3,
                     fontSize: 11,
-                    fontFamily: 'JetBrains Mono, monospace',
+                    fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
                     formatter: (v: number) => v.toFixed(digits),
                   },
                 },

@@ -122,14 +122,14 @@ export function MainForceTrendChart({
           trigger: 'axis',
           backgroundColor: p.tooltipBg,
           borderColor: p.border,
-          textStyle: { color: p.text, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+          textStyle: { color: p.text, fontSize: 12, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
         },
         legend: { top: 0, left: 0, type: 'scroll', textStyle: { color: p.text2, fontSize: 11 } },
         xAxis: {
           type: 'category',
           data: [...dates],
           axisLine: { lineStyle: { color: p.border } },
-          axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' },
+          axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
         },
         yAxis: [
           {
@@ -137,7 +137,7 @@ export function MainForceTrendChart({
             name: '亿元',
             nameTextStyle: { color: p.text3, fontSize: 11 },
             splitLine: { lineStyle: { color: p.border, type: 'dashed' } },
-            axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' },
+            axisLabel: { color: p.text3, fontSize: 11, fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif' },
           },
           ...(benchPct
             ? [
@@ -149,7 +149,7 @@ export function MainForceTrendChart({
                   axisLabel: {
                     color: p.text3,
                     fontSize: 11,
-                    fontFamily: 'JetBrains Mono, monospace',
+                    fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei UI", sans-serif',
                     formatter: (v: number) => (v > 0 ? '+' : '') + v.toFixed(1) + '%',
                   },
                 },

@@ -105,11 +105,11 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
     return (
       <div className="flex h-full flex-col justify-between">
         <div>
-          <div className={`flex items-center border-b border-border h-11 px-3 ${compact ? 'justify-center' : 'justify-between'}`}>
+          <div className={`flex items-center border-b border-border h-11 px-2.5 ${compact ? 'justify-center' : 'justify-between'}`}>
             <Link
               to="/overview"
               aria-label="FinHub 总览"
-              className="flex items-center gap-2.5 text-ink hover:no-underline min-w-0"
+              className="flex items-center gap-2 text-ink hover:no-underline min-w-0"
             >
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-accent text-white">
                 <svg viewBox="0 0 28 28" width="16" height="16" focusable="false" aria-hidden="true">
@@ -136,7 +136,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             )}
           </div>
 
-          <nav id="main-nav" aria-label="主导航" className="p-2 space-y-1">
+          <nav id="main-nav" aria-label="主导航" className="p-2 space-y-0.5">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const isActive = activeRoute === item.key;
@@ -147,7 +147,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                   data-route={item.key}
                   aria-current={isActive ? 'page' : undefined}
                   title={compact ? item.label : undefined}
-                  className={`flex items-center gap-2.5 rounded-[7px] px-2.5 py-2 text-[13px] font-medium transition-colors hover:no-underline ${
+                  className={`flex items-center gap-2 rounded-[7px] px-2.5 py-2 text-[13px] font-medium transition-colors hover:no-underline ${
                     compact ? 'justify-center px-0' : ''
                   } ${
                     isActive
@@ -224,7 +224,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
       {/* Desktop persistent collapsible sidebar */}
       <aside
         className={`hidden lg:block shrink-0 border-r border-border bg-surface sticky top-0 h-[100dvh] transition-[width] duration-200 ${
-          collapsed ? 'w-16' : 'w-60'
+          collapsed ? 'w-16' : 'w-[172px]'
         }`}
       >
         {sidebarContent(false)}
@@ -238,7 +238,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             if (e.target === e.currentTarget) setMobileOpen(false);
           }}
         >
-          <aside className="h-full w-64 border-r border-border bg-surface shadow-drawer">
+          <aside className="h-full w-52 border-r border-border bg-surface shadow-drawer">
             {sidebarContent(true)}
           </aside>
         </div>
