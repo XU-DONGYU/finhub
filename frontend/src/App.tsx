@@ -5,6 +5,7 @@ import { ThemeProvider } from '@/hooks/useTheme';
 import { GlobalStateProvider } from '@/hooks/useGlobalState';
 import { ToastProvider } from '@/components/ToastProvider';
 import { AppShell } from '@/components/layout/AppShell';
+import { HomePage } from '@/pages/HomePage';
 import { OverviewPage } from '@/pages/OverviewPage';
 import { ScreenerPage } from '@/pages/ScreenerPage';
 import { GridPage } from '@/pages/GridPage';
@@ -24,6 +25,7 @@ const queryClient = new QueryClient({
 });
 
 const ROUTE_TITLES: Record<string, string> = {
+  home: '主页',
   overview: '市场总览',
   screener: '网格筛选',
   grid: '网格分析',
@@ -38,9 +40,9 @@ function TitleSync() {
   const location = useLocation();
 
   useEffect(() => {
-    const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'overview';
-    const label = ROUTE_TITLES[seg] || ROUTE_TITLES.overview;
-    document.title = `FinHub · ${label}`;
+    const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'home';
+    const label = ROUTE_TITLES[seg] || ROUTE_TITLES.home;
+    document.title = seg === 'home' ? 'reversion · FinHub' : `reversion · ${label}`;
   }, [location.pathname]);
 
   return null;
@@ -56,7 +58,7 @@ export function App() {
               <TitleSync />
               <AppShell>
                 <Routes>
-                  <Route path="/" element={<Navigate to="/overview" replace />} />
+                  <Route path="/" element={<HomePage />} />
                   <Route path="/overview" element={<OverviewPage />} />
                   <Route path="/screener" element={<ScreenerPage />} />
                   <Route path="/grid" element={<GridPage />} />

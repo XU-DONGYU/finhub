@@ -338,7 +338,7 @@ finhub/
   别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
-- 所有页面共享 `AppShell`：桌面端为顶部固定单行导航栏（`56px`，左上角 `reversion` 作为主页按钮，居中 7 个主导航带下划线指示，右侧服务健康状态、日/夜主题切换与「开始分析」入口），移动端保留含汉堡抽屉按钮与 `reversion` 标识的抽屉导航；主页 `#/overview` 首屏渲染 `ReversionKeyVisual`（均值回归晶格概念 SVG，随 CSS 变量自适应浅色/深色主题），下方接市场总览仪表盘；
+- 所有页面共享 `AppShell`：桌面端为顶部固定单行导航栏（`56px`，左上角 `reversion` 作为独立主页 `#/` 按钮，居中 7 个主导航带下划线指示，右侧服务健康状态、日/夜主题切换与「开始分析」入口），移动端保留含汉堡抽屉按钮与 `reversion` 标识的抽屉导航；独立主页 `#/`（`HomePage`）仅渲染 16 条谐波正弦干涉曲线构成的 `ReversionKeyVisual` 概念主视觉与一段定位简介，`#/overview` 保持独立的市场总览仪表盘；
   `Inter` + `tabular-nums` 等宽数字排版（`@fontsource/inter` 离线打包）、健康检查版本与 `finhub.__version__` 同步、
   加载骨架、错误提示与空状态引导。空态引导与错误态严格分离：筛选页用 `has_run`、
   主力追踪页与 ETF 重叠页用 `has_sync`；空库提示「尚未执行/同步」并给出入口（`#/ops` 或重新加载），
