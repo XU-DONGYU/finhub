@@ -50,6 +50,28 @@ def test_normalize_code_variants(raw, expected):
     assert data.normalize_code(raw) == expected
 
 
+def test_normalize_code_cb_sh_and_bj_92():
+    """裸 11xxxx 归沪市可转债，92xxxx 归北交所并按不支持 bj 报错。"""
+    from finhub.backtest5m import service
+
+    assert data.normalize_code("113050") == "sh.113050"
+    assert data.normalize_code("110059") == "sh.110059"
+    assert data.normalize_code("sh113050") == "sh.113050"
+    assert data.normalize_code("113050.SH") == "sh.113050"
+    # 深市可转债仍归 sz，不能被沪市号段误伤。
+    assert data.normalize_code("128001") == "sz.128001"
+    assert data.normalize_code("123001") == "sz.123001"
+
+    with pytest.raises(data.CodeFormatError, match="bj"):
+        data.normalize_code("920001")
+    with pytest.raises(data.CodeFormatError, match="bj"):
+        data.normalize_code("bj920001")
+
+    # 与 service 的交易规则解析号段保持一致（bj 仅交易规则允许，缓存读取拒绝）。
+    assert service._canonical_trade_rule_code("113050") == data.normalize_code("113050")
+    assert service._canonical_trade_rule_code("920001") == "bj.920001"
+
+
 def test_normalize_code_rejects_invalid_and_bj():
     with pytest.raises(data.CodeFormatError):
         data.normalize_code("abc")

@@ -242,6 +242,12 @@ finhub/
 可据此验证本地未缓存的创业板/北交所代码。ST 无法仅凭代码前缀识别，默认按主板
 `9.9`，需要时显式传 `5.0`；未知板块同样降级为主板 `9.9`，`board_detected=false`，
 不会静默关闭规则。`backtest5m` 仍只依赖自身包，不 import `core/services/sources/web`。
+`run_plateau`（grid/tpe）、`run_optimize` 与 `_blind_test` 的所有建格与撮合调用都
+透传同一份 `_instrument_trade_rules()`：`lot_size`（股票/ETF 100、可转债 10）、
+`t_plus`（股票/ETF 1、可转债 0）与 `auto_base_from_price=config["auto_base_position"]`，
+避免可转债在样本内/样本外/盲测之间出现 100 股/T+1 与 10 张/T+0 的口径分裂。
+`data.normalize_code` 与 `service._canonical_trade_rule_code` 共用裸代码号段规则：
+`11xxxx` → `sh`、`12xxxx` → `sz`、`92xxxx` → `bj`；缓存读取仍拒绝 `bj`。
 
 5 分钟回测的进程内任务边界：`api/routers/backtest.py::_ENSURE_LOCK` 保证
 `POST /backtest5m/ensure` 同一时刻只跑一个补数任务，重复请求返回 400
@@ -414,6 +420,10 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 4~8 路并发 `/run` 与客户端 429 退避 | `tests/test_backtest5m_concurrent.py::test_4_to_8_parallel_runs_with_backoff`、`::test_parallel_run_endpoint_handles_4_and_8_workers` |
 | `ensure` 进程内串行锁拒绝并发补数，释放后可再次补数 | `tests/test_backtest5m_concurrent.py::test_ensure_lock_rejects_concurrent`、`::test_ensure_endpoint_serializes_concurrent_requests` |
 | T+1：当日买入不可当日卖出，逐笔按同档位最近买入日校验 | `tests/test_backtest5m_rules.py::test_same_day_buy_cannot_be_sold` |
+| 可转债 `lot_size=10` / `t_plus=0` 在参数高原 grid/tpe 的样本内、样本外与盲测全链路透传 | `tests/test_backtest5m_service.py::test_plateau_propagates_cb_lot_size_and_t_plus` |
+| `auto_base_position` 在参数高原 grid/tpe 的样本内、样本外与盲测口径一致 | `tests/test_backtest5m_service.py::test_plateau_grid_and_tpe_respect_auto_base_position` |
+| 参数搜索样本内与样本外一致透传可转债 `lot_size=10` / `t_plus=0` | `tests/test_backtest5m_service.py::test_optimize_propagates_cb_lot_size_and_t_plus` |
+| 裸代码 `11xxxx` → `sh`、`92xxxx` → `bj` 并按缓存不支持 `bj` 报错 | `tests/test_backtest5m_data.py::test_normalize_code_cb_sh_and_bj_92` |
 | 停牌 `volume=0` 不撮合，仅记录权益 | `tests/test_backtest5m_rules.py::test_zero_volume_suspended_bar_does_not_trade` |
 | 停牌 bar 阻断止损清仓，复牌后才清仓 | `tests/test_backtest5m_rules.py::test_zero_volume_bar_blocks_stop_liquidation` |
 | `volume` 字段缺失时兼容历史调用方 | `tests/test_backtest5m_rules.py::test_missing_volume_field_keeps_legacy_matching` |

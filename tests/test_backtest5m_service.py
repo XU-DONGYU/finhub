@@ -34,6 +34,26 @@ def _use(monkeypatch, path):
     monkeypatch.setenv(data.ENV_CACHE, str(path))
 
 
+def _capture_rule_kwargs(monkeypatch):
+    """记录 service → 网格/引擎的规则参数，用于验证跨阶段透传。"""
+    grid_calls: list[dict] = []
+    engine_calls: list[dict] = []
+    real_build = service._build_grid_for
+    real_run = service.engine.run_backtest
+
+    def build(*args, **kwargs):
+        grid_calls.append(dict(kwargs))
+        return real_build(*args, **kwargs)
+
+    def run(*args, **kwargs):
+        engine_calls.append(dict(kwargs))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_build_grid_for", build)
+    monkeypatch.setattr(service.engine, "run_backtest", run)
+    return grid_calls, engine_calls
+
+
 def test_run_single_output_shape(tmp_path, monkeypatch):
     db, daily, bars_5m = default_bundle(tmp_path / "cache.sqlite3")
     _use(monkeypatch, db)
@@ -243,6 +263,78 @@ def test_plateau_structure_and_no_lookahead_windows(tmp_path, monkeypatch):
     assert snapshot["bars_5m"] == 60 * 48
     assert snapshot["trading_days"] == 60
     assert snapshot["atr_lookahead_free"] is True
+
+
+@pytest.mark.parametrize("sampler", ["grid", "tpe"])
+def test_plateau_propagates_cb_lot_size_and_t_plus(tmp_path, monkeypatch, sampler):
+    """可转债在样本内、样本外与盲测都按 10 张/手、T+0 建格与撮合。"""
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3", code="sh.113050")
+    _use(monkeypatch, db)
+    grid_calls, engine_calls = _capture_rule_kwargs(monkeypatch)
+    result = service.run_plateau(
+        "sh.113050",
+        {
+            **SMALL_PLATEAU,
+            "sampler": sampler,
+            "n_trials": 4,
+            "startup_trials": 2,
+            "seed": 7,
+        },
+    )
+
+    assert result["folds"]
+    assert result["locked"]["blind"] is not None
+    assert grid_calls
+    assert all(call.get("lot_size") == 10 for call in grid_calls), grid_calls
+    assert engine_calls
+    assert all(call.get("t_plus") == 0 for call in engine_calls), engine_calls
+    # 样本内扫描、样本外验证、最终盲测都经过同一套交易规则。
+    assert len(engine_calls) >= 3
+
+
+@pytest.mark.parametrize("sampler", ["grid", "tpe"])
+def test_plateau_grid_and_tpe_respect_auto_base_position(
+    tmp_path, monkeypatch, sampler
+):
+    """同一标的与参数下，grid/tpe 的样本内、样本外、盲测都使用同一自动底仓口径。"""
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    _grid_calls, engine_calls = _capture_rule_kwargs(monkeypatch)
+    result = service.run_plateau(
+        "sh.600000",
+        {
+            **SMALL_PLATEAU,
+            "sampler": sampler,
+            "auto_base_position": True,
+            "n_trials": 4,
+            "startup_trials": 2,
+            "seed": 7,
+        },
+    )
+
+    assert result["folds"]
+    assert result["locked"]["blind"] is not None
+    assert engine_calls
+    assert {call.get("auto_base_from_price") for call in engine_calls} == {True}
+
+
+def test_optimize_propagates_cb_lot_size_and_t_plus(tmp_path, monkeypatch):
+    """寻优样本内 metrics_for 与样本外阶段必须使用同一套可转债撮合规则。"""
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3", code="sh.113050")
+    _use(monkeypatch, db)
+    grid_calls, engine_calls = _capture_rule_kwargs(monkeypatch)
+    result = service.run_optimize(
+        "sh.113050",
+        {**SMALL_PLATEAU, "sampler": "grid"},
+    )
+
+    assert "in_sample_metrics" in result["best"]
+    assert "oos_metrics" in result["best"]
+    assert grid_calls
+    assert all(call.get("lot_size") == 10 for call in grid_calls), grid_calls
+    assert engine_calls
+    assert all(call.get("t_plus") == 0 for call in engine_calls), engine_calls
+    assert len(engine_calls) >= 2
 
 
 def test_plateau_rejects_short_history(tmp_path, monkeypatch):
