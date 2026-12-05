@@ -41,7 +41,18 @@ jobs:
           if [ -z "${LATEST_TAG}" ]; then
             LATEST_TAG="v1.0.0"
           fi
-          CURRENT_VER="${LATEST_TAG#v}"
+          # 版本基线取「最新 tag」与「pyproject.toml 当前版本」的较大者。
+          # 只看 tag 时，上一轮 bump commit 已进 main 但 tag 被拒绝，会把 1.10.0 重发成 1.9.2。
+          FILE_VER="$(python - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("pyproject.toml").read_text(encoding="utf-8")
+          match = re.search(r'(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', text)
+          print(match.group(1) if match else "0.0.0")
+          PY
+          )"
+          CURRENT_VER="$(printf '%s\n%s\n' "${LATEST_TAG#v}" "${FILE_VER}" | sort -V | tail -n 1)"
+          echo "Base version: tag=${LATEST_TAG} file=v${FILE_VER} -> v${CURRENT_VER}"
           IFS='.' read -r MAJOR MINOR PATCH <<< "${CURRENT_VER}"
 
           PR_JSON="$(gh pr list --state merged --search "${HEAD_SHA}" --json number,title,labels --limit 1 || echo '[]')"
@@ -86,7 +97,11 @@ jobs:
           )"
 
           NEW_TAG="v${NEXT_VER}"
-          echo "Bumping version: ${LATEST_TAG} -> ${NEW_TAG}"
+          echo "Bumping version: v${CURRENT_VER} -> ${NEW_TAG}"
+          if git rev-parse -q --verify "refs/tags/${NEW_TAG}" >/dev/null; then
+            echo "::error::目标 tag ${NEW_TAG} 已存在，拒绝重复发版。"
+            exit 1
+          fi
 
           python - <<'PY' "${NEXT_VER}"
           import re
@@ -111,9 +126,21 @@ jobs:
           git add pyproject.toml src/finhub/__init__.py
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): bump version to ${NEW_TAG} [skip ci]"
-            git push origin HEAD:main || echo "[WARN] 无法直接推送 bump commit 到 main，仅保留 tag。"
           fi
-
           git tag -a "${NEW_TAG}" -m "Release ${NEW_TAG}"
-          git push origin "${NEW_TAG}"
+
+          # bump commit 与 tag 原子推送（带重试），避免「文件已升版但 tag 缺失」的半成品状态。
+          pushed=0
+          for attempt in 1 2 3; do
+            if git push --atomic origin HEAD:main "refs/tags/${NEW_TAG}"; then
+              pushed=1
+              break
+            fi
+            echo "[WARN] 第 ${attempt} 次原子推送失败，5 秒后重试…"
+            sleep 5
+          done
+          if [ "${pushed}" -ne 1 ]; then
+            echo "::error::bump commit 与 ${NEW_TAG} 原子推送失败，main 与 tag 均未改动。"
+            exit 1
+          fi
           gh release create "${NEW_TAG}" --title "${NEW_TAG}" --generate-notes || true
