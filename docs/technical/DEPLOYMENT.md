@@ -155,7 +155,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
   降级主板 `9.9`（`board_detected=false`）和显式 `5.0` 不被板块默认值覆盖。
   对主板 `600000` 的 `/run` 断言 `resolved.price_limit_pct == 9.9`，且与
   `config.price_limit_pct` / `context.price_limit_pct` 一致。源码在 `src/finhub/`
-  （不是 `source/`）。
+  （不是 `source/`）。前端是已提交的 React/Vite 构建：冒烟解析 `index.html` 里的
+   `./static/assets/index-*.js` 与 CSS，确认资源返回 200，并在包内查找
+   `backtest5m/run`、`backtest5m/report`、`backtest5m/optimize`、`/api/v1/ops/`。
+   不再检查已删除的 `static/js/api.js`。
 - **回滚**：`ssh root@139.224.231.53 'cd /srv/finhub && tar xzf backup/code-<时间戳>.tgz && systemctl restart finhub'`。
 - **可选依赖**：`optuna` 由部署脚本安装（缺失时 `/optimize` 与 `sampler=tpe` 自动退化为网格穷举）；
   `quantstats` 已安装在服务器（报告默认 `engine="auto"` → 优先 quantstats，未安装/异常时自动回退内置）。

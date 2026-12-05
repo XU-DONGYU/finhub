@@ -200,22 +200,49 @@ PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
 step "frontend assets"
-JS="$(curl -s --max-time 30 "$BASE/static/js/pages/backtest.js")"
-for token in backtest5mOptimize backtest5mReport price_limit_pct; do
-  if grep -q "$token" <<<"$JS"; then
-    echo "[PASS] 前端包含 $token"
+curl -fsS --max-time 30 "$BASE/" -o "$TMP/index.html" || { echo "[FAIL] 首页不可用"; FAIL=$((FAIL+1)); }
+if [ -s "$TMP/index.html" ]; then
+  if "$PY" - "$TMP/index.html" "$TMP/assets.txt" <<'PY'
+import re, sys
+html = open(sys.argv[1], encoding="utf-8").read()
+assert 'id="root"' in html, "index 缺少 #root"
+refs = re.findall(r'(?:src|href)="(\./static/assets/[^"]+)"', html)
+scripts = [r for r in refs if r.endswith(".js") and "/index-" in r]
+styles = [r for r in refs if r.endswith(".css") and "/index-" in r]
+assert scripts, refs
+assert styles, refs
+assert any("/vendor-" in r for r in refs), refs
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(dict.fromkeys(scripts + styles)) + "\n")
+print("entry", scripts[0], styles[0])
+PY
+  then
+    echo "[PASS] 首页是 React 入口"
   else
-    echo "[FAIL] 前端缺少 $token"; FAIL=$((FAIL+1))
+    echo "[FAIL] 首页不是当前 React 构建"; FAIL=$((FAIL+1))
   fi
-done
-APIJS="$(curl -s --max-time 30 "$BASE/static/js/api.js")"
-for token in backtest5mOptimize backtest5mReport backtest5mReportUrl; do
-  if grep -q "$token" <<<"$APIJS"; then
-    echo "[PASS] api.js 包含 $token"
-  else
-    echo "[FAIL] api.js 缺少 $token"; FAIL=$((FAIL+1))
+  if [ -s "$TMP/assets.txt" ]; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      url="/${rel#./}"
+      code=$(curl -s -o "$TMP/asset.bin" -w "%{http_code}" --max-time 30 "$BASE$url")
+      size=$(wc -c < "$TMP/asset.bin" 2>/dev/null || echo 0)
+      if [ "$code" = "200" ] && [ "$size" -gt 1000 ]; then
+        echo "[PASS] $url ($size bytes)"
+      else
+        echo "[FAIL] $url http=$code size=$size"; FAIL=$((FAIL+1))
+      fi
+    done < "$TMP/assets.txt"
+    JSURL=$(grep '/index-.*\.js$' "$TMP/assets.txt" | head -1)
+    JS="$(curl -fsS --max-time 30 "$BASE/${JSURL#./}")" || JS=""
+    for token in backtest5m/run backtest5m/report backtest5m/optimize /api/v1/ops/; do
+      if grep -q "$token" <<<"$JS"; then
+        echo "[PASS] 前端包包含 $token"
+      else
+        echo "[FAIL] 前端包缺少 $token"; FAIL=$((FAIL+1))
+      fi
+    done
   fi
-done
+fi
 
 step "systemd"
 systemctl is-active finhub || FAIL=$((FAIL+1))
