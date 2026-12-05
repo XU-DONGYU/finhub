@@ -1,27 +1,4 @@
-export interface WikiModule {
-  id: string;
-  label: string;
-}
-
-export interface WikiChapter {
-  sec: string;
-  label: string;
-  short: string;
-}
-
-export interface WikiGlossaryItem {
-  id: string;
-  term: string;
-  en?: string;
-  aliases?: string[];
-  module: string;
-  modules?: string[];
-  definition: string;
-  formula?: string;
-  source?: string;
-}
-
-export const MODULES: WikiModule[] = [
+export const MODULES = [
   { id: 'all', label: '全部' },
   { id: 'screener', label: '网格筛选' },
   { id: 'grid', label: '网格构建' },
@@ -31,12 +8,12 @@ export const MODULES: WikiModule[] = [
   { id: 'ops', label: '运维与风控' },
 ];
 
-export const MODULE_LABELS: Record<string, string> = MODULES.reduce<Record<string, string>>((out, item) => {
+export const MODULE_LABELS = MODULES.reduce((out, item) => {
   out[item.id] = item.label;
   return out;
 }, { metric: '指标口径' });
 
-export const MODULE_HREFS: Record<string, string> = {
+export const MODULE_HREFS = {
   screener: '#/screener',
   grid: '#/grid',
   backtest: '#/grid',
@@ -46,7 +23,7 @@ export const MODULE_HREFS: Record<string, string> = {
   metric: '#/wiki?section=sec-2',
 };
 
-export const CHAPTERS: WikiChapter[] = [
+export const CHAPTERS = [
   { sec: 'sec-1', label: '第一章 · 网格本质与前提', short: '本质' },
   { sec: 'sec-2', label: '第二章 · 标的筛选与打分', short: '筛选' },
   { sec: 'sec-3', label: '第三章 · 网格构建与诊断', short: '网格' },
@@ -55,7 +32,7 @@ export const CHAPTERS: WikiChapter[] = [
   { sec: 'sec-6', label: '第六章 · 专有名词与缩写', short: '词典' },
 ];
 
-export const SECTION_ALIASES: Record<string, string> = {
+export const SECTION_ALIASES = {
   'sec-1': 'sec-1', ch1: 'sec-1', 'chapter-1': 'sec-1', '1': 'sec-1',
   'grid-essence': 'sec-1', essence: 'sec-1', basics: 'sec-1',
   'sec-2': 'sec-2', ch2: 'sec-2', 'chapter-2': 'sec-2', '2': 'sec-2',
@@ -74,7 +51,7 @@ export const SECTION_ALIASES: Record<string, string> = {
  * 全站专有名词表。id 是 URL 稳定标识，aliases 用于搜索与 term 解析。
  * module 为展示主标签；modules 为可筛选标签集合。
  */
-export const GLOSSARY: WikiGlossaryItem[] = [
+export const GLOSSARY = [
   {
     id: 'adf', term: 'ADF', en: 'Augmented Dickey-Fuller', aliases: ['ADF p', 'ADF 检验', 'adf_tau', 'adf_p', 'adf_p_resid', '单位根', '平稳性', 'p 值'],
     module: 'metric', modules: ['screener', 'metric'],
@@ -629,15 +606,15 @@ export const GLOSSARY: WikiGlossaryItem[] = [
     source: 'sources/registry.py',
   },
 ];
-
-export function moduleLabel(id: string): string {
+export function moduleLabel(id) {
   return MODULE_LABELS[id] || id;
 }
-export function normalizeQuery(value: unknown): string {
+
+export function normalizeQuery(value) {
   return String(value == null ? '' : value).trim().toLowerCase();
 }
 
-function termSearchText(item: WikiGlossaryItem): string {
+function termSearchText(item) {
   return [
     item.id,
     item.term,
@@ -656,11 +633,7 @@ function termSearchText(item: WikiGlossaryItem): string {
  * 关键词匹配 id/中文名/英文名/别名/释义/公式/口径来源，大小写不敏感并 trim；
  * moduleId 为 'all'（或空）时不过滤模块，非法模块返回空列表而不是抛错。
  */
-export function filterGlossary(
-  query: unknown,
-  moduleId: string = 'all',
-  glossary: WikiGlossaryItem[] = GLOSSARY
-): WikiGlossaryItem[] {
+export function filterGlossary(query, moduleId = 'all', glossary = GLOSSARY) {
   const key = normalizeQuery(query);
   const mod = moduleId || 'all';
   return glossary.filter((item) => {
@@ -671,22 +644,22 @@ export function filterGlossary(
   });
 }
 
-export function resolveTermId(raw: unknown): string | null {
+export function resolveTermId(raw) {
   const key = normalizeQuery(raw);
   if (!key) return null;
   const exact = GLOSSARY.find((item) => item.id.toLowerCase() === key);
   if (exact) return exact.id;
   const byTerm = GLOSSARY.find(
-    (item) => item.term.toLowerCase() === key || (item.en || '').toLowerCase() === key
+    (item) => item.term.toLowerCase() === key || (item.en || '').toLowerCase() === key,
   );
   if (byTerm) return byTerm.id;
   const byAlias = GLOSSARY.find((item) =>
-    (item.aliases || []).some((alias) => alias.toLowerCase() === key)
+    (item.aliases || []).some((alias) => alias.toLowerCase() === key),
   );
   return byAlias ? byAlias.id : null;
 }
 
-export function resolveSectionId(raw: unknown): string | null {
+export function resolveSectionId(raw) {
   const key = normalizeQuery(raw);
   if (!key) return null;
   return SECTION_ALIASES[key] || null;

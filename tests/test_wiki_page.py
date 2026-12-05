@@ -21,7 +21,7 @@ FE_SRC = ROOT / "frontend" / "src"
 APP_TSX = FE_SRC / "App.tsx"
 APP_SHELL = FE_SRC / "components" / "layout" / "AppShell.tsx"
 WIKI_PAGE = FE_SRC / "pages" / "WikiPage.tsx"
-WIKI_DATA = FE_SRC / "data" / "wikiData.ts"
+WIKI_DATA = FE_SRC / "data" / "wikiData.js"
 CSS = FE_SRC / "index.css"
 TOKENS_CSS = FE_SRC / "styles" / "tokens.css"
 
@@ -78,7 +78,7 @@ def _read(path: Path) -> str:
 
 def test_wiki_assets_exist_and_routes_registered():
     assert WIKI_PAGE.is_file(), "缺少 WikiPage.tsx"
-    assert WIKI_DATA.is_file(), "缺少 wikiData.ts"
+    assert WIKI_DATA.is_file(), "缺少 wikiData.js"
     assert "export function WikiPage" in _read(WIKI_PAGE), "WikiPage.tsx 未导出 WikiPage"
     app_tsx = _read(APP_TSX)
     assert 'path="/wiki"' in app_tsx, "App.tsx 未注册 /wiki 路由"
@@ -209,12 +209,12 @@ NODE = shutil.which("node")
 
 @lru_cache(maxsize=1)
 def _wiki_probe() -> dict:
-    """在 Node 可用时直接导入 wikiData.ts 的纯函数，验证真实检索/定位行为。
+    """在 Node 可用时直接导入 wikiData.js 的纯函数，验证真实检索/定位行为。
 
     页面本身不依赖 Node；CI 未安装 node 时跳过行为用例，静态结构用例仍会执行。
     """
     if not NODE:
-        pytest.skip("未安装 node，跳过 wikiData.ts 纯函数行为测试")
+        pytest.skip("未安装 node，跳过 wikiData.js 纯函数行为测试")
     script = """
 import {
   GLOSSARY,
@@ -274,7 +274,7 @@ process.stdout.write(JSON.stringify(probe));
         check=False,
     )
     assert completed.returncode == 0, (
-        "node 导入 wikiData.ts 失败：\n"
+        "node 导入 wikiData.js 失败：\n"
         f"stdout={completed.stdout}\nstderr={completed.stderr}"
     )
     return json.loads(completed.stdout)

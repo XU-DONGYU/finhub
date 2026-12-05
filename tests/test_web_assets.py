@@ -37,6 +37,7 @@ PAGE_FILES = [
     FE_PAGES / "OverlapPage.tsx",
     FE_PAGES / "OpsPage.tsx",
     FE_PAGES / "WikiPage.tsx",
+    FE_SRC / "data" / "wikiData.js",
 ]
 
 CDN_MARKERS = (
@@ -73,7 +74,7 @@ def _built_text_files() -> list[Path]:
 
 def _frontend_source_files() -> list[Path]:
     files = [FE_INDEX, CSS, TOKENS_CSS]
-    for pattern in ("*.ts", "*.tsx", "*.css"):
+    for pattern in ("*.ts", "*.tsx", "*.js", "*.css"):
         files.extend(sorted(FE_SRC.rglob(pattern)))
     return [p for p in files if p.is_file()]
 
@@ -159,6 +160,8 @@ def test_all_routes_registered_and_linked():
 
 def test_pages_export_components():
     for path in PAGE_FILES:
+        if path.suffix in {".js", ".ts"}:
+            continue
         stem = path.stem
         text = _read(path)
         assert f"export function {stem}" in text, f"{path.name} 未导出 {stem} 组件"

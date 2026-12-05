@@ -323,13 +323,13 @@ finhub/
 - 全站数据图表使用按需 tree-shaking 的 **ECharts**（价格/布林/Keltner 通道、120 日收盘+网格档位叠加、
   5 分钟回测权益/回撤曲线、参数高原二维热力图、ETF 重叠热力图/对比柱图、主力资金趋势图）；
   零外链 CDN、零内联 `<script>` 与内联 `on*` 事件，严格满足服务端 CSP 策略。
-- `#/wiki`「网格百科」是独立知识页（`frontend/src/pages/WikiPage.tsx` + `frontend/src/data/wikiData.ts`）：按
+- `#/wiki`「网格百科」是独立知识页（`frontend/src/pages/WikiPage.tsx` + `frontend/src/data/wikiData.js`）：按
   「本质与前提 → 筛选 → 网格构建 → 5 分钟回测 → 组合/追踪/运维 → 术语表」
   六章解释全站维度、指标、方法、精确公式与缩写；内置 3 幅随主题自适应的原生 `<svg>`
   原理图。它**只读前端常量、不调用 API、不复制业务计算**，并通过
   `#/wiki?section=<sec>`（兼容 `ch1`/`chapter-1`）与 `#/wiki?term=<id>`
   定位章节/词条；第六章支持关键词实时搜索与模块标签筛选。
-  `wikiData.ts` 导出 `resolveSectionId()` / `resolveTermId()` / `filterGlossary()`
+  `wikiData.js` 导出 `resolveSectionId()` / `resolveTermId()` / `filterGlossary()`
   纯函数，页面与测试共用；`tests/test_wiki_page.py` 既静态锁定六章、3 幅 SVG、
   79 个词条与公式标识，也在 Node 可用时导入上述纯函数，覆盖 `ch1`/`chapter-1`
   别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与

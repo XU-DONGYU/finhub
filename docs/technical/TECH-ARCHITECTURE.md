@@ -342,10 +342,10 @@ flowchart LR
 - **7 个主导航页 + 1 个兼容入口（共 8 条 Hash 路由）**：`#/overview`、
   `#/screener`、`#/grid`、`#/track`、`#/overlap`、`#/ops`、`#/wiki`；
   `#/backtest` 是网格分析页 5 分钟回测的兼容入口，不新增独立导航页；
-- `#/wiki`「网格百科」是纯前端知识页（`WikiPage.tsx` + `wikiData.ts`）：六章正文、3 幅随主题自适应的原生 `<svg>`、可搜索/筛选的术语总表，支持 `?section=`/`?term=` 定位（兼容 `ch1`/`chapter-1`，
+- `#/wiki`「网格百科」是纯前端知识页（`WikiPage.tsx` + `wikiData.js`）：六章正文、3 幅随主题自适应的原生 `<svg>`、可搜索/筛选的术语总表，支持 `?section=`/`?term=` 定位（兼容 `ch1`/`chapter-1`，
   非法值静默降级为整页展示）；不调用 API、不复制业务公式，口径以 `core/` /
   `backtest5m/` 与 `METRIC-SOURCES.md` 为准。检索/定位纯逻辑由
-  `tests/test_wiki_page.py` 在 Node 可用时直接导入 `wikiData.ts` 验证；
+  `tests/test_wiki_page.py` 在 Node 可用时直接导入 `wikiData.js` 验证；
 - 公共基础设施：`lib/api.ts`（相对路径 `api/v1`、CSRF、超时/取消）、`components/layout/AppShell.tsx`（可折叠侧边栏、数据新鲜度状态条、日/夜主题切换）、`components/ui/`（loading/空态/错误/可排序数据表/抽屉/徽章）、
   `components/charts/`（ECharts 图表：价格通道、网格档位叠加、权益回撤曲线、热力图、主力趋势）、`lib/format.ts`（等宽数值格式化）、`lib/memory.ts`（输入记忆）；
 - **安全**：CSP 只允许同源脚本、禁止 frame 嵌入；静态资源 `no-cache`；
