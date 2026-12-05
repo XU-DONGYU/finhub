@@ -627,3 +627,47 @@ def test_stop_liquidation_applies_slippage_once():
     assert all(trade["transfer_fee"] == 0.0 for trade in sells)
     # 买入 3×5 元 + 卖出 3×(5+3.96) 元，费用只能在成交时累计一次。
     assert result["total_fees"] == pytest.approx(3 * 5.0 + 3 * (sell_fee + sell_stamp))
+
+
+# ---------------------------------------------------------------- min_sell_level 剪枝
+
+def test_gap_open_sells_only_positions_whose_target_is_reached():
+    """多档持仓跳空高开：只卖出已达到目标价的持仓，未达到的继续持有。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 92.0),
+        _bar("2024-01-02", "15:00", 92.0, 94.0, 91.0, 93.0),
+        # 次日跳空到 102：命中 95 / 100 两档目标，105 档仍差 3 元。
+        _bar("2024-01-03", "09:35", 102.0, 103.0, 101.0, 102.0),
+    ]
+    result = _run(bars, stop_loss_pct=0.0)
+
+    assert result["buy_count"] == 3
+    day2_sells = [
+        trade
+        for trade in result["trades"]
+        if trade["side"] == "sell" and trade["trading_day"] == "2024-01-03"
+    ]
+    assert {trade["level_index"] for trade in day2_sells} == {0, 1}
+    assert all(trade["reason"] == "grid_gap" for trade in day2_sells)
+    assert all(trade["price"] == pytest.approx(102.0) for trade in day2_sells)
+    # 105 档未成交，持仓仍为 1 格 100 股。
+    assert result["sell_count"] == 2
+    assert result["end_holding"] == 1
+    assert result["end_holding_qty"] == 100
+
+
+def test_min_sell_level_does_not_bypass_t_plus_one_lock():
+    """跳空高开已越过卖出目标，但当日买入的仓位仍受 T+1 锁定。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 92.0),
+        # 同一天跳空到 102 并继续冲到 106：95 / 100 / 105 档目标全部越过。
+        _bar("2024-01-02", "10:00", 102.0, 103.0, 101.0, 102.0),
+        _bar("2024-01-02", "15:00", 102.0, 106.0, 101.0, 106.0),
+    ]
+    result = _run(bars, stop_loss_pct=0.0)
+
+    assert result["buy_count"] == 3
+    sells = [trade for trade in result["trades"] if trade["side"] == "sell"]
+    assert sells == [], "T+1 未解锁时 min_sell_level 剪枝不得放行卖出"
+    assert result["sell_count"] == 0
+    assert result["end_holding_qty"] == 300

@@ -301,3 +301,199 @@ def test_prepare_bars_empty_sequence_is_safe():
     )
     assert result["equity_curve"] == []
     assert result["trades"] == []
+
+
+def test_prepare_bars_single_day_window_and_prev_close_chain():
+    """单交易日窗口、跨日 prev_close 推导与 volume 缺省都必须逐字段稳定。"""
+    bars = [
+        {
+            "date": "2024-01-02",
+            "open": 10.0,
+            "high": 10.5,
+            "low": 9.5,
+            "close": 10.0,
+        },
+        {
+            "trading_day": "2024-01-02",
+            "timestamp": "2024-01-02 15:00:00",
+            "open": 10.0,
+            "high": 11.5,
+            "low": 10.0,
+            "close": 11.0,
+            "volume": 100.0,
+        },
+        {
+            "date": "2024-01-03",
+            "open": 11.0,
+            "high": 12.5,
+            "low": 11.0,
+            "close": 12.0,
+            "volume": 0.0,
+        },
+        {
+            "date": "2024-01-04",
+            "open": 12.0,
+            "high": 13.5,
+            "low": 12.0,
+            "close": 13.0,
+            "volume": 200.0,
+        },
+    ]
+    prepared = engine.prepare_bars(bars)
+
+    assert prepared.trading_days == 3
+    # 跨日 prev_close 取「上一交易日最后一根」的 close，而不是当天第一根。
+    assert prepared.prev_day_close == (None, None, 11.0, 12.0)
+    assert [row[4] for row in prepared.rows] == [None, 100.0, 0.0, 200.0]
+    assert prepared.first_open == 10.0
+    assert prepared.last_close == 13.0
+
+    single_day = engine.prepare_bars(bars[:2])
+    assert single_day.trading_days == 1
+    assert single_day.prev_day_close == (None, None)
+    assert single_day.first_open == 10.0
+    assert single_day.last_close == 11.0
+
+
+def test_prepared_bars_is_read_only_and_not_mutated_by_run():
+    """PreparedBars 只读契约：字段不可改、内部元组不可变、回测不改写。"""
+    prepared = engine.prepare_bars(_bars(3, per_day=4))
+    rows_before = prepared.rows
+    prev_before = prepared.prev_day_close
+    days_before = prepared.trading_days
+    first_before = prepared.first_open
+    last_before = prepared.last_close
+
+    assert isinstance(rows_before, tuple)
+    assert isinstance(prev_before, tuple)
+    with pytest.raises(TypeError):
+        rows_before[0] = rows_before[0]
+    with pytest.raises(AttributeError):
+        prepared.rows = ()
+    with pytest.raises(AttributeError):
+        prepared.trading_days = 99
+    with pytest.raises(AttributeError):
+        del prepared.rows
+    with pytest.raises(AttributeError):
+        prepared.unexpected_attribute = 1
+
+    scenario = scenarios()[0]
+    engine.run_backtest(prepared, scenario["grid"], **scenario["kwargs"])
+
+    assert prepared.rows is rows_before
+    assert prepared.prev_day_close is prev_before
+    assert prepared.trading_days == days_before
+    assert prepared.first_open == first_before
+    assert prepared.last_close == last_before
+
+
+def _daily_equity_bars() -> list[dict]:
+    """3 个交易日、每日 2 根 bar；首日买入 3 格后一直持有到末日。"""
+    return [
+        {
+            "timestamp": "2024-01-02 09:35:00",
+            "trading_day": "2024-01-02",
+            "open": 100.0,
+            "high": 100.0,
+            "low": 90.0,
+            "close": 95.0,
+            "volume": 1000.0,
+        },
+        {
+            "timestamp": "2024-01-02 15:00:00",
+            "trading_day": "2024-01-02",
+            "open": 95.0,
+            "high": 95.0,
+            "low": 94.0,
+            "close": 94.0,
+            "volume": 1000.0,
+        },
+        {
+            "timestamp": "2024-01-03 09:35:00",
+            "trading_day": "2024-01-03",
+            "open": 94.0,
+            "high": 94.5,
+            "low": 93.0,
+            "close": 93.5,
+            "volume": 1000.0,
+        },
+        {
+            "timestamp": "2024-01-03 15:00:00",
+            "trading_day": "2024-01-03",
+            "open": 93.5,
+            "high": 94.0,
+            "low": 93.0,
+            "close": 93.8,
+            "volume": 1000.0,
+        },
+        {
+            "timestamp": "2024-01-04 09:35:00",
+            "trading_day": "2024-01-04",
+            "open": 93.8,
+            "high": 94.0,
+            "low": 93.5,
+            "close": 93.6,
+            "volume": 1000.0,
+        },
+        {
+            "timestamp": "2024-01-04 15:00:00",
+            "trading_day": "2024-01-04",
+            "open": 93.6,
+            "high": 94.0,
+            "low": 93.0,
+            "close": 94.0,
+            "volume": 1000.0,
+        },
+    ]
+
+
+def _run_daily_equity(bars: list[dict]) -> dict:
+    return engine.run_backtest(
+        bars,
+        {
+            "capital": 100_000.0,
+            "shares_per_grid": 100,
+            "levels": [90.0, 95.0, 100.0, 105.0, 110.0],
+            "gap_pct": 1.0,
+        },
+        0.0,
+        min_fee=0.0,
+        stop_loss_pct=0.0,
+        t_plus=1,
+        record_trades=True,
+        daily_equity_only=True,
+    )
+
+
+def test_daily_equity_only_writes_one_point_per_day_at_day_end():
+    """换日时落盘前一日末点，最后一天不能丢；每点取当日最后一根 bar 的净值。"""
+    result = _run_daily_equity(_daily_equity_bars())
+
+    assert result["buy_count"] == 3
+    assert result["end_holding_qty"] == 300
+    assert result["equity_curve"] == [
+        {"trading_day": "2024-01-02", "equity": 99_700.0},
+        {"trading_day": "2024-01-03", "equity": 99_640.0},
+        {"trading_day": "2024-01-04", "equity": 99_700.0},
+    ]
+    assert result["equity_curve"][-1]["equity"] == pytest.approx(
+        result["end_cash"] + result["end_holding_value"], abs=0.01
+    )
+
+
+@pytest.mark.parametrize("bar_count", [1, 2])
+def test_daily_equity_only_single_day_window_keeps_final_point(bar_count):
+    """单日窗口（含最后一根 bar）必须落盘唯一日末点，不能因没有换日而丢失。"""
+    bars = _daily_equity_bars()[:bar_count]
+    result = _run_daily_equity(bars)
+
+    assert len(result["equity_curve"]) == 1
+    point = result["equity_curve"][0]
+    assert point["trading_day"] == "2024-01-02"
+    assert point["equity"] == pytest.approx(
+        result["end_cash"] + result["end_holding_value"], abs=0.01
+    )
+    if bar_count == 1:
+        assert point["equity"] == pytest.approx(100_000.0)
+    else:
+        assert point["equity"] == pytest.approx(99_700.0)

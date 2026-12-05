@@ -73,6 +73,10 @@ CREATE TABLE bars (
 
 读取时自动选择该标的/周期在缓存中 bar 数最多的复权标记（并优先 `'2'`）。
 非法的行（`close<=0`、`high<low`）会被跳过，不会插值或补造。
+`load_bars_with_adjustflag` 在同一个只读连接内完成「选复权标记 + 读 bar」并返回
+`(bars, adjustflag)`；区间为空时返回空列表与仍有效的 flag，空库/无匹配标的/周期
+时抛 `IntradayDataError`，不会伪造默认 `'2'`。缓存只有 `'1'` 时返回 `'1'`，
+同时存在 `'1'`/`'2'` 时优先 `'2'` 且只读取该标记的行。
 
 ### 2.3 代码归一化
 
@@ -164,7 +168,8 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
   `open/close/high/low/volume/trading_day/timestamp`，预计算前一交易日收盘价与
   交易日数；`run_backtest` 同时接受 `list[dict]`（内部预编译，兼容旧调用方）与
   `PreparedBars`。参数高原 / 参数搜索在每个滚动窗口只预编译样本内与样本外各一次，
-  跨全部 TPE / 网格试验复用，不再按试验重复解包。预编译对象只读，调用方不得修改；
+  跨全部 TPE / 网格试验复用，不再按试验重复解包。`PreparedBars` 字段不可赋值、
+  内部 `rows` / `prev_day_close` 为元组，回测不会改写预编译对象；
 - **O(1) 持仓状态**：热循环用 `holding_shares`、`holding_cost` 标量与
   `min_sell_level` 剪枝维护权益、浮盈与高水位，只在成交时更新；每根 bar 不再
   全量遍历持仓字典或全部网格档位。`daily_equity_only=True` 时只在换日与最后一根
@@ -557,10 +562,15 @@ python -m pytest tests -q
   locked.selection 为 `tpe_fold_selection`、盲测仍有效；
 - 引擎热循环：`PreparedBars` 与 `list[dict]` 逐字段等价、与旧实现黄金快照对比
   （`net_profit` / `max_drawdown_pct` / `trades` / `equity_curve` /
-  `limit_locked_bars` / `skipped_buys`）；函数调用数相对基线下降 ≥2.5x、
-  峰值内存增量 ≤20MB；
+  `limit_locked_bars` / `skipped_buys`）；`prepare_bars` 覆盖空窗口、单交易日、
+  跨日 `prev_close` 链与 `volume` 缺省；只读契约与回测不改写；函数调用数相对
+  基线下降 ≥2.5x、峰值内存增量 ≤20MB；
+- `daily_equity_only=True` 换日、最后一天、单日窗口（1/2 根 bar）均只落盘一个
+  日末点；`min_sell_level` 多档跳空仅卖达标格，T+1 未解锁不得放行；
 - 参数高原 / 参数搜索每个窗口只预编译样本内、样本外各一次，跨全部试验复用；
   结果组装不再重复调用 `data.adjustflag_for`（由 `_load_series` 随行情带回）；
+- `load_bars_with_adjustflag`：空库/无匹配报错、区间为空回显 flag、仅 `'1'`
+  回退、优先 `'2'` 且单次只读连接；
 - 绩效报告：自包含（无外链）、HTML 转义、空结果降级、文件名安全、quantstats 缺失回退；
 - FastAPI 路由（options/run/plateau/optimize/report/下载）与 400/404 错误。
 

@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_backtest5m_helpers import (  # noqa: E402
+    SCHEMA,
     daily_series,
     default_bundle,
     intraday_series,
@@ -207,3 +208,173 @@ def test_package_has_no_forbidden_imports():
         "backtest5m 顶层只允许标准库 + pydantic/fastapi；可选依赖必须延迟导入："
         f"{offenders}"
     )
+
+
+# ---------------------------------------------------------------------------
+# load_bars_with_adjustflag：复权标记与单连接语义
+# ---------------------------------------------------------------------------
+
+def _write_adjustflag_bars(path: Path, rows: list[tuple]) -> Path:
+    """按生产表结构写入指定 (code, frequency, adjustflag, ...) 行。"""
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(SCHEMA)
+        conn.executemany(
+            "INSERT INTO bars (code, frequency, adjustflag, timestamp, trading_day,"
+            " open, high, low, close, volume, amount)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def test_load_bars_with_adjustflag_empty_table_raises_clear_error(
+    tmp_path, monkeypatch
+):
+    """空库（有表无行）与旧 load_bars 一样给出可诊断错误，不返回伪造 flag。"""
+    empty = write_cache(tmp_path / "empty.sqlite3", daily_bars=[], bars_5m=[])
+    monkeypatch.setenv(data.ENV_CACHE, str(empty))
+    with pytest.raises(data.IntradayDataError, match="缓存中没有"):
+        data.load_bars_with_adjustflag("600000", "5")
+    with pytest.raises(data.IntradayDataError, match="缓存中没有"):
+        data.load_bars("600000", "5")
+
+
+def test_load_bars_with_adjustflag_unknown_code_raises_clear_error(
+    tmp_path, monkeypatch
+):
+    """无匹配标的/周期时错误信息应包含归一化代码与提示，而不是空 flag。"""
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    monkeypatch.setenv(data.ENV_CACHE, str(db))
+    with pytest.raises(data.IntradayDataError, match=r"没有 sz\.000001 的 5 分钟数据"):
+        data.load_bars_with_adjustflag("000001", "5")
+    with pytest.raises(data.IntradayDataError, match=r"没有 sz\.000001 的.*日线数据"):
+        data.load_bars_with_adjustflag("000001", "d")
+
+
+def test_load_bars_with_adjustflag_returns_flag_when_date_range_empty(
+    tmp_path, monkeypatch
+):
+    """区间内无 bar 时仍返回已选复权标记，供结果组装回显。"""
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    monkeypatch.setenv(data.ENV_CACHE, str(db))
+
+    bars, flag = data.load_bars_with_adjustflag(
+        "600000", "5", "2030-01-01", "2030-01-02"
+    )
+    assert bars == []
+    assert flag == "2"
+
+    daily, daily_flag = data.load_bars_with_adjustflag("600000", "d", "2030-01-01")
+    assert daily == []
+    assert daily_flag == "2"
+
+
+def test_load_bars_with_adjustflag_falls_back_to_only_cached_flag(
+    tmp_path, monkeypatch
+):
+    """缓存只有 adjustflag='1' 时返回 '1' 并读取对应行，不能硬编码为 '2'。"""
+    db = _write_adjustflag_bars(
+        tmp_path / "only_one.sqlite3",
+        [
+            (
+                "sh.600000",
+                "5",
+                "1",
+                "2024-01-02 09:35:00",
+                "2024-01-02",
+                10.0,
+                10.5,
+                9.5,
+                10.1,
+                1000.0,
+                10_000.0,
+            )
+        ],
+    )
+    monkeypatch.setenv(data.ENV_CACHE, str(db))
+
+    bars, flag = data.load_bars_with_adjustflag("600000", "5")
+    assert flag == "1"
+    assert len(bars) == 1
+    assert bars[0]["close"] == 10.1
+    assert data.adjustflag_for("600000", "5") == "1"
+
+
+def test_load_bars_with_adjustflag_prefers_front_adjusted_rows(tmp_path, monkeypatch):
+    """同时存在 '1' / '2' 时优先 '2'，且只返回该复权标记对应的 bar。"""
+    db = _write_adjustflag_bars(
+        tmp_path / "both_flags.sqlite3",
+        [
+            (
+                "sh.600000",
+                "5",
+                "1",
+                "2024-01-02 09:35:00",
+                "2024-01-02",
+                10.0,
+                10.5,
+                9.5,
+                10.1,
+                1000.0,
+                10_000.0,
+            ),
+            (
+                "sh.600000",
+                "5",
+                "2",
+                "2024-01-02 09:35:00",
+                "2024-01-02",
+                20.0,
+                20.5,
+                19.5,
+                20.1,
+                1000.0,
+                20_000.0,
+            ),
+            (
+                "sh.600000",
+                "5",
+                "3",
+                "2024-01-02 09:35:00",
+                "2024-01-02",
+                30.0,
+                30.5,
+                29.5,
+                30.1,
+                1000.0,
+                30_000.0,
+            ),
+        ],
+    )
+    monkeypatch.setenv(data.ENV_CACHE, str(db))
+
+    bars, flag = data.load_bars_with_adjustflag("600000", "5")
+    assert flag == "2"
+    assert [bar["close"] for bar in bars] == [20.1]
+
+
+def test_load_bars_with_adjustflag_opens_single_connection(
+    tmp_path, monkeypatch
+):
+    """复权标记选择与 bar 读取共用一次只读连接，且不再调用 adjustflag_for。"""
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    opens: list[Path] = []
+    real_open = data._open_readonly
+
+    def open_spy(path):
+        opens.append(path)
+        return real_open(path)
+
+    def fail_adjustflag(*_args, **_kwargs):
+        raise AssertionError("load_bars_with_adjustflag 不应重复调用 adjustflag_for")
+
+    monkeypatch.setattr(data, "_open_readonly", open_spy)
+    monkeypatch.setattr(data, "adjustflag_for", fail_adjustflag)
+
+    bars, flag = data.load_bars_with_adjustflag("600000", "5", path=db)
+    assert bars and flag == "2"
+    assert len(opens) == 1

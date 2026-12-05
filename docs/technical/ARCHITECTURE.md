@@ -474,8 +474,12 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | `volume` 字段缺失时兼容历史调用方 | `tests/test_backtest5m_rules.py::test_missing_volume_field_keeps_legacy_matching` |
 | 一字板 / 滑点 / 止损 | `tests/test_backtest5m_rules.py`（PRD 逐条映射见 `API_SPEC.md`） |
 | 引擎 `PreparedBars` 与旧 `list[dict]` 逐字段等价，且与 Issue #133 前旧实现黄金快照逐笔一致 | `tests/test_backtest5m_equivalence.py::test_prepared_bars_matches_list_input_exactly`、`::test_engine_matches_legacy_snapshot` |
+| `prepare_bars` 空窗口、单交易日、跨日 `prev_close` 链与 `volume` 缺省边界；`PreparedBars` 字段/元组只读且回测不改写 | `tests/test_backtest5m_equivalence.py::test_prepare_bars_single_day_window_and_prev_close_chain`、`::test_prepared_bars_is_read_only_and_not_mutated_by_run`、`::test_prepare_bars_empty_sequence_is_safe` |
+| `daily_equity_only=True` 换日落盘前一日末点、最后一天与单日窗口（1/2 根 bar）不丢点 | `tests/test_backtest5m_equivalence.py::test_daily_equity_only_writes_one_point_per_day_at_day_end`、`::test_daily_equity_only_single_day_window_keeps_final_point` |
+| `min_sell_level` 剪枝：多档持仓跳空仅卖达标格、未达标继续持有；T+1 未解锁不得放行 | `tests/test_backtest5m_rules.py::test_gap_open_sells_only_positions_whose_target_is_reached`、`::test_min_sell_level_does_not_bypass_t_plus_one_lock` |
 | 热循环函数调用数相对基线下降 ≥2.5x，峰值内存增量 ≤20MB | `tests/test_backtest5m_performance.py::test_hot_loop_call_count_and_memory_budget` |
 | 参数高原 / 参数搜索窗口级预编译复用，结果组装零重复 `adjustflag_for` DB IO | `tests/test_backtest5m_prepared_service.py::test_plateau_precompiles_once_per_window_and_reuses_across_trials`、`::test_optimize_precompiles_in_sample_and_oos_once`、`::test_load_series_returns_adjustflags_without_extra_connection` |
+| `load_bars_with_adjustflag` 空库/无匹配标的报错、区间为空仍回显 flag、仅 `1` / 优先 `2`、单只读连接 | `tests/test_backtest5m_data.py::test_load_bars_with_adjustflag_empty_table_raises_clear_error`、`::test_load_bars_with_adjustflag_unknown_code_raises_clear_error`、`::test_load_bars_with_adjustflag_returns_flag_when_date_range_empty`、`::test_load_bars_with_adjustflag_falls_back_to_only_cached_flag`、`::test_load_bars_with_adjustflag_prefers_front_adjusted_rows`、`::test_load_bars_with_adjustflag_opens_single_connection` |
 | §9.1 自身每条锚点都可解析到真实测试函数 | `tests/test_docs_evidence.py::test_architecture_evidence_ids_exist` |
 | 文档（technical/product/pm prompt）引用的测试文件与函数均真实存在 | `tests/test_docs_evidence.py::test_all_doc_test_references_exist` |
 

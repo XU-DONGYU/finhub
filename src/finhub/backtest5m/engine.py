@@ -89,11 +89,29 @@ class PreparedBars:
         prev_day_close: tuple[float | None, ...],
         trading_days: int,
     ) -> None:
-        self.rows = rows
-        self.prev_day_close = prev_day_close
-        self.trading_days = int(trading_days)
-        self.first_open = float(rows[0][0]) if rows else 0.0
-        self.last_close = float(rows[-1][1]) if rows else 0.0
+        # 内部统一转成元组，避免调用方后续修改原 list 影响已预编译窗口。
+        frozen_rows = tuple(rows)
+        frozen_prev = tuple(prev_day_close)
+        object.__setattr__(self, "rows", frozen_rows)
+        object.__setattr__(self, "prev_day_close", frozen_prev)
+        object.__setattr__(self, "trading_days", int(trading_days))
+        object.__setattr__(
+            self, "first_open", float(frozen_rows[0][0]) if frozen_rows else 0.0
+        )
+        object.__setattr__(
+            self, "last_close", float(frozen_rows[-1][1]) if frozen_rows else 0.0
+        )
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(
+            "PreparedBars 是只读预编译对象，禁止修改 "
+            f"{name!r}；请重新调用 prepare_bars 生成新对象"
+        )
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(
+            f"PreparedBars 是只读预编译对象，禁止删除 {name!r}"
+        )
 
     def __len__(self) -> int:
         return len(self.rows)
