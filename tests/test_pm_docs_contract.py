@@ -104,6 +104,7 @@ _ALLOWED_CONDITION_LITERALS = frozenset(
     {
         "XU-DONGYU",
         "user-feedback",
+        "needs-arch",
         "workflow_dispatch",
         "opened",
         "labeled",
@@ -242,6 +243,43 @@ _DEV_DISPATCH_CASES = [
             "event_name": "issues",
             "action": "opened",
             "labels": ("ready-for-dev",),
+        },
+        False,
+    ),
+    # needs-arch 架构门禁单：opened / labeled / workflow_dispatch 均不得在未移除前派单给 Dev。
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "opened",
+            "labels": ("needs-arch",),
+        },
+        False,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "opened",
+            "labels": ("needs-arch", "ready-for-dev"),
+        },
+        False,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "labeled",
+            "labels": ("needs-arch", "ready-for-dev"),
+            "label_name": "ready-for-dev",
+        },
+        False,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "workflow_dispatch",
+            "labels": ("needs-arch",),
         },
         False,
     ),
@@ -1135,3 +1173,41 @@ def test_backtest_js_transfer_fee_label_is_single_side():
     js = _read(ROOT / "src" / "finhub" / "web" / "static" / "js" / "pages" / "backtest.js")
     assert "单边过户费率" in js
     assert "双边过户费率" not in js
+
+
+def test_workflow_condition_keeps_needs_arch_exclusion_global():
+    """needs-arch 架构门禁必须在事件分支之前全局排除，防止误触发 Dev。"""
+    condition = _workflow_if_condition()
+    exclusion = "!contains(github.event.issue.labels.*.name, 'needs-arch')"
+
+    assert exclusion in condition
+    assert condition.index(exclusion) < condition.index(
+        "github.event_name == 'workflow_dispatch'"
+    )
+
+
+def test_architect_prompt_contract_and_sleep_guard():
+    """六角色架构升级契约：首席软件架构师提示词、休眠机制与协作边界必须完整存在。"""
+    arch = _read(ROOT / ".agents" / "prompts" / "architect.md")
+    for token in (
+        "首席软件架构师",
+        "严禁事项",
+        "准入门槛",
+        "NO_HIGH_IMPACT_PROPOSAL",
+        "## [RFC]",
+        "needs-arch",
+        "<!-- [ARCH-REVIEW] -->",
+    ):
+        assert token in arch, f"architect.md 缺少关键契约项：{token}"
+
+    pm = _read(ROOT / ".agents" / "prompts" / "pm.md")
+    assert "needs-arch" in pm
+    assert "architect.md" in pm
+
+    agents = _read(ROOT / "AGENTS.md")
+    assert "6 类 Agent" in agents
+    assert "architect.md" in agents
+
+    workflow = _read(ROOT / ".github" / "workflows" / "agent-architect.yml")
+    assert "NO_HIGH_IMPACT_PROPOSAL" in workflow
+    assert "needs-arch" in workflow

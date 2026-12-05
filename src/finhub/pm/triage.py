@@ -269,7 +269,7 @@ def dev_dispatch_allowed(
     与 ``.github/workflows/agent-dev.yml`` 的 ``if`` 条件保持一致：
 
     * 仅 ``XU-DONGYU`` 触发；
-    * 任意事件、任意分支都排除 ``user-feedback`` 标签；
+    * 任意事件、任意分支都全局排除 ``user-feedback`` 与 ``needs-arch`` 标签；
     * ``workflow_dispatch`` 或 ``opened`` 触发；
     * ``labeled`` 仅接受 ``ready-for-dev``。
 
@@ -278,7 +278,8 @@ def dev_dispatch_allowed(
     """
     if actor != "XU-DONGYU":
         return False
-    if "user-feedback" in tuple(labels or ()):
+    label_set = tuple(labels or ())
+    if "user-feedback" in label_set or "needs-arch" in label_set:
         return False
     if event_name == "workflow_dispatch":
         return True

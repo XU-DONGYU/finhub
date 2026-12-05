@@ -43,10 +43,10 @@ PID_QA=$!
 wait "${PID_DEV}" "${PID_QA}"
 echo "开发与测试架构 PR 已就绪，日志见 ${LOG_DIR}"
 
-# 阶段 2：安全审计（默认交由 Cursor 在 wt-security 中审查，设 RUN_LOCAL_SEC=1 可改为 CLI 自动审查）
+# 阶段 2：安全审计与重大 PR 架构复核（默认交由本地 wt-security / wt-architect 审查，设 RUN_LOCAL_SEC=1 可改为 CLI 自动安全审查）
 if [ "${RUN_LOCAL_SEC}" = "1" ]; then
   run_agent "security" "${MODEL_SEC:-deepseek-reasoner}"
   echo "安全审计已完成，请查看 GitHub PR Review 状态。"
 else
-  echo "[NEXT] 请在 Cursor 打开 ${WT_ROOT}/wt-security，引用 .agents/prompts/security.md 对 Issue #${ISSUE_ID} 关联的 PR 执行安全审查。"
+  echo "[NEXT] 请在本地打开 ${WT_ROOT}/wt-security（引用 .agents/prompts/security.md）及跨层/重大 PR 时打开 ${WT_ROOT}/wt-architect（引用 .agents/prompts/architect.md），对 Issue #${ISSUE_ID} 关联的 PR 执行审查。"
 fi
