@@ -24,7 +24,7 @@ finhub/backtest5m/
 ├── __init__.py      # 包说明与版本
 ├── data.py          # 只读 SQLite（缓存路径、代码归一化、load_bars、可用标的）
 ├── grid.py          # ATR14 Wilder / 60 日区间 / 固定锚定 / 等比网格
-├── engine.py        # 事件驱动回测（T+1、费用、印花税、涨跌停、滑点、止损、权益）
+├── engine.py        # 事件驱动回测（T+1、费用、印花税、涨跌停、滑点、止损、权益）+ PreparedBars 窗口预编译
 ├── metrics.py       # 日权益/收益、年化、Sharpe/Sortino/Calmar、回撤、聚合
 ├── optimizer.py     # 参数搜索：optuna TPE（延迟导入）+ 确定性网格兜底
 ├── report.py        # 绩效 HTML：内置自包含渲染 + 可选 quantstats
@@ -36,7 +36,10 @@ finhub/backtest5m/
 `test_backtest5m_metrics.py`、`test_backtest5m_service.py`、
 `test_backtest5m_router.py`、`test_backtest5m_rules.py`（A 股规则黄金用例）、
 `test_backtest5m_limit_pct.py`（板块涨跌停推导）、`test_config_defaults.py`（默认值）、
-`test_fees.py`（过户费口径）、`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`
+`test_fees.py`（过户费口径）、`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`、
+`test_backtest5m_equivalence.py`（PreparedBars / 旧实现逐笔等价）、
+`test_backtest5m_performance.py`（热循环调用数与内存基准）、
+`test_backtest5m_prepared_service.py`（窗口级预编译复用与零重复 DB IO）
 （离线，使用临时 SQLite）。
 
 ---
@@ -157,7 +160,16 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 - `auto_base_position=True` 时按当前价格自动建立底仓；单次回测、参数高原的
   样本内/样本外/盲测与参数搜索的样本内/样本外使用同一口径；
 - `max_positions > 0` 时限制同时持仓格数；
-- 权益曲线每个 bar 记录一次；不变量：
+- **窗口预编译（`PreparedBars` / `prepare_bars`）**：一次性解包
+  `open/close/high/low/volume/trading_day/timestamp`，预计算前一交易日收盘价与
+  交易日数；`run_backtest` 同时接受 `list[dict]`（内部预编译，兼容旧调用方）与
+  `PreparedBars`。参数高原 / 参数搜索在每个滚动窗口只预编译样本内与样本外各一次，
+  跨全部 TPE / 网格试验复用，不再按试验重复解包。预编译对象只读，调用方不得修改；
+- **O(1) 持仓状态**：热循环用 `holding_shares`、`holding_cost` 标量与
+  `min_sell_level` 剪枝维护权益、浮盈与高水位，只在成交时更新；每根 bar 不再
+  全量遍历持仓字典或全部网格档位。`daily_equity_only=True` 时只在换日与最后一根
+  bar 落盘日末净值点；
+- 权益曲线每个 bar 记录一次（`daily_equity_only=False`）；不变量：
   - `cash + holdings == capital + net_profit`
   - `realized_pnl + unrealized_pnl == net_profit`
   - 已实现盈亏含买卖两边佣金与印花税；未实现盈亏为扣未平仓买入佣金后的净额。
@@ -543,6 +555,12 @@ python -m pytest tests -q
   失败/NaN 候选不中断搜索、`evaluated` 去重；
 - 参数高原 TPE 模式：稀疏 cells、`sampler/trials_evaluated/speedup_vs_grid` 字段、
   locked.selection 为 `tpe_fold_selection`、盲测仍有效；
+- 引擎热循环：`PreparedBars` 与 `list[dict]` 逐字段等价、与旧实现黄金快照对比
+  （`net_profit` / `max_drawdown_pct` / `trades` / `equity_curve` /
+  `limit_locked_bars` / `skipped_buys`）；函数调用数相对基线下降 ≥2.5x、
+  峰值内存增量 ≤20MB；
+- 参数高原 / 参数搜索每个窗口只预编译样本内、样本外各一次，跨全部试验复用；
+  结果组装不再重复调用 `data.adjustflag_for`（由 `_load_series` 随行情带回）；
 - 绩效报告：自包含（无外链）、HTML 转义、空结果降级、文件名安全、quantstats 缺失回退；
 - FastAPI 路由（options/run/plateau/optimize/report/下载）与 400/404 错误。
 
@@ -574,6 +592,25 @@ TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏
 
 耗时随「窗口数 × K 数 × 止损数 × 每窗口 bar 数」增长；前端调用为同步请求，
 默认参数下一次高原约 13–15 秒，建议接口层按需加超时/并发限制。
+
+### 8.1 Issue #133 热循环基准（离线合成数据）
+
+口径：合成 3 年 34,560 根 5m bar（720 日 × 48 根），取前 4,224 根作为单窗口，
+固定 24 次试验（k 轮换 × 止损 0/3/5/8），`record_trades=False`、
+`daily_equity_only=True`，与参数高原 TPE 热路径一致。测试锚点：
+`tests/test_backtest5m_performance.py::test_hot_loop_call_count_and_memory_budget`。
+
+| 指标 | 旧实现 | 新实现（`PreparedBars` 复用） | 变化 |
+|---|---:|---:|---:|
+| 墙钟耗时（本机中位数，24 次试验） | 0.783 s | 0.268 s | **2.92x（-65.7%）** |
+| `cProfile` Python 函数调用 | 7,432,715 | 1,147,461 | **6.5x** |
+| 峰值 Python 内存增量（`tracemalloc`） | — | < 0.1 MB | 远低于 20 MB 预算 |
+
+> Issue #133 给出的 CI 基线为 9,230,377 次调用 / 2.23 s；不同机器绝对值不同，
+> 因此测试用「调用数 < 基线 / 2.5」作为确定性门禁，墙钟只做宽限 sanity check，
+> 避免 CI 机器抖动导致 flaky。普通 `list[dict]` 调用路径因每次重新预编译，
+> 本机为 0.307 s（2.55x），仍满足 ≥2.5x；参数高原 / 参数搜索走 `PreparedBars`
+> 复用路径。
 
 ---
 

@@ -117,7 +117,7 @@ finhub/
 │  ├─ backtest5m/          # 独立 5 分钟历史回测（不 import core/services/sources/web）
 │  │  ├─ data.py           # 只读 SQLite 5m/daily 缓存
 │  │  ├─ grid.py           # 独立区间/ATR/等比网格
-│  │  ├─ engine.py         # T+1、费用、印花税、涨跌停、停牌、滑点、止损、权益
+│  │  ├─ engine.py         # T+1、费用、印花税、涨跌停、停牌、滑点、止损、权益；PreparedBars 窗口预编译
 │  │  ├─ metrics.py        # 收益/回撤/Sharpe/Calmar/胜率
 │  │  ├─ optimizer.py      # optuna TPE 参数搜索（缺包退化网格）
 │  │  ├─ report.py         # 自包含 HTML 绩效报告（可选 quantstats）
@@ -428,6 +428,19 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 `backtest5m.md`、`API_SPEC.md` 只引用本节，不再各自维护完整测试名列表，避免同一口径
 在多份文档间漂移。
 
+**Issue #133 引擎预编译模型**：`backtest5m/engine.py` 新增只读
+`PreparedBars` 与 `prepare_bars(klines)`，一次性解包 OHLCV / 交易日 / 时间戳，
+预计算前一交易日收盘价与交易日数；`run_backtest` 兼容 `list[dict]`（内部预编译）
+与 `PreparedBars`。热循环以 `holding_shares` / `holding_cost` 标量与
+`min_sell_level` 剪枝维护权益、浮盈与高水位，只在成交时更新；开盘跳空卖出仅在
+`o >= min_sell_level` 时遍历持仓键；`daily_equity_only=True` 只在换日与最后
+一根 bar 写入日末净值点。`service.run_plateau` / `run_optimize` 每个滚动窗口
+只预编译样本内 / 样本外各一次，跨全部 TPE / 网格试验复用；`_load_series` 通过
+`data.load_bars_with_adjustflag` 一次连接带回 5m / 日线复权标记，结果组装不再
+重复调用 `data.adjustflag_for`。该优化仍局限在独立包内，不新增依赖、不改响应
+字段；离线合成基准（3 年 34,560 根 5m、单窗口 4,224 根 × 24 次试验）本机
+0.783s → 0.268s（2.92x，-65.7%），详见 `backtest5m.md` §8.1。
+
 | 口径 | 测试用例 |
 |---|---|
 | 未指定 `price_limit_pct` 时按板块推导 | `tests/test_backtest5m_limit_pct.py::test_default_limit_pct_by_board` |
@@ -460,6 +473,9 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 停牌 bar 阻断止损清仓，复牌后才清仓 | `tests/test_backtest5m_rules.py::test_zero_volume_bar_blocks_stop_liquidation` |
 | `volume` 字段缺失时兼容历史调用方 | `tests/test_backtest5m_rules.py::test_missing_volume_field_keeps_legacy_matching` |
 | 一字板 / 滑点 / 止损 | `tests/test_backtest5m_rules.py`（PRD 逐条映射见 `API_SPEC.md`） |
+| 引擎 `PreparedBars` 与旧 `list[dict]` 逐字段等价，且与 Issue #133 前旧实现黄金快照逐笔一致 | `tests/test_backtest5m_equivalence.py::test_prepared_bars_matches_list_input_exactly`、`::test_engine_matches_legacy_snapshot` |
+| 热循环函数调用数相对基线下降 ≥2.5x，峰值内存增量 ≤20MB | `tests/test_backtest5m_performance.py::test_hot_loop_call_count_and_memory_budget` |
+| 参数高原 / 参数搜索窗口级预编译复用，结果组装零重复 `adjustflag_for` DB IO | `tests/test_backtest5m_prepared_service.py::test_plateau_precompiles_once_per_window_and_reuses_across_trials`、`::test_optimize_precompiles_in_sample_and_oos_once`、`::test_load_series_returns_adjustflags_without_extra_connection` |
 | §9.1 自身每条锚点都可解析到真实测试函数 | `tests/test_docs_evidence.py::test_architecture_evidence_ids_exist` |
 | 文档（technical/product/pm prompt）引用的测试文件与函数均真实存在 | `tests/test_docs_evidence.py::test_all_doc_test_references_exist` |
 
