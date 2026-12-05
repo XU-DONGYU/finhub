@@ -1165,14 +1165,10 @@ def test_architecture_acceptance_table_covers_t1_and_suspension():
 
 
 def test_backtest_js_transfer_fee_label_is_single_side():
-    """前端字段标签必须与引擎「单边过户费率」口径一致。
-
-    main 的 ``backtest.js`` 已经是「单边过户费率（买卖各收一次）」，
-    本 PR 无需改前端；用例用于锁定文案，防止后续回退成「双边」。
-    """
-    js = _read(ROOT / "src" / "finhub" / "web" / "static" / "js" / "pages" / "backtest.js")
-    assert "单边过户费率" in js
-    assert "双边过户费率" not in js
+    """前端字段标签必须与引擎「单边过户费率」口径一致。"""
+    source = _read(ROOT / "frontend" / "src" / "pages" / "BacktestWorkspace.tsx")
+    assert "单边过户费率" in source
+    assert "双边过户费率" not in source
 
 
 def test_workflow_condition_keeps_needs_arch_exclusion_global():

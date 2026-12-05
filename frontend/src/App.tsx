@@ -1,0 +1,79 @@
+import { useEffect } from 'react';
+import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ThemeProvider } from '@/hooks/useTheme';
+import { GlobalStateProvider } from '@/hooks/useGlobalState';
+import { ToastProvider } from '@/components/ToastProvider';
+import { AppShell } from '@/components/layout/AppShell';
+import { OverviewPage } from '@/pages/OverviewPage';
+import { ScreenerPage } from '@/pages/ScreenerPage';
+import { GridPage } from '@/pages/GridPage';
+import { TrackPage } from '@/pages/TrackPage';
+import { OverlapPage } from '@/pages/OverlapPage';
+import { OpsPage } from '@/pages/OpsPage';
+import { WikiPage } from '@/pages/WikiPage';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+const ROUTE_TITLES: Record<string, string> = {
+  overview: '市场总览',
+  screener: '网格筛选',
+  grid: '网格分析',
+  backtest: '网格分析 · 5 分钟回测',
+  track: '主力追踪',
+  overlap: 'ETF 重叠分析',
+  ops: '数据与任务',
+  wiki: '网格百科',
+};
+
+function TitleSync() {
+  const location = useLocation();
+
+  useEffect(() => {
+    const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'overview';
+    const label = ROUTE_TITLES[seg] || ROUTE_TITLES.overview;
+    document.title = `FinHub · ${label}`;
+  }, [location.pathname]);
+
+  return null;
+}
+
+export function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
+        <GlobalStateProvider>
+          <ToastProvider>
+            <HashRouter>
+              <TitleSync />
+              <AppShell>
+                <Routes>
+                  <Route path="/" element={<Navigate to="/overview" replace />} />
+                  <Route path="/overview" element={<OverviewPage />} />
+                  <Route path="/screener" element={<ScreenerPage />} />
+                  <Route path="/grid" element={<GridPage />} />
+                  <Route path="/backtest" element={<GridPage defaultMode="5m" />} />
+                  <Route path="/track" element={<TrackPage />} />
+                  <Route path="/overlap" element={<OverlapPage />} />
+                  <Route path="/ops" element={<OpsPage />} />
+                  <Route path="/wiki" element={<WikiPage />} />
+                  <Route path="*" element={<Navigate to="/overview" replace />} />
+                </Routes>
+              </AppShell>
+            </HashRouter>
+          </ToastProvider>
+        </GlobalStateProvider>
+      </ThemeProvider>
+    </QueryClientProvider>
+  );
+}
+
+export default App;

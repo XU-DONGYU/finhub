@@ -12,7 +12,7 @@
 ## 1. 总体分层
 
 ```
-web/ (显示层)           原生 HTML + ES Modules，无构建、无 CDN
+web/ (显示层)           React + Vite 预构建离线静态包（源码 frontend/，零 CDN）
    │  HTTP /hub/api/v1
 api/ (接口层)           FastAPI 路由、Pydantic 契约、鉴权/限流/CSRF、错误映射
    │
@@ -137,7 +137,7 @@ finhub/
 │  │  ├─ deps.py           # 依赖注入
 │  │  ├─ schemas.py        # Pydantic 契约
 │  │  └─ routers/          # overview/screener/grid/track/overlap/ops
-│  └─ web/                 # index.html + static/{css,js}（含 pages/wiki.js 百科）
+│  └─ web/                 # Vite 预构建离线产物（index.html + static/assets/*，源码在 frontend/）
 ├─ scripts/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
 │  ├─ rework_push.py       # CI 入口：HEAD_REF → finhub.ci.rework_push
@@ -314,28 +314,32 @@ finhub/
 
 ## 7. 前端
 
-- `/hub/` 单页应用，7 个主导航 Hash 路由：`#/overview`、`#/screener`、`#/grid`、
+- `/hub/` 单页应用（React 18 + TypeScript + Vite + Tailwind CSS + TanStack Query + React Router），
+  源码位于 `frontend/`，预构建离线产物输出并提交至 `src/finhub/web/`（零外部 CDN、本地打包字体，
+  Python 生产与 CI 无需 Node.js）；7 个主导航 Hash 路由：`#/overview`、`#/screener`、`#/grid`、
   `#/track`、`#/overlap`、`#/ops`、`#/wiki`；`#/backtest` 作为网格分析页的
-  5 分钟回测兼容入口保留（复用 `grid.mount(..., {mode:'5m'})`），因此共 8 条
-  Hash 路由。未知路由由 `router.js` 回退 `#/overview`。
-- 原生 ES Modules，无构建、无 CDN、无内联事件；SVG 自绘图表。
-- `#/wiki`「网格百科」是独立知识页（`pages/wiki.js` + `.wiki-*` 样式）：按
+  5 分钟回测兼容入口保留（复用 `<GridPage defaultMode="5m" />`），因此共 8 条
+  Hash 路由。未知路由由 `App.tsx` 回退 `#/overview`。
+- 全站数据图表使用按需 tree-shaking 的 **ECharts**（价格/布林/Keltner 通道、120 日收盘+网格档位叠加、
+  5 分钟回测权益/回撤曲线、参数高原二维热力图、ETF 重叠热力图/对比柱图、主力资金趋势图）；
+  零外链 CDN、零内联 `<script>` 与内联 `on*` 事件，严格满足服务端 CSP 策略。
+- `#/wiki`「网格百科」是独立知识页（`frontend/src/pages/WikiPage.tsx` + `frontend/src/data/wikiData.ts`）：按
   「本质与前提 → 筛选 → 网格构建 → 5 分钟回测 → 组合/追踪/运维 → 术语表」
-  六章解释全站维度、指标、方法、精确公式与缩写；内置 3 幅原生 `<svg>`
+  六章解释全站维度、指标、方法、精确公式与缩写；内置 3 幅随主题自适应的原生 `<svg>`
   原理图。它**只读前端常量、不调用 API、不复制业务计算**，并通过
   `#/wiki?section=<sec>`（兼容 `ch1`/`chapter-1`）与 `#/wiki?term=<id>`
   定位章节/词条；第六章支持关键词实时搜索与模块标签筛选。
-  `pages/wiki.js` 导出 `resolveSectionId()` / `resolveTermId()` / `filterGlossary()`
+  `wikiData.ts` 导出 `resolveSectionId()` / `resolveTermId()` / `filterGlossary()`
   纯函数，页面与测试共用；`tests/test_wiki_page.py` 既静态锁定六章、3 幅 SVG、
   79 个词条与公式标识，也在 Node 可用时导入上述纯函数，覆盖 `ch1`/`chapter-1`
   别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
-- 所有页面共享：顶部导航、数据日期条、加载骨架、错误提示、空状态。空态引导与错误态
-  严格分离：筛选页用 `has_run`、主力追踪页与 ETF 重叠页用 `has_sync`；空库提示
-  「尚未执行/同步」并给出入口（`#/ops` 或重新加载），真实异常才显示红色错误态与重试。
-  `#/overlap` 必须先完成 `/overlap/indices` 判定再决定是否请求 matrix/pairs，避免空库
-  冷启动的 503 红字。
+- 所有页面共享 `AppShell`：可折叠左侧边栏、顶部数据日期状态条与代码快速跳转、日/夜主题切换、
+  加载骨架、错误提示与空状态引导。空态引导与错误态严格分离：筛选页用 `has_run`、
+  主力追踪页与 ETF 重叠页用 `has_sync`；空库提示「尚未执行/同步」并给出入口（`#/ops` 或重新加载），
+  真实异常才显示红色错误态与重试。`#/overlap` 必须先完成 `/overlap/indices` 判定再通过
+  TanStack Query `enabled` 门控决定是否请求 matrix/pairs，避免空库冷启动的 503 红字。
 - 列表统一分页（默认 50/页）、排序、搜索防抖；详情用右侧抽屉。
 - 免责声明固定可见：研究工具，不构成投资建议。
 

@@ -17,10 +17,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "src" / "finhub" / "web"
 INDEX = WEB / "index.html"
-MAIN = WEB / "static" / "js" / "main.js"
-ROUTER = WEB / "static" / "js" / "router.js"
-WIKI = WEB / "static" / "js" / "pages" / "wiki.js"
-CSS = WEB / "static" / "css" / "app.css"
+FE_SRC = ROOT / "frontend" / "src"
+APP_TSX = FE_SRC / "App.tsx"
+APP_SHELL = FE_SRC / "components" / "layout" / "AppShell.tsx"
+WIKI_PAGE = FE_SRC / "pages" / "WikiPage.tsx"
+WIKI_DATA = FE_SRC / "data" / "wikiData.ts"
+CSS = FE_SRC / "index.css"
+TOKENS_CSS = FE_SRC / "styles" / "tokens.css"
+
 ARCHITECTURE = ROOT / "docs" / "technical" / "ARCHITECTURE.md"
 TECH_ARCHITECTURE = ROOT / "docs" / "technical" / "TECH-ARCHITECTURE.md"
 README = ROOT / "README.md"
@@ -73,20 +77,21 @@ def _read(path: Path) -> str:
 
 
 def test_wiki_assets_exist_and_routes_registered():
-    assert WIKI.is_file(), "缺少 pages/wiki.js"
-    assert re.search(r"export function mount\s*\(", _read(WIKI)), "wiki.js 未导出 mount()"
-    assert re.search(r"^\s{2}wiki:\s*\{", _read(MAIN), re.MULTILINE), "main.js 未注册 wiki 路由"
-    assert "import * as wikiPage from './pages/wiki.js';" in _read(MAIN)
-    assert "wikiPage.mount" in _read(MAIN)
-    assert "wiki: '网格百科'" in _read(ROUTER), "router.js 缺少 wiki 标题"
-    html = _read(INDEX)
-    assert 'href="#/wiki"' in html
-    assert 'data-route="wiki"' in html
-    assert "网格百科" in html
+    assert WIKI_PAGE.is_file(), "缺少 WikiPage.tsx"
+    assert WIKI_DATA.is_file(), "缺少 wikiData.ts"
+    assert "export function WikiPage" in _read(WIKI_PAGE), "WikiPage.tsx 未导出 WikiPage"
+    app_tsx = _read(APP_TSX)
+    assert 'path="/wiki"' in app_tsx, "App.tsx 未注册 /wiki 路由"
+    assert "WikiPage" in app_tsx
+    assert "wiki: '网格百科'" in app_tsx, "ROUTE_TITLES 缺少 wiki 标题"
+    shell = _read(APP_SHELL)
+    assert "path: '/wiki'" in shell
+    assert "网格百科" in shell
+    assert INDEX.is_file()
 
 
 def test_wiki_renders_six_chapters_in_logic_order():
-    page = _read(WIKI)
+    page = _read(WIKI_PAGE)
     for index in range(1, 7):
         assert f'id="sec-{index}"' in page, f"缺少第 {index} 章锚点"
     for title in CHAPTER_TITLES:
@@ -96,7 +101,7 @@ def test_wiki_renders_six_chapters_in_logic_order():
 
 
 def test_wiki_contains_three_native_svg_diagrams():
-    page = _read(WIKI)
+    page = _read(WIKI_PAGE)
     assert page.count("<svg") >= 3, "至少需要 3 幅原生 SVG"
     for title in (
         "等比网格档位与止损示意图",
@@ -112,7 +117,7 @@ def test_wiki_contains_three_native_svg_diagrams():
 
 
 def test_wiki_contains_core_formula_identifiers():
-    page = _read(WIKI)
+    combined = _read(WIKI_PAGE) + "\n" + _read(WIKI_DATA)
     for token in (
         "242", "243", "252", "plateau_score", "Σmin", "C_w", "Jaccard", "MAD",
         "pct_250", "median_atr", "60d_hl", "min_fee", "TTM Squeeze", "BOLL",
@@ -120,76 +125,74 @@ def test_wiki_contains_core_formula_identifiers():
         "OU", "Sharpe", "Sortino", "Calmar", "MDD", "PF", "L1", "L2",
         "backtest5m", "run_plateau", "round_trip_cost", "cost_cover",
     ):
-        assert token in page, f"缺少核心公式/口径标识：{token}"
-    assert "std(log(close_t / close_{t−1}), ddof=1) × √242" in page, "242 年化波动公式缺失"
-    assert "mean(metric) − stdev(metric)" in page, "plateau_score 公式缺失"
+        assert token in combined, f"缺少核心公式/口径标识：{token}"
+    assert "std(log(close_t / close_{t−1}), ddof=1) × √242" in combined, "242 年化波动公式缺失"
+    assert "mean(metric) − stdev(metric)" in combined, "plateau_score 公式缺失"
 
 
 def test_wiki_glossary_covers_all_core_abbreviations():
-    page = _read(WIKI)
+    data = _read(WIKI_DATA)
+    page = _read(WIKI_PAGE)
     for term in CORE_ABBREVIATIONS:
-        assert term in page, f"术语表缺少核心缩写：{term}"
+        assert term in data, f"术语表缺少核心缩写：{term}"
     for term in OFFICIAL_GLOSSARY_TERMS:
-        assert term in page, f"WIKI_SPEC 术语表缺少：{term}"
+        assert term in data, f"WIKI_SPEC 术语表缺少：{term}"
     for term_id in CORE_TERM_IDS:
-        assert f"id: '{term_id}'" in page, f"术语表缺少稳定 id：{term_id}"
-    # PR 明确录入 79 个词条；数量下滑视为术语表回归。
-    assert page.count("id: '") >= 79, "术语表词条数量不足 79"
-    assert "aliases:" in page and "modules:" in page
-    assert "data-term=" in page and '"term-' in page
+        assert f"id: '{term_id}'" in data, f"术语表缺少稳定 id：{term_id}"
+    assert data.count("id: '") >= 79, "术语表词条数量不足 79"
+    assert "aliases:" in data and "modules:" in data
+    assert "data-term=" in page and "term-${item.id}" in page
 
 
 def test_wiki_search_filter_and_deep_link_logic():
-    page = _read(WIKI)
+    page = _read(WIKI_PAGE)
+    data = _read(WIKI_DATA)
     for token in (
-        "#wiki-search", "wiki-module-filters", "wiki-glossary", "data-wiki-module",
-        "renderGlossary", "applyFilter", "termSearchText", "normalizeQuery",
-        "filterGlossary",
-        "state.query", "state.module", "aria-pressed", "清除条件",
+        "wiki-search", "wiki-module-filters", "wiki-glossary", "data-wiki-module",
+        "filterGlossary", "aria-pressed", "清除条件",
     ):
         assert token in page, f"缺少搜索/筛选实现：{token}"
+    for token in ("termSearchText", "normalizeQuery", "filterGlossary", "resolveTermId", "resolveSectionId"):
+        assert token in data, f"wikiData 缺少纯函数：{token}"
     for label in ("全部", "网格筛选", "网格构建", "5分钟回测", "ETF重叠", "主力追踪", "运维与风控"):
-        assert label in page, f"模块筛选缺少标签：{label}"
-    assert "termSearchText(item).includes(key)" in page, "搜索未做关键词包含匹配"
-    assert "filterGlossary(state.query, state.module)" in page, "页面应复用纯函数过滤"
-    assert "params.term" in page and "params.section" in page, "未消费 term/section 深链参数"
-    assert "if (params.term && focusTerm(params.term))" in page
-    assert "if (params.section) focusSection(params.section)" in page
-    # 非法 term/section 时 focus* 返回 false，页面继续整页渲染，不抛错。
-    assert "resolveTermId" in page and "resolveSectionId" in page
-    assert "focusTerm" in page and "focusSection" in page
-    assert "URLSearchParams" in page, "缺少 hash 查询串解析兜底"
-    assert "is-target" in page, "定位后未加高亮样式"
-    assert "scrollIntoView" in page, "定位后未滚动到目标"
+        assert label in data, f"模块筛选缺少标签：{label}"
+    assert "termSearchText(item).includes(key)" in data
+    assert "filterGlossary(query, activeModule, GLOSSARY)" in page
+    assert "searchParams.get('term')" in page and "searchParams.get('section')" in page
+    assert "is-target" in page
+    assert "scrollIntoView" in page
     for alias in ("ch1", "chapter-1", "sec-1", "sec-6", "glossary"):
-        assert alias in page, f"section 别名缺失：{alias}"
+        assert alias in data, f"section 别名缺失：{alias}"
 
 
 def test_wiki_is_pure_frontend_without_api_calls():
-    page = _read(WIKI)
-    assert "from '../api.js'" not in page
-    assert "api." not in page.replace("api/app.py", "").replace("api/routers/ops.py", "")
-    assert "fetch(" not in page
-    assert "await " not in page
-    assert "../format.js" in page, "应只依赖同源 format.js"
+    for src in (_read(WIKI_PAGE), _read(WIKI_DATA)):
+        assert "@/lib/api" not in src
+        assert "api." not in src.replace("api/app.py", "").replace("api/routers/ops.py", "")
+        assert "fetch(" not in src
+        assert "await " not in src
 
 
 def test_wiki_css_exists_and_supports_target_highlight():
     css = _read(CSS)
+    tokens = _read(TOKENS_CSS)
+    page = _read(WIKI_PAGE)
     for selector in (
-        ".wiki-page", ".wiki-hero", ".wiki-chapter", ".wiki-chapter.is-target",
-        ".wiki-glossary", ".wiki-term", ".wiki-term.is-target", ".wiki-svg",
-        ".wiki-module-chip", ".wiki-formula",
+        ".wiki-chapter.is-target",
+        ".wiki-term.is-target",
+        ".wiki-svg",
     ):
         assert selector in css, f"缺少样式：{selector}"
-    assert "var(--surface)" in css and "var(--accent)" in css, "wiki 样式应使用主题变量"
-    assert "@media (max-width: 900px)" in css, "缺少移动端适配"
+    for marker in ("wiki-page", "wiki-hero", "wiki-glossary", "wiki-term", "wiki-module-chip"):
+        assert marker in page
+    assert "--surface" in tokens and "--accent" in tokens, "tokens.css 应提供主题变量"
+    assert "lg:" in page, "WikiPage 应具备响应式断点布局"
 
 
 def test_docs_reference_wiki_page_and_nav():
     architecture = _read(ARCHITECTURE)
     assert "网格百科" in architecture and "#/wiki" in architecture
-    assert "wiki.js" in architecture
+    assert "WikiPage.tsx" in architecture
     user_guide = _read(USER_GUIDE)
     assert "网格百科" in user_guide and "#/wiki" in user_guide
     assert "七大" in user_guide or "7 个" in user_guide or "七个" in user_guide
@@ -206,12 +209,12 @@ NODE = shutil.which("node")
 
 @lru_cache(maxsize=1)
 def _wiki_probe() -> dict:
-    """在 Node 可用时直接导入 wiki.js 的纯函数，验证真实检索/定位行为。
+    """在 Node 可用时直接导入 wikiData.ts 的纯函数，验证真实检索/定位行为。
 
     页面本身不依赖 Node；CI 未安装 node 时跳过行为用例，静态结构用例仍会执行。
     """
     if not NODE:
-        pytest.skip("未安装 node，跳过 wiki.js 纯函数行为测试")
+        pytest.skip("未安装 node，跳过 wikiData.ts 纯函数行为测试")
     script = """
 import {
   GLOSSARY,
@@ -260,17 +263,18 @@ const probe = {
   ),
 };
 process.stdout.write(JSON.stringify(probe));
-""" % json.dumps(WIKI.resolve().as_uri())
+""" % json.dumps(WIKI_DATA.resolve().as_uri())
     completed = subprocess.run(
         [NODE, "--input-type=module", "-e", script],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
         check=False,
     )
     assert completed.returncode == 0, (
-        "node 导入 wiki.js 失败：\n"
+        "node 导入 wikiData.ts 失败：\n"
         f"stdout={completed.stdout}\nstderr={completed.stderr}"
     )
     return json.loads(completed.stdout)
@@ -332,12 +336,10 @@ def test_wiki_glossary_filter_matches_case_chinese_and_modules():
 
 
 def test_unknown_route_falls_back_to_overview():
-    router = _read(ROUTER)
-    assert "if (!routes[route]) {" in router
-    assert "location.replace('#/overview')" in router
-    assert "route = 'overview';" in router
-    assert re.search(r"^\s{2}wiki:\s*\{\s*title:\s*'网格百科'", _read(MAIN), re.MULTILINE)
-    assert re.search(r"^\s{2}backtest:\s*\{", _read(MAIN), re.MULTILINE), "#/backtest 兼容入口丢失"
+    app_tsx = _read(APP_TSX)
+    assert '<Route path="*" element={<Navigate to="/overview" replace />} />' in app_tsx
+    assert 'path="/wiki"' in app_tsx
+    assert 'path="/backtest"' in app_tsx, "#/backtest 兼容入口丢失"
 
 
 def test_route_count_docs_are_consistent():
@@ -355,4 +357,4 @@ def test_route_count_docs_are_consistent():
         assert ("7 个" in text or "七个" in text or "七大" in text), f"{name} 未写明 7 个主导航入口"
         assert "八页 Hash 路由" not in text, f"{name} 仍在使用与导航表冲突的「八页」口径"
     assert "#/backtest" in tech and "兼容入口" in tech
-    assert "wiki.js" in architecture and "tests/test_wiki_page.py" in architecture
+    assert "WikiPage.tsx" in architecture and "tests/test_wiki_page.py" in architecture

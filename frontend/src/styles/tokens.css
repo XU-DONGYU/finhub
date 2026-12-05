@@ -1,0 +1,84 @@
+/* FinHub Design Tokens — synchronized with .stitch/DESIGN.md */
+:root {
+  color-scheme: light;
+  --font-sans: "Plus Jakarta Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+
+  --bg: #F6F7F9;
+  --surface: #FFFFFF;
+  --surface-2: #EEF1F5;
+  --surface-3: #E5E9F0;
+  --border: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --text: #111827;
+  --text-2: #475569;
+  --text-3: #64748B;
+
+  --accent: #1D4ED8;
+  --accent-2: #1E40AF;
+  --accent-soft: #EFF6FF;
+  --accent-line: #BFDBFE;
+
+  /* A-Share Financial Semantics: Red = Up/Gain, Green = Down/Loss */
+  --up: #C62828;
+  --up-soft: #FEF2F2;
+  --down: #15803D;
+  --down-soft: #F0FDF4;
+  --warn: #B45309;
+  --warn-soft: #FFFBEB;
+  --danger: #C62828;
+  --danger-soft: #FEF2F2;
+  --good: #15803D;
+  --good-soft: #F0FDF4;
+  --info: #1D4ED8;
+  --info-soft: #EFF6FF;
+
+  --chart-main: #1D4ED8;
+  --chart-aux: #B45309;
+  --chart-grid-line: #E2E8F0;
+  --chart-axis-text: #64748B;
+  --chart-tooltip-bg: rgba(255, 255, 255, 0.96);
+
+  --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
+  --shadow-md: 0 10px 30px rgba(17, 24, 39, 0.12);
+}
+
+html.dark {
+  color-scheme: dark;
+  --bg: #0D1117;
+  --surface: #151B23;
+  --surface-2: #1C2430;
+  --surface-3: #232D3B;
+  --border: #26303D;
+  --border-strong: #374556;
+  --text: #E6EDF3;
+  --text-2: #B3C0CF;
+  --text-3: #8B949E;
+
+  --accent: #60A5FA;
+  --accent-2: #93C5FD;
+  --accent-soft: #172554;
+  --accent-line: #1E3A8A;
+
+  --up: #F87171;
+  --up-soft: rgba(248, 113, 113, 0.14);
+  --down: #4ADE80;
+  --down-soft: rgba(74, 222, 128, 0.14);
+  --warn: #FBBF24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --good: #4ADE80;
+  --good-soft: rgba(74, 222, 128, 0.14);
+  --info: #60A5FA;
+  --info-soft: rgba(96, 165, 250, 0.16);
+
+  --chart-main: #60A5FA;
+  --chart-aux: #FBBF24;
+  --chart-grid-line: #26303D;
+  --chart-axis-text: #8B949E;
+  --chart-tooltip-bg: rgba(21, 27, 35, 0.96);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.5);
+}

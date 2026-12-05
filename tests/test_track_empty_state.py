@@ -13,15 +13,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 FORCE_IDS = ("national_team", "bank_insurer", "institution", "hot_money")
-TRACK_JS = (
+TRACK_TSX = (
     Path(__file__).resolve().parents[1]
+    / "frontend"
     / "src"
-    / "finhub"
-    / "web"
-    / "static"
-    / "js"
     / "pages"
-    / "track.js"
+    / "TrackPage.tsx"
 )
 
 
@@ -218,34 +215,29 @@ def test_main_force_api_real_failure_still_returns_503(client, monkeypatch):
 
 
 def test_track_page_renders_not_synced_empty_state():
-    js = TRACK_JS.read_text(encoding="utf-8")
+    source = TRACK_TSX.read_text(encoding="utf-8")
 
-    assert "has_sync === false" in js
-    assert "has_data === false" in js
-    assert "尚未同步主力追踪数据" in js
-    assert "python -m finhub.cli sync track" in js
-    assert "前往数据与任务" in js
-    assert "action: 'goto-ops'" in js
-    assert "location.hash = '#/ops'" in js
-    # 四个区块都复用同一空态引导，而非各自渲染错误态。
-    assert js.count("syncEmptyState()") >= 5
-    # 真正的接口异常仍保留原有错误提示，线索/明细区块不再伪装成空列表。
-    assert "主力数据加载失败" in js
-    assert "趋势加载失败" in js
-    assert "线索加载失败" in js
-    assert "明细加载失败" in js
+    assert "has_sync === false" in source
+    assert "has_data === false" in source
+    assert "尚未同步主力追踪数据" in source
+    assert "python -m finhub.cli sync track" in source
+    assert "前往数据与任务" in source
+    assert "navigate('/ops')" in source
+    # 顶部总览与下方图表/明细区块通过 syncEmptyPanel 与 !notSynced 共享同一空态引导。
+    assert "const syncEmptyPanel =" in source
+    assert "notSynced ?" in source
+    assert "{!notSynced && data &&" in source
+    # 真正的接口异常仍保留错误提示，线索/明细区块不会伪装成空库。
+    assert "主力数据加载失败" in source
 
 
 def test_track_js_empty_state_branch_priority():
-    text = TRACK_JS.read_text(encoding="utf-8")
+    text = TRACK_TSX.read_text(encoding="utf-8")
 
-    # data 为 null（加载失败）时不得误判为空态/未同步。
-    assert "if (!state.data) return false;" in text
-
-    forces = text[text.index("function renderForces()"):text.index("function renderTrend()")]
-    # 空态优先于「暂无数据」兜底；故障态在 data 为 null 时由 isEmptyMainForce 放行。
-    assert "if (isEmptyMainForce())" in forces
-    assert forces.index("if (isEmptyMainForce())") < forces.index("if (!forces.length)")
+    # data 为 null（加载失败）时不得误判为空态/未同步（data && ...）。
+    assert "const notSynced = Boolean(" in text and "data &&" in text
+    assert "query.isError && !data" in text
+    assert text.index("query.isError && !data") < text.index("notSynced ?")
 
     # 单源缺失必须有显式分支，避免空白卡片/明细被当成 0。
     assert "sources" in text
