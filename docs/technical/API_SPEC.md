@@ -388,23 +388,30 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 | GET | `/overlap/members` | `a`、`b`、`belong=both|a|b|all`、`page`、`page_size`、`weight_date`、`q` |
 
 `GET /overlap/indices` 在原有 `weight_date`、`dates`、`indices` 之外新增布尔字段
-`has_sync`：`overlap_dates()` 为空（刚 `initdb`、尚未同步指数月末权重）时为 `false`，
-同时 `weight_date=null`、`dates=[]`、`indices` 仍返回完整清单；已有重叠物化结果时为
-`true`。该字段只用于空态判定，**不改变** `/overlap/pairs` 与 `/overlap/matrix` 的既有
-契约：无重叠数据时仍返回 503 `DATA_UNAVAILABLE`（目标日期存在但 pair 不存在时返回
-404 `NOT_FOUND`）。前端 `#/overlap` 依据 `has_sync=false`（或 `dates` 为空且无
-`weight_date`）展示「尚未同步指数重叠数据」并引导 `#/ops`，此时不再请求 matrix/pairs；
-真实故障仍显示「矩阵加载失败」「重叠对比加载失败」与重试按钮。
+`has_sync`：其精确口径是**是否已有 `overlap_pair` 物化结果**（`overlap_dates()` 是否
+非空），不是「是否已同步指数权重」——只同步权重但未重建重叠时仍为 `false`。刚 `initdb`
+时为 `false`，同时 `weight_date=null`、`dates=[]`、`indices` 仍返回完整清单；已生成
+重叠物化结果时为 `true`。旧后端响应缺少该字段时前端按 `null` 处理并回退到
+`dates`/`weight_date` 判定，兼容灰度与回滚。该字段只用于空态判定，**不改变**
+`/overlap/pairs` 与 `/overlap/matrix` 的既有契约：无物化重叠数据（空库）时仍返回
+503 `DATA_UNAVAILABLE`；已有物化结果但目标日期 pair 不存在时返回 404 `NOT_FOUND`。
+前端 `#/overlap` 依据 `has_sync=false`（或旧后端 `dates` 为空且无 `weight_date`）展示
+「尚未同步指数重叠数据」并引导 `#/ops`，此时不再请求 matrix/pairs；真实故障仍显示
+「矩阵加载失败」「重叠对比加载失败」与重试按钮。
 
 `sigma_min` = 权重重叠 Σmin；`cw_a_b` = A 的权重落在 B 成分里的比例；`cov_a_b` = 数量覆盖；
 `jaccard` = 名单相似度。小样本（1–2 只）会置 null 并标记 `suppressed="small_n"`；
 两指数权重日期不一致时 `status="date_mismatch"`，全部指标 null。
 
 回归测试：`tests/test_overlap_empty_state.py::test_overlap_indices_reports_has_sync_flag`
-锁定服务层 false/true 翻转与既有字段兼容；`tests/api/test_overlap_empty_state.py::test_overlap_indices_api_empty_db_returns_has_sync_false`
-锁定 API 200 空态；`tests/frontend/test_overlap_page_empty_state.py::test_overlap_empty_state_uses_has_sync_and_guides_to_ops`
-锁定前端先判定 `has_sync`、空库不发 matrix/pairs、真实故障仍显示错误态；
-`tests/test_api_smoke.py::test_overlap_missing_is_404` 继续守护 pairs 的 404/503 契约。
+锁定服务层 false/true 翻转与既有字段兼容，
+`test_overlap_indices_has_sync_tracks_materialized_overlap` 锁定「只同步权重未重建」
+仍为 false；`tests/api/test_overlap_empty_state.py::test_overlap_indices_api_empty_db_returns_has_sync_false`
+锁定 API 200 空态，`test_overlap_pairs_api_empty_db_returns_503`、
+`test_overlap_matrix_api_empty_db_returns_503` 与
+`test_overlap_pairs_synced_but_pair_missing_returns_404` 精确区分 503/404；
+`tests/frontend/test_overlap_page_empty_state.py::test_overlap_empty_state_uses_has_sync_and_guides_to_ops`
+锁定前端先判定 `has_sync`、空库不发 matrix/pairs、`bootstrap` 重置与真实故障错误态。
 
 ## 运维
 

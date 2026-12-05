@@ -208,8 +208,9 @@ export function mount(root, ctx) {
    */
   function notSynced() {
     if (!state.indicesReady || state.indicesError) return false;
+    if (state.hasSync === true) return false;
     if (state.hasSync === false) return true;
-    // 兼容旧后端：既无权重日期也无日期列表时同样按未同步处理。
+    // 兼容旧后端（无 has_sync 字段）：既无物化日期也无权重日期时按未同步处理。
     return !state.dates.length && !state.weightDate;
   }
 

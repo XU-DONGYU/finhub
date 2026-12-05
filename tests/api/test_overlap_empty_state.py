@@ -1,10 +1,11 @@
 """``GET /api/v1/overlap/indices`` 空库契约（Issue #120）。
 
-空库（``initdb`` 后未同步指数权重）返回 ``200`` + ``has_sync: false``，
+空库（``initdb`` 后尚未生成重叠物化结果）返回 ``200`` + ``has_sync: false``，
 与 ``#/screener`` 的 ``has_run``、``#/track`` 的 ``has_sync`` 同口径。
 本文件从 API 层复核最小契约，便于 QA 按 ``pytest tests/api`` 单独执行；
-``/overlap/pairs``、``/overlap/matrix`` 在无数据时仍返回 404/503 的既有断言
-保留在 ``tests/test_api_smoke.py::test_overlap_missing_is_404``。
+``/overlap/pairs`` 的三种状态在此精确锁定：空库 → 503 ``DATA_UNAVAILABLE``、
+已同步但目标 pair 不存在 → 404 ``NOT_FOUND``、成功路径由服务层测试覆盖。
+``tests/test_api_smoke.py::test_overlap_missing_is_404`` 继续保留宽口径回归。
 """
 from __future__ import annotations
 
@@ -60,11 +61,40 @@ def test_overlap_indices_api_synced_db_returns_has_sync_true(client):
     assert data["dates"] == ["2026-10-30"]
 
 
-def test_overlap_pairs_api_still_returns_missing_data_error(client):
-    """新增 has_sync 不得把 pairs 的 404/503 语义改成 200 空态。"""
+def test_overlap_pairs_api_empty_db_returns_503(client):
+    """空库无物化重叠结果时，pairs 必须返回 503 DATA_UNAVAILABLE，而非 404。"""
     http, _repos = client
 
     response = http.get("/api/v1/overlap/pairs?a=000300&b=000905")
 
-    assert response.status_code in (404, 503)
-    assert response.json()["ok"] is False
+    assert response.status_code == 503
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "DATA_UNAVAILABLE"
+
+
+def test_overlap_matrix_api_empty_db_returns_503(client):
+    """空库无物化重叠结果时，matrix 也必须保持 503 DATA_UNAVAILABLE。"""
+    http, _repos = client
+
+    response = http.get("/api/v1/overlap/matrix?mode=smin")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "DATA_UNAVAILABLE"
+
+
+def test_overlap_pairs_synced_but_pair_missing_returns_404(client):
+    """已同步（has_sync=true）但请求的 pair 不在物化结果中 → 404，不是 503。"""
+    http, repos = client
+    repos.track.save_overlap(
+        "2026-10-30",
+        [{"a": "000300", "b": "000905", "status": "ok", "inter": 3}],
+        {"smin": {"codes": ["000300", "000905"], "values": [[1.0, 0.5], [0.5, 1.0]]}},
+    )
+
+    response = http.get("/api/v1/overlap/pairs?a=000016&b=000852")
+
+    assert response.status_code == 404
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "NOT_FOUND"

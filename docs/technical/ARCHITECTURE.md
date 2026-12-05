@@ -185,18 +185,21 @@ finhub/
   模块级常量。前端 `#/track` 据此渲染「尚未同步主力追踪数据」空态及 `#/ops`「主力追踪同步」
   入口，并提示可运行 `python -m finhub.cli sync track`；真正的读库/上游异常才走错误态。
   该口径与筛选页 `has_run` 一致：空库不等于业务结论（「没有数据」不是「没有主力资金」）。
-- ETF 重叠空态语义：`services.tracking.overlap_indices()` 返回 `has_sync`，值为
-  `overlap_dates()` 是否非空（即是否已有 `overlap_pair` 物化结果）。刚 `initdb` 时返回
+- ETF 重叠空态语义：`services.tracking.overlap_indices()` 返回 `has_sync`，精确口径是
+  **是否已有 `overlap_pair` 物化结果**（`overlap_dates()` 是否非空），而不是「是否已同步
+  指数权重」：只跑了权重同步但未 `rebuild_overlap` 时仍为 `false`。刚 `initdb` 时返回
   `has_sync=false`，同时保留 `weight_date=null`、`dates=[]` 与完整 `indices` 列表；
-  同步指数权重并重建重叠后返回 `has_sync=true`。`overlap_pair` / `overlap_matrix` /
+  权重同步并重建重叠后返回 `has_sync=true`。`overlap_pair` / `overlap_matrix` /
   `overlap_members` 在无数据时**继续**抛 `DataUnavailableError`（HTTP 503）或
-  `NotFoundError`（404），不因新增 `has_sync` 改成 200 空态——空态判定责任在前端：
-  `#/overlap` 先 `await loadIndices()`，`has_sync=false`（或 `dates` 为空且无
+  `NotFoundError`（404）：空库/无物化结果为 503，已有物化结果但目标日期 pair 不存在为
+  404，不因新增 `has_sync` 改成 200 空态。空态判定责任在前端：`#/overlap` 先
+  `await loadIndices()`，`has_sync=false`（或旧后端无该字段且 `dates` 为空、无
   `weight_date`）时不再请求 `/overlap/matrix`、`/overlap/pairs`，而是在
   `#ov-matrix` / `#ov-detail` 展示「尚未同步指数重叠数据」并提供 `#/ops` 与
-  「重新加载」入口；只有 `/overlap/indices` 自身失败，或已同步后 matrix/pair 请求
-  异常时，才显示「矩阵加载失败」「重叠对比加载失败」错误态与重试按钮。
-  该口径与 `#/screener` 的 `has_run`、`#/track` 的 `has_sync` 一致。
+  「重新加载」入口；`has_sync=true` 时即使日期为空也不降级为空态。只有
+  `/overlap/indices` 自身失败，或已同步后 matrix/pair 请求异常时，才显示
+  「矩阵加载失败」「重叠对比加载失败」错误态与重试按钮。该口径与 `#/screener` 的
+  `has_run`、`#/track` 的 `has_sync` 一致。
 - API 单位：为兼容旧 screener 契约，`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`adx` 等字段
   仍返回小数比例，前端统一格式化；新增字段一律用 `_pct` 后缀且为百分数值。
 - 时间：`YYYY-MM-DD`（交易日）或 ISO8601 带时区（时间戳）。
