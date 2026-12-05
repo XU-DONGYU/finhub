@@ -11,14 +11,20 @@ gh issue list --state open --label ready-for-dev
 gh issue list --state open --label user-feedback
 ```
 
+- 2026-12-05 10:12 UTC / 2026-12-05 18:12 香港时间复核：此前主动巡检单 `#119`、`#120` 均已合入并关闭；本次围绕用户需求完成全站交叉验证与《网格百科》设计，新增 `ready-for-dev` 开发单 **2 个**（`#126`、`#127`）；另有待处理的 `user-feedback` 单 `#125`。实时队列请以上述 `gh issue list` 命令输出为准。
 - 2026-12-05 02:05 UTC / 2026-12-05 10:05 香港时间复核：核对 `gh issue list -R XU-DONGYU/finhub --state open` 与近期已合入 PR（#100~#118）；PR #118 已完成 #98/#107/#108 对账，当前开放队列原无待开发 Issue，经只读核查 `src/finhub/backtest5m/` 与 `src/finhub/services/tracking.py`、`src/finhub/web/static/js/pages/overlap.js` 后新增 2 项 `ready-for-dev` Issue（`#119`、`#120`），实时队列请以上述 `gh issue list` 命令输出为准。
 - 2026-12-04 16:56 UTC / 2026-12-05 00:56 香港时间复核：子单 #107（PR #110）与 #108（PR #114）及文档 PR #109 均已合入并关闭，测试证据已复跑通过，父反馈单 #98 已关闭；当时无待分诊的 `user-feedback` 与 `ready-for-dev` 开放 Issue。
 - 若命令输出与本条不一致，以 GitHub 为准，更新本条时间戳与结论；**禁止沿用旧快照，禁止写死 `open=0`**。
 
-## 当前规划项（2026-12-05 主动巡检）
+## 当前规划项（2026-12-05 网格百科与交叉验证）
 
-- **#119**（`ready-for-dev`, `bug`）：补齐 `backtest5m` 中 `run_plateau`（`grid`/`tpe`）、`_blind_test` 与 `run_optimize` 对 `lot_size`、`t_plus` 与 `auto_base_from_price` 的透传，并对齐 `data.normalize_code` 的 `11xxxx` / `92xxxx` 号段规则；计划验证落点：`tests/test_backtest5m_service.py`、`tests/test_backtest5m_data.py`。
-- **#120**（`ready-for-dev`, `enhancement`, `user-facing`）：`tracking.overlap_indices` 新增 `has_sync` 空态标志，`#/overlap` 空库时渲染「尚未同步指数重叠数据」引导前往 `#/ops`（保留 `/overlap/pairs` 与 `/overlap/matrix` 404/503 契约及真实故障错误态）；计划验证落点：`tests/test_overlap_empty_state.py`、`tests/api/test_overlap_empty_state.py`、`tests/frontend/test_overlap_page_empty_state.py`。
+- **#126**（`ready-for-dev`, `enhancement`, `user-facing`）：新增 `#/wiki`「网格百科」纯前端页面（顶栏第 7 导航入口、`?term=` 参数跳转、6 章逻辑正文、3 幅原生 `<svg>` 原理图、可实时搜索与模块过滤的全站专有名词与缩写总表）；规格唯一事实来源：`docs/product/WIKI_SPEC.md`；计划验证落点：`tests/test_web_assets.py`、`tests/test_wiki_page.py`。
+- **#127**（`ready-for-dev`, `bug`, `user-facing`）：修复交叉验证发现的筛选文案与上市天数口径错误（`screen_rules.py:108-109` ETF 显示 `365 天（2 年）` 硬编码、`screener.js:68` `slope_ann × 250` → `242`、`screener.js:66` `ch_width` 理想区间 `0.15–0.50` → `15%–50%`）；详见 `docs/product/CROSS_VALIDATION_AND_IDEAS.md`；计划验证落点：`tests/test_screen_rules.py`。
+
+## 历史规划项（已关闭）
+
+- **#119**（`CLOSED`）：补齐 `backtest5m` 中 `run_plateau`（`grid`/`tpe`）、`_blind_test` 与 `run_optimize` 对 `lot_size`、`t_plus` 与 `auto_base_from_price` 的透传，并对齐 `data.normalize_code` 的 `11xxxx` / `92xxxx` 号段规则。
+- **#120**（`CLOSED`）：`tracking.overlap_indices` 新增 `has_sync` 空态标志，`#/overlap` 空库时渲染「尚未同步指数重叠数据」引导前往 `#/ops`。
 
 ## 已合入项与验收证据
 
