@@ -417,9 +417,11 @@ def _load_series(
     start: str | None,
     end: str | None,
     path: str | None,
-) -> tuple[str, list[dict], list[dict]]:
+) -> tuple[str, list[dict], list[dict], str, str]:
     normalized = data.normalize_code(code)
-    bars_5m = data.load_bars(normalized, "5", start, end, path=path)
+    bars_5m, adjustflag_5m = data.load_bars_with_adjustflag(
+        normalized, "5", start, end, path=path
+    )
     if not bars_5m:
         span = f"{start or '最早'} ~ {end or '最新'}"
         raise InsufficientDataError(
@@ -433,12 +435,14 @@ def _load_series(
             f"当前缓存中达到 {MIN_BARS_5M} 根的标的："
             f"{', '.join(data.list_available_codes(path=path)[:20]) or '无'}"
         )
-    daily = data.load_bars(normalized, "d", None, None, path=path)
+    daily, adjustflag_daily = data.load_bars_with_adjustflag(
+        normalized, "d", None, None, path=path
+    )
     if not daily:
         raise InsufficientDataError(
             f"{normalized} 没有日线数据，无法在不用未来数据的情况下计算区间 / ATR"
         )
-    return normalized, bars_5m, daily
+    return normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily
 
 
 def _daily_before(daily: list[dict], day: str) -> list[dict]:
@@ -798,7 +802,7 @@ def run_single(
     网格区间与 ATR 只用测试窗开始日之前的日线计算。
     """
     config = resolve_run_params(params)
-    normalized, bars_5m, daily = _load_series(
+    normalized, bars_5m, daily, _adjustflag_5m, _adjustflag_daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
 
@@ -1078,7 +1082,7 @@ def _blind_test(
         return None
     blind_bars = _flatten(grouped, blind_days)
     backtest = engine.run_backtest(
-        blind_bars,
+        engine.prepare_bars(blind_bars),
         grid_dict,
         config["fee"],
         config["min_fee"],
@@ -1112,7 +1116,7 @@ def run_plateau(
 ) -> dict:
     """滚动窗口参数高原：K × 破网止损扫描、样本外验证、锁定 + 盲测。"""
     config = resolve_plateau_params(params)
-    normalized, bars_5m, daily = _load_series(
+    normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
     trade_rules = _effective_trade_rules(normalized, config)
@@ -1167,6 +1171,8 @@ def run_plateau(
         grids: dict[float, dict] = {}
         fold_metrics: dict[tuple[float, float], dict] = {}
         in_bars = _flatten(grouped, in_days)
+        # 同一窗口的 24~84 次试验共享同一份预编译 bar 序列。
+        prepared_in_bars = engine.prepare_bars(in_bars)
 
         def grid_for(k_value: float) -> dict | None:
             cached = grids.get(k_value)
@@ -1214,7 +1220,7 @@ def run_plateau(
                         f"k={key[0]} 网格不可用（资金不足一手或日线不足）"
                     )
                 found = engine.run_backtest(
-                    in_bars,
+                    prepared_in_bars,
                     built,
                     config["fee"],
                     config["min_fee"],
@@ -1270,7 +1276,7 @@ def run_plateau(
                     continue
                 for stop in stop_losses:
                     backtest = engine.run_backtest(
-                        in_bars,
+                        prepared_in_bars,
                         grid_dict,
                         config["fee"],
                         config["min_fee"],
@@ -1339,8 +1345,9 @@ def run_plateau(
             )
             continue
         oos_bars = _flatten(grouped, oos_day_list)
+        prepared_oos_bars = engine.prepare_bars(oos_bars)
         oos_backtest = engine.run_backtest(
-            oos_bars,
+            prepared_oos_bars,
             oos_grid,
             config["fee"],
             config["min_fee"],
@@ -1544,8 +1551,8 @@ def run_plateau(
         "bars_daily": len(daily),
         "daily_start": str(daily[0]["trading_day"]),
         "daily_end": str(daily[-1]["trading_day"]),
-        "adjustflag_5m": data.adjustflag_for(normalized, "5", path=path),
-        "adjustflag_daily": data.adjustflag_for(normalized, "d", path=path),
+        "adjustflag_5m": adjustflag_5m,
+        "adjustflag_daily": adjustflag_daily,
         "min_bars_5m": MIN_BARS_5M,
         "daily_context_min": DAILY_CONTEXT_MIN,
         "daily_context_rule": "每个窗口开始日之前的日线（严格小于窗口开始日）",
@@ -1605,7 +1612,7 @@ def run_optimize(
     from . import optimizer  # 局部导入：优化器属于可选组件
 
     config = resolve_optimize_params(params)
-    normalized, bars_5m, daily = _load_series(
+    normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
     trade_rules = _effective_trade_rules(normalized, config)
@@ -1638,6 +1645,9 @@ def run_optimize(
         )
     is_bars = _flatten(grouped, is_day_list)
     oos_bars = _flatten(grouped, oos_day_list)
+    # 样本内所有 TPE / 网格对照试验共享同一份预编译 bar 序列。
+    prepared_is_bars = engine.prepare_bars(is_bars)
+    prepared_oos_bars = engine.prepare_bars(oos_bars)
 
     grid_cache: dict[float, dict] = {}
     metric_cache: dict[tuple[float, float], dict] = {}
@@ -1672,7 +1682,7 @@ def run_optimize(
                 f"{grid_dict['anchor_price'] * 100:.0f} 元/格）"
             )
         backtest = engine.run_backtest(
-            is_bars,
+            prepared_is_bars,
             grid_dict,
             config["fee"],
             config["min_fee"],
@@ -1736,7 +1746,7 @@ def run_optimize(
     if oos_grid["shares_per_grid"] <= 0:
         raise BacktestError("样本外网格每格资金不足一手，请增大总资金或换低价标的")
     oos_backtest = engine.run_backtest(
-        oos_bars,
+        prepared_oos_bars,
         oos_grid,
         config["fee"],
         config["min_fee"],
@@ -1828,8 +1838,8 @@ def run_optimize(
         "bars_daily": len(daily),
         "daily_start": str(daily[0]["trading_day"]),
         "daily_end": str(daily[-1]["trading_day"]),
-        "adjustflag_5m": data.adjustflag_for(normalized, "5", path=path),
-        "adjustflag_daily": data.adjustflag_for(normalized, "d", path=path),
+        "adjustflag_5m": adjustflag_5m,
+        "adjustflag_daily": adjustflag_daily,
         "min_bars_5m": MIN_BARS_5M,
         "daily_context_min": DAILY_CONTEXT_MIN,
         "daily_context_rule": "样本内/样本外开始日之前的日线（严格小于开始日）",

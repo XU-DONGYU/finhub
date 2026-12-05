@@ -1,0 +1,1181 @@
+{
+  "grid_t1_gap_daily_equity": {
+    "net_profit": 70.62640448505408,
+    "max_drawdown_pct": 0.07159862780960873,
+    "trades": [
+      {
+        "timestamp": "2024-01-01 09:00:00",
+        "trading_day": "2024-01-01",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 3,
+        "level_price": 10.0,
+        "price": 10.005,
+        "shares": 100,
+        "amount": 1000.5,
+        "fee": 5.0,
+        "transfer_fee": 0.01,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-02 09:20:00",
+        "trading_day": "2024-01-02",
+        "side": "sell",
+        "reason": "grid",
+        "level_index": 3,
+        "price": 10.3948,
+        "shares": 100,
+        "amount": 1039.48,
+        "fee": 5.0,
+        "transfer_fee": 0.0104,
+        "stamp_tax": 0.5197,
+        "pnl": 28.44,
+        "pnl_pct": 2.8284
+      },
+      {
+        "timestamp": "2024-01-02 09:20:00",
+        "trading_day": "2024-01-02",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 4,
+        "level_price": 10.4,
+        "price": 10.4052,
+        "shares": 100,
+        "amount": 1040.52,
+        "fee": 5.0,
+        "transfer_fee": 0.0104,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-04 09:15:00",
+        "trading_day": "2024-01-04",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 3,
+        "level_price": 10.0,
+        "price": 10.005,
+        "shares": 100,
+        "amount": 1000.5,
+        "fee": 5.0,
+        "transfer_fee": 0.01,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-07 09:00:00",
+        "trading_day": "2024-01-07",
+        "side": "sell",
+        "reason": "grid",
+        "level_index": 3,
+        "price": 10.3948,
+        "shares": 100,
+        "amount": 1039.48,
+        "fee": 5.0,
+        "transfer_fee": 0.0104,
+        "stamp_tax": 0.5197,
+        "pnl": 28.44,
+        "pnl_pct": 2.8284
+      }
+    ],
+    "equity_curve": [
+      {
+        "trading_day": "2024-01-01",
+        "equity": 100024.13
+      },
+      {
+        "trading_day": "2024-01-02",
+        "equity": 100018.14
+      },
+      {
+        "trading_day": "2024-01-03",
+        "equity": 99995.7
+      },
+      {
+        "trading_day": "2024-01-04",
+        "equity": 99960.71
+      },
+      {
+        "trading_day": "2024-01-05",
+        "equity": 99976.88
+      },
+      {
+        "trading_day": "2024-01-06",
+        "equity": 100044.43
+      },
+      {
+        "trading_day": "2024-01-07",
+        "equity": 100073.13
+      },
+      {
+        "trading_day": "2024-01-08",
+        "equity": 100070.63
+      }
+    ],
+    "limit_locked_bars": 0,
+    "limit_locked_days": [],
+    "skipped_buys": 0,
+    "buy_count": 3,
+    "sell_count": 2,
+    "rounds": 2,
+    "end_holding": 1,
+    "end_holding_qty": 100,
+    "end_holding_value": 1059.2770892850567,
+    "end_cash": 99011.3493152,
+    "total_fees": 26.0906848,
+    "realized_pnl": 56.879720400000224,
+    "unrealized_pnl": 13.746684085053857,
+    "stop_triggered": false,
+    "stop_date": null,
+    "stop_fill_price": 0.0,
+    "turnover": 5120.48,
+    "realized_trades": 2,
+    "win_count": 2,
+    "loss_count": 0,
+    "gross_profit": 56.879720400000224,
+    "gross_loss": 0.0,
+    "trading_days": 8,
+    "price_limit_pct": 9.9,
+    "init_cost": 0.0,
+    "max_holding_cnt": 2,
+    "min_float_pnl": -60.18592646945571,
+    "max_position_cost": 2041.02
+  },
+  "auto_base_t0_no_limit": {
+    "net_profit": 102.90486869880988,
+    "max_drawdown_pct": 0.1208886736204629,
+    "trades": [
+      {
+        "timestamp": "2024-01-01 09:00:00",
+        "trading_day": "2024-01-01",
+        "side": "buy",
+        "reason": "init_grid",
+        "level_index": 2,
+        "level_price": 10.0,
+        "price": 10.0,
+        "shares": 100,
+        "amount": 1000.0,
+        "fee": 5.0,
+        "transfer_fee": 0.0,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-01 09:00:00",
+        "trading_day": "2024-01-01",
+        "side": "buy",
+        "reason": "init_grid",
+        "level_index": 3,
+        "level_price": 10.5,
+        "price": 10.0,
+        "shares": 100,
+        "amount": 1000.0,
+        "fee": 5.0,
+        "transfer_fee": 0.0,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-01 09:55:00",
+        "trading_day": "2024-01-01",
+        "side": "sell",
+        "reason": "grid",
+        "level_index": 2,
+        "price": 10.5,
+        "shares": 100,
+        "amount": 1050.0,
+        "fee": 5.0,
+        "transfer_fee": 0.0,
+        "stamp_tax": 0.0,
+        "pnl": 40.0,
+        "pnl_pct": 3.9801
+      },
+      {
+        "timestamp": "2024-01-04 09:05:00",
+        "trading_day": "2024-01-04",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 2,
+        "level_price": 10.0,
+        "price": 10.0,
+        "shares": 100,
+        "amount": 1000.0,
+        "fee": 5.0,
+        "transfer_fee": 0.0,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-07 09:05:00",
+        "trading_day": "2024-01-07",
+        "side": "sell",
+        "reason": "grid",
+        "level_index": 2,
+        "price": 10.5,
+        "shares": 100,
+        "amount": 1050.0,
+        "fee": 5.0,
+        "transfer_fee": 0.0,
+        "stamp_tax": 0.0,
+        "pnl": 40.0,
+        "pnl_pct": 3.9801
+      }
+    ],
+    "equity_curve": [
+      {
+        "trading_day": "2024-01-01",
+        "equity": 100081.47
+      },
+      {
+        "trading_day": "2024-01-02",
+        "equity": 100087.59
+      },
+      {
+        "trading_day": "2024-01-03",
+        "equity": 100046.99
+      },
+      {
+        "trading_day": "2024-01-04",
+        "equity": 99977.11
+      },
+      {
+        "trading_day": "2024-01-05",
+        "equity": 99997.67
+      },
+      {
+        "trading_day": "2024-01-06",
+        "equity": 100103.85
+      },
+      {
+        "trading_day": "2024-01-07",
+        "equity": 100155.84
+      },
+      {
+        "trading_day": "2024-01-08",
+        "equity": 100148.46
+      },
+      {
+        "trading_day": "2024-01-09",
+        "equity": 100102.9
+      }
+    ],
+    "limit_locked_bars": 0,
+    "limit_locked_days": [],
+    "skipped_buys": 0,
+    "buy_count": 3,
+    "sell_count": 2,
+    "rounds": 2,
+    "end_holding": 1,
+    "end_holding_qty": 100,
+    "end_holding_value": 1027.9048686988067,
+    "end_cash": 99075.0,
+    "total_fees": 25.0,
+    "realized_pnl": 80.0,
+    "unrealized_pnl": 22.904868698809878,
+    "stop_triggered": false,
+    "stop_date": null,
+    "stop_fill_price": 0.0,
+    "turnover": 5100.0,
+    "realized_trades": 2,
+    "win_count": 2,
+    "loss_count": 0,
+    "gross_profit": 80.0,
+    "gross_loss": 0.0,
+    "trading_days": 9,
+    "price_limit_pct": 0.0,
+    "init_cost": 2010.0,
+    "max_holding_cnt": 2,
+    "min_float_pnl": -58.911146521092306,
+    "max_position_cost": 2000.0
+  },
+  "limit_locked_and_suspended": {
+    "net_profit": 5.328958818223327,
+    "max_drawdown_pct": 0.06472905887026863,
+    "trades": [
+      {
+        "timestamp": "2024-01-01 09:00:00",
+        "trading_day": "2024-01-01",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 2,
+        "level_price": 10.0,
+        "price": 10.002,
+        "shares": 100,
+        "amount": 1000.2,
+        "fee": 0.0,
+        "transfer_fee": 0.01,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-03 09:05:00",
+        "trading_day": "2024-01-03",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 3,
+        "level_price": 10.3,
+        "price": 10.3021,
+        "shares": 100,
+        "amount": 1030.21,
+        "fee": 0.0,
+        "transfer_fee": 0.0103,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      }
+    ],
+    "equity_curve": [
+      {
+        "trading_day": "2024-01-01",
+        "equity": 100006.18
+      },
+      {
+        "trading_day": "2024-01-02",
+        "equity": 100012.6
+      },
+      {
+        "trading_day": "2024-01-03",
+        "equity": 100003.17
+      },
+      {
+        "trading_day": "2024-01-04",
+        "equity": 100005.33
+      }
+    ],
+    "limit_locked_bars": 1,
+    "limit_locked_days": [
+      "2024-01-03"
+    ],
+    "skipped_buys": 0,
+    "buy_count": 2,
+    "sell_count": 0,
+    "rounds": 0,
+    "end_holding": 2,
+    "end_holding_qty": 200,
+    "end_holding_value": 2035.7552628782337,
+    "end_cash": 97969.57369594,
+    "total_fees": 0.020304060000000002,
+    "realized_pnl": 0.0,
+    "unrealized_pnl": 5.328958818223327,
+    "stop_triggered": false,
+    "stop_date": null,
+    "stop_fill_price": 0.0,
+    "turnover": 2030.406,
+    "realized_trades": 0,
+    "win_count": 0,
+    "loss_count": 0,
+    "gross_profit": 0.0,
+    "gross_loss": 0.0,
+    "trading_days": 4,
+    "price_limit_pct": 5.0,
+    "init_cost": 0.0,
+    "max_holding_cnt": 2,
+    "min_float_pnl": -1.5000585131559774,
+    "max_position_cost": 2030.406
+  },
+  "full_equity_curve_and_trades": {
+    "net_profit": -39.02681240152742,
+    "max_drawdown_pct": 0.09159247646083342,
+    "trades": [
+      {
+        "timestamp": "2024-01-01 09:00:00",
+        "trading_day": "2024-01-01",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 2,
+        "level_price": 10.0,
+        "price": 10.005,
+        "shares": 100,
+        "amount": 1000.5,
+        "fee": 5.0,
+        "transfer_fee": 0.01,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-01 09:55:00",
+        "trading_day": "2024-01-01",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 3,
+        "level_price": 10.4,
+        "price": 10.4052,
+        "shares": 100,
+        "amount": 1040.52,
+        "fee": 5.0,
+        "transfer_fee": 0.0104,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-02 09:00:00",
+        "trading_day": "2024-01-02",
+        "side": "sell",
+        "reason": "grid",
+        "level_index": 2,
+        "price": 10.3948,
+        "shares": 100,
+        "amount": 1039.48,
+        "fee": 5.0,
+        "transfer_fee": 0.0104,
+        "stamp_tax": 0.5197,
+        "pnl": 28.44,
+        "pnl_pct": 2.8284
+      },
+      {
+        "timestamp": "2024-01-04 09:10:00",
+        "trading_day": "2024-01-04",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 2,
+        "level_price": 10.0,
+        "price": 10.005,
+        "shares": 100,
+        "amount": 1000.5,
+        "fee": 5.0,
+        "transfer_fee": 0.01,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      }
+    ],
+    "equity_curve": [
+      {
+        "date": "2024-01-01 09:00:00",
+        "timestamp": "2024-01-01 09:00:00",
+        "trading_day": "2024-01-01",
+        "equity": 99994.49,
+        "price": 10.0,
+        "close": 10.0,
+        "position_value": 1000.0
+      },
+      {
+        "date": "2024-01-01 09:05:00",
+        "timestamp": "2024-01-01 09:05:00",
+        "trading_day": "2024-01-01",
+        "equity": 99998.52,
+        "price": 10.040313569403548,
+        "close": 10.040313569403548,
+        "position_value": 1004.03
+      },
+      {
+        "date": "2024-01-01 09:10:00",
+        "timestamp": "2024-01-01 09:10:00",
+        "trading_day": "2024-01-01",
+        "equity": 100002.52,
+        "price": 10.080327233295138,
+        "close": 10.080327233295138,
+        "position_value": 1008.03
+      },
+      {
+        "date": "2024-01-01 09:15:00",
+        "timestamp": "2024-01-01 09:15:00",
+        "trading_day": "2024-01-01",
+        "equity": 100006.46,
+        "price": 10.11974356301424,
+        "close": 10.11974356301424,
+        "position_value": 1011.97
+      },
+      {
+        "date": "2024-01-01 09:20:00",
+        "timestamp": "2024-01-01 09:20:00",
+        "trading_day": "2024-01-01",
+        "equity": 100010.32,
+        "price": 10.158270063147413,
+        "close": 10.158270063147413,
+        "position_value": 1015.83
+      },
+      {
+        "date": "2024-01-01 09:25:00",
+        "timestamp": "2024-01-01 09:25:00",
+        "trading_day": "2024-01-01",
+        "equity": 100014.05,
+        "price": 10.195621587181424,
+        "close": 10.195621587181424,
+        "position_value": 1019.56
+      },
+      {
+        "date": "2024-01-01 09:30:00",
+        "timestamp": "2024-01-01 09:30:00",
+        "trading_day": "2024-01-01",
+        "equity": 100017.64,
+        "price": 10.23152269246345,
+        "close": 10.23152269246345,
+        "position_value": 1023.15
+      },
+      {
+        "date": "2024-01-01 09:35:00",
+        "timestamp": "2024-01-01 09:35:00",
+        "trading_day": "2024-01-01",
+        "equity": 100021.06,
+        "price": 10.265709915019317,
+        "close": 10.265709915019317,
+        "position_value": 1026.57
+      },
+      {
+        "date": "2024-01-01 09:40:00",
+        "timestamp": "2024-01-01 09:40:00",
+        "trading_day": "2024-01-01",
+        "equity": 100024.28,
+        "price": 10.297933945442539,
+        "close": 10.297933945442539,
+        "position_value": 1029.79
+      },
+      {
+        "date": "2024-01-01 09:45:00",
+        "timestamp": "2024-01-01 09:45:00",
+        "trading_day": "2024-01-01",
+        "equity": 100027.29,
+        "price": 10.327961687884029,
+        "close": 10.327961687884029,
+        "position_value": 1032.8
+      },
+      {
+        "date": "2024-01-01 09:50:00",
+        "timestamp": "2024-01-01 09:50:00",
+        "trading_day": "2024-01-01",
+        "equity": 100030.05,
+        "price": 10.355578185137704,
+        "close": 10.355578185137704,
+        "position_value": 1035.56
+      },
+      {
+        "date": "2024-01-01 09:55:00",
+        "timestamp": "2024-01-01 09:55:00",
+        "trading_day": "2024-01-01",
+        "equity": 100025.08,
+        "price": 10.380588393923158,
+        "close": 10.380588393923158,
+        "position_value": 2076.12
+      },
+      {
+        "date": "2024-01-02 09:00:00",
+        "timestamp": "2024-01-02 09:00:00",
+        "trading_day": "2024-01-02",
+        "equity": 100023.19,
+        "price": 10.402818795703784,
+        "close": 10.402818795703784,
+        "position_value": 1040.28
+      },
+      {
+        "date": "2024-01-02 09:05:00",
+        "timestamp": "2024-01-02 09:05:00",
+        "trading_day": "2024-01-02",
+        "equity": 100025.12,
+        "price": 10.422118829736881,
+        "close": 10.422118829736881,
+        "position_value": 1042.21
+      },
+      {
+        "date": "2024-01-02 09:10:00",
+        "timestamp": "2024-01-02 09:10:00",
+        "trading_day": "2024-01-02",
+        "equity": 100026.75,
+        "price": 10.438362136520624,
+        "close": 10.438362136520624,
+        "position_value": 1043.84
+      },
+      {
+        "date": "2024-01-02 09:15:00",
+        "timestamp": "2024-01-02 09:15:00",
+        "trading_day": "2024-01-02",
+        "equity": 100028.05,
+        "price": 10.451447601368422,
+        "close": 10.451447601368422,
+        "position_value": 1045.14
+      },
+      {
+        "date": "2024-01-02 09:20:00",
+        "timestamp": "2024-01-02 09:20:00",
+        "trading_day": "2024-01-02",
+        "equity": 100029.04,
+        "price": 10.461300189492144,
+        "close": 10.461300189492144,
+        "position_value": 1046.13
+      },
+      {
+        "date": "2024-01-02 09:25:00",
+        "timestamp": "2024-01-02 09:25:00",
+        "trading_day": "2024-01-02",
+        "equity": 100029.7,
+        "price": 10.46787156569736,
+        "close": 10.46787156569736,
+        "position_value": 1046.79
+      },
+      {
+        "date": "2024-01-02 09:30:00",
+        "timestamp": "2024-01-02 09:30:00",
+        "trading_day": "2024-01-02",
+        "equity": 100030.02,
+        "price": 10.471140493572724,
+        "close": 10.471140493572724,
+        "position_value": 1047.11
+      },
+      {
+        "date": "2024-01-02 09:35:00",
+        "timestamp": "2024-01-02 09:35:00",
+        "trading_day": "2024-01-02",
+        "equity": 100030.02,
+        "price": 10.471113010876671,
+        "close": 10.471113010876671,
+        "position_value": 1047.11
+      },
+      {
+        "date": "2024-01-02 09:40:00",
+        "timestamp": "2024-01-02 09:40:00",
+        "trading_day": "2024-01-02",
+        "equity": 100029.69,
+        "price": 10.467822379672928,
+        "close": 10.467822379672928,
+        "position_value": 1046.78
+      },
+      {
+        "date": "2024-01-02 09:45:00",
+        "timestamp": "2024-01-02 09:45:00",
+        "trading_day": "2024-01-02",
+        "equity": 100029.04,
+        "price": 10.461328811626716,
+        "close": 10.461328811626716,
+        "position_value": 1046.13
+      },
+      {
+        "date": "2024-01-02 09:50:00",
+        "timestamp": "2024-01-02 09:50:00",
+        "trading_day": "2024-01-02",
+        "equity": 100028.08,
+        "price": 10.451718970730273,
+        "close": 10.451718970730273,
+        "position_value": 1045.17
+      },
+      {
+        "date": "2024-01-02 09:55:00",
+        "timestamp": "2024-01-02 09:55:00",
+        "trading_day": "2024-01-02",
+        "equity": 100026.82,
+        "price": 10.439105257564671,
+        "close": 10.439105257564671,
+        "position_value": 1043.91
+      },
+      {
+        "date": "2024-01-03 09:00:00",
+        "timestamp": "2024-01-03 09:00:00",
+        "trading_day": "2024-01-03",
+        "equity": 100025.27,
+        "price": 10.423624881008971,
+        "close": 10.423624881008971,
+        "position_value": 1042.36
+      },
+      {
+        "date": "2024-01-03 09:05:00",
+        "timestamp": "2024-01-03 09:05:00",
+        "trading_day": "2024-01-03",
+        "equity": 100023.45,
+        "price": 10.405438725063282,
+        "close": 10.405438725063282,
+        "position_value": 1040.54
+      },
+      {
+        "date": "2024-01-03 09:10:00",
+        "timestamp": "2024-01-03 09:10:00",
+        "trading_day": "2024-01-03",
+        "equity": 100021.38,
+        "price": 10.384730020144408,
+        "close": 10.384730020144408,
+        "position_value": 1038.47
+      },
+      {
+        "date": "2024-01-03 09:15:00",
+        "timestamp": "2024-01-03 09:15:00",
+        "trading_day": "2024-01-03",
+        "equity": 100019.08,
+        "price": 10.361702829827484,
+        "close": 10.361702829827484,
+        "position_value": 1036.17
+      },
+      {
+        "date": "2024-01-03 09:20:00",
+        "timestamp": "2024-01-03 09:20:00",
+        "trading_day": "2024-01-03",
+        "equity": 100016.57,
+        "price": 10.336580365531322,
+        "close": 10.336580365531322,
+        "position_value": 1033.66
+      },
+      {
+        "date": "2024-01-03 09:25:00",
+        "timestamp": "2024-01-03 09:25:00",
+        "trading_day": "2024-01-03",
+        "equity": 100013.87,
+        "price": 10.309603143066067,
+        "close": 10.309603143066067,
+        "position_value": 1030.96
+      },
+      {
+        "date": "2024-01-03 09:30:00",
+        "timestamp": "2024-01-03 09:30:00",
+        "trading_day": "2024-01-03",
+        "equity": 100011.01,
+        "price": 10.2810269962678,
+        "close": 10.2810269962678,
+        "position_value": 1028.1
+      },
+      {
+        "date": "2024-01-03 09:35:00",
+        "timestamp": "2024-01-03 09:35:00",
+        "trading_day": "2024-01-03",
+        "equity": 100008.02,
+        "price": 10.251120964125075,
+        "close": 10.251120964125075,
+        "position_value": 1025.11
+      },
+      {
+        "date": "2024-01-03 09:40:00",
+        "timestamp": "2024-01-03 09:40:00",
+        "trading_day": "2024-01-03",
+        "equity": 100004.93,
+        "price": 10.220165068847095,
+        "close": 10.220165068847095,
+        "position_value": 1022.02
+      },
+      {
+        "date": "2024-01-03 09:45:00",
+        "timestamp": "2024-01-03 09:45:00",
+        "trading_day": "2024-01-03",
+        "equity": 100001.75,
+        "price": 10.188448003223947,
+        "close": 10.188448003223947,
+        "position_value": 1018.84
+      },
+      {
+        "date": "2024-01-03 09:50:00",
+        "timestamp": "2024-01-03 09:50:00",
+        "trading_day": "2024-01-03",
+        "equity": 99998.54,
+        "price": 10.156264746378511,
+        "close": 10.156264746378511,
+        "position_value": 1015.63
+      },
+      {
+        "date": "2024-01-03 09:55:00",
+        "timestamp": "2024-01-03 09:55:00",
+        "trading_day": "2024-01-03",
+        "equity": 99995.3,
+        "price": 10.123914127600962,
+        "close": 10.123914127600962,
+        "position_value": 1012.39
+      },
+      {
+        "date": "2024-01-04 09:00:00",
+        "timestamp": "2024-01-04 09:00:00",
+        "trading_day": "2024-01-04",
+        "equity": 99992.08,
+        "price": 10.091696358385608,
+        "close": 10.091696358385608,
+        "position_value": 1009.17
+      },
+      {
+        "date": "2024-01-04 09:05:00",
+        "timestamp": "2024-01-04 09:05:00",
+        "trading_day": "2024-01-04",
+        "equity": 99988.9,
+        "price": 10.059910553052445,
+        "close": 10.059910553052445,
+        "position_value": 1005.99
+      },
+      {
+        "date": "2024-01-04 09:10:00",
+        "timestamp": "2024-01-04 09:10:00",
+        "trading_day": "2024-01-04",
+        "equity": 99983.17,
+        "price": 10.028852258429978,
+        "close": 10.028852258429978,
+        "position_value": 2005.77
+      },
+      {
+        "date": "2024-01-04 09:15:00",
+        "timestamp": "2024-01-04 09:15:00",
+        "trading_day": "2024-01-04",
+        "equity": 99977.16,
+        "price": 9.998811013001207,
+        "close": 9.998811013001207,
+        "position_value": 1999.76
+      },
+      {
+        "date": "2024-01-04 09:20:00",
+        "timestamp": "2024-01-04 09:20:00",
+        "trading_day": "2024-01-04",
+        "equity": 99971.41,
+        "price": 9.970067955671105,
+        "close": 9.970067955671105,
+        "position_value": 1994.01
+      },
+      {
+        "date": "2024-01-04 09:25:00",
+        "timestamp": "2024-01-04 09:25:00",
+        "trading_day": "2024-01-04",
+        "equity": 99965.98,
+        "price": 9.942893503904353,
+        "close": 9.942893503904353,
+        "position_value": 1988.58
+      },
+      {
+        "date": "2024-01-04 09:30:00",
+        "timestamp": "2024-01-04 09:30:00",
+        "trading_day": "2024-01-04",
+        "equity": 99960.91,
+        "price": 9.91754512040899,
+        "close": 9.91754512040899,
+        "position_value": 1983.51
+      },
+      {
+        "date": "2024-01-04 09:35:00",
+        "timestamp": "2024-01-04 09:35:00",
+        "trading_day": "2024-01-04",
+        "equity": 99956.25,
+        "price": 9.894265186810449,
+        "close": 9.894265186810449,
+        "position_value": 1978.85
+      },
+      {
+        "date": "2024-01-04 09:40:00",
+        "timestamp": "2024-01-04 09:40:00",
+        "trading_day": "2024-01-04",
+        "equity": 99952.06,
+        "price": 9.87327900187683,
+        "close": 9.87327900187683,
+        "position_value": 1974.66
+      },
+      {
+        "date": "2024-01-04 09:45:00",
+        "timestamp": "2024-01-04 09:45:00",
+        "trading_day": "2024-01-04",
+        "equity": 99948.36,
+        "price": 9.854792920827613,
+        "close": 9.854792920827613,
+        "position_value": 1970.96
+      },
+      {
+        "date": "2024-01-04 09:50:00",
+        "timestamp": "2024-01-04 09:50:00",
+        "trading_day": "2024-01-04",
+        "equity": 99945.2,
+        "price": 9.838992651092827,
+        "close": 9.838992651092827,
+        "position_value": 1967.8
+      },
+      {
+        "date": "2024-01-04 09:55:00",
+        "timestamp": "2024-01-04 09:55:00",
+        "trading_day": "2024-01-04",
+        "equity": 99942.61,
+        "price": 9.826041718597605,
+        "close": 9.826041718597605,
+        "position_value": 1965.21
+      },
+      {
+        "date": "2024-01-05 09:00:00",
+        "timestamp": "2024-01-05 09:00:00",
+        "trading_day": "2024-01-05",
+        "equity": 99940.62,
+        "price": 9.816080117238764,
+        "close": 9.816080117238764,
+        "position_value": 1963.22
+      },
+      {
+        "date": "2024-01-05 09:05:00",
+        "timestamp": "2024-01-05 09:05:00",
+        "trading_day": "2024-01-05",
+        "equity": 99939.24,
+        "price": 9.809223152707045,
+        "close": 9.809223152707045,
+        "position_value": 1961.84
+      },
+      {
+        "date": "2024-01-05 09:10:00",
+        "timestamp": "2024-01-05 09:10:00",
+        "trading_day": "2024-01-05",
+        "equity": 99938.51,
+        "price": 9.805560490203629,
+        "close": 9.805560490203629,
+        "position_value": 1961.11
+      },
+      {
+        "date": "2024-01-05 09:15:00",
+        "timestamp": "2024-01-05 09:15:00",
+        "trading_day": "2024-01-05",
+        "equity": 99938.43,
+        "price": 9.80515541391563,
+        "close": 9.80515541391563,
+        "position_value": 1961.03
+      },
+      {
+        "date": "2024-01-05 09:20:00",
+        "timestamp": "2024-01-05 09:20:00",
+        "trading_day": "2024-01-05",
+        "equity": 99939.01,
+        "price": 9.808044304366396,
+        "close": 9.808044304366396,
+        "position_value": 1961.61
+      },
+      {
+        "date": "2024-01-05 09:25:00",
+        "timestamp": "2024-01-05 09:25:00",
+        "trading_day": "2024-01-05",
+        "equity": 99940.25,
+        "price": 9.814236337957023,
+        "close": 9.814236337957023,
+        "position_value": 1962.85
+      },
+      {
+        "date": "2024-01-05 09:30:00",
+        "timestamp": "2024-01-05 09:30:00",
+        "trading_day": "2024-01-05",
+        "equity": 99942.14,
+        "price": 9.82371341118056,
+        "close": 9.82371341118056,
+        "position_value": 1964.74
+      },
+      {
+        "date": "2024-01-05 09:35:00",
+        "timestamp": "2024-01-05 09:35:00",
+        "trading_day": "2024-01-05",
+        "equity": 99944.69,
+        "price": 9.836430290134745,
+        "close": 9.836430290134745,
+        "position_value": 1967.29
+      },
+      {
+        "date": "2024-01-05 09:40:00",
+        "timestamp": "2024-01-05 09:40:00",
+        "trading_day": "2024-01-05",
+        "equity": 99947.86,
+        "price": 9.852314984098523,
+        "close": 9.852314984098523,
+        "position_value": 1970.46
+      },
+      {
+        "date": "2024-01-05 09:45:00",
+        "timestamp": "2024-01-05 09:45:00",
+        "trading_day": "2024-01-05",
+        "equity": 99951.65,
+        "price": 9.87126934008704,
+        "close": 9.87126934008704,
+        "position_value": 1974.25
+      },
+      {
+        "date": "2024-01-05 09:50:00",
+        "timestamp": "2024-01-05 09:50:00",
+        "trading_day": "2024-01-05",
+        "equity": 99956.03,
+        "price": 9.893169853474824,
+        "close": 9.893169853474824,
+        "position_value": 1978.63
+      },
+      {
+        "date": "2024-01-05 09:55:00",
+        "timestamp": "2024-01-05 09:55:00",
+        "trading_day": "2024-01-05",
+        "equity": 99960.97,
+        "price": 9.917868687992403,
+        "close": 9.917868687992403,
+        "position_value": 1983.57
+      }
+    ],
+    "limit_locked_bars": 0,
+    "limit_locked_days": [],
+    "skipped_buys": 0,
+    "buy_count": 3,
+    "sell_count": 1,
+    "rounds": 1,
+    "end_holding": 2,
+    "end_holding_qty": 200,
+    "end_holding_value": 1983.5737375984806,
+    "end_cash": 97977.39945,
+    "total_fees": 20.56055,
+    "realized_pnl": 28.439860200000112,
+    "unrealized_pnl": -67.46667260152753,
+    "stop_triggered": false,
+    "stop_date": null,
+    "stop_fill_price": 0.0,
+    "turnover": 4081.0,
+    "realized_trades": 1,
+    "win_count": 1,
+    "loss_count": 0,
+    "gross_profit": 28.439860200000112,
+    "gross_loss": 0.0,
+    "trading_days": 5,
+    "price_limit_pct": 9.9,
+    "init_cost": 0.0,
+    "max_holding_cnt": 2,
+    "min_float_pnl": -79.988917216874,
+    "max_position_cost": 2041.02
+  },
+  "init_position_base_lot": {
+    "net_profit": 2919.7541656925023,
+    "max_drawdown_pct": 0.08905556668750705,
+    "trades": [
+      {
+        "timestamp": "2024-01-01 09:00:00",
+        "trading_day": "2024-01-01",
+        "side": "buy",
+        "reason": "init",
+        "level_index": -1,
+        "level_price": 10.0,
+        "price": 10.005,
+        "shares": 5900,
+        "amount": 59029.5,
+        "fee": 14.76,
+        "transfer_fee": 0.5903,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-01 09:00:00",
+        "trading_day": "2024-01-01",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 2,
+        "level_price": 10.0,
+        "price": 10.005,
+        "shares": 100,
+        "amount": 1000.5,
+        "fee": 5.0,
+        "transfer_fee": 0.01,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-02 09:20:00",
+        "trading_day": "2024-01-02",
+        "side": "sell",
+        "reason": "grid",
+        "level_index": 2,
+        "price": 10.4947,
+        "shares": 100,
+        "amount": 1049.47,
+        "fee": 5.0,
+        "transfer_fee": 0.0105,
+        "stamp_tax": 0.5247,
+        "pnl": 38.43,
+        "pnl_pct": 3.8219
+      },
+      {
+        "timestamp": "2024-01-02 09:20:00",
+        "trading_day": "2024-01-02",
+        "side": "sell",
+        "reason": "grid",
+        "level_index": -1,
+        "price": 10.4947,
+        "shares": 5900,
+        "amount": 61919.03,
+        "fee": 15.48,
+        "transfer_fee": 0.6192,
+        "stamp_tax": 30.9595,
+        "pnl": 2827.12,
+        "pnl_pct": 4.7881
+      },
+      {
+        "timestamp": "2024-01-02 09:20:00",
+        "trading_day": "2024-01-02",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 3,
+        "level_price": 10.5,
+        "price": 10.5053,
+        "shares": 100,
+        "amount": 1050.53,
+        "fee": 5.0,
+        "transfer_fee": 0.0105,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-04 09:10:00",
+        "trading_day": "2024-01-04",
+        "side": "buy",
+        "reason": "grid",
+        "level_index": 2,
+        "level_price": 10.0,
+        "price": 10.005,
+        "shares": 100,
+        "amount": 1000.5,
+        "fee": 5.0,
+        "transfer_fee": 0.01,
+        "stamp_tax": 0.0,
+        "pnl": 0.0
+      },
+      {
+        "timestamp": "2024-01-07 09:10:00",
+        "trading_day": "2024-01-07",
+        "side": "sell",
+        "reason": "grid",
+        "level_index": 2,
+        "price": 10.4947,
+        "shares": 100,
+        "amount": 1049.47,
+        "fee": 5.0,
+        "transfer_fee": 0.0105,
+        "stamp_tax": 0.5247,
+        "pnl": 38.43,
+        "pnl_pct": 3.8219
+      }
+    ],
+    "equity_curve": [
+      {
+        "trading_day": "2024-01-01",
+        "equity": 102233.17
+      },
+      {
+        "trading_day": "2024-01-02",
+        "equity": 102853.92
+      },
+      {
+        "trading_day": "2024-01-03",
+        "equity": 102822.4
+      },
+      {
+        "trading_day": "2024-01-04",
+        "equity": 102769.71
+      },
+      {
+        "trading_day": "2024-01-05",
+        "equity": 102788.08
+      },
+      {
+        "trading_day": "2024-01-06",
+        "equity": 102874.94
+      },
+      {
+        "trading_day": "2024-01-07",
+        "equity": 102919.75
+      }
+    ],
+    "limit_locked_bars": 0,
+    "limit_locked_days": [],
+    "skipped_buys": 0,
+    "buy_count": 4,
+    "sell_count": 3,
+    "rounds": 2,
+    "end_holding": 1,
+    "end_holding_qty": 100,
+    "end_holding_value": 1071.3112744424973,
+    "end_cash": 101848.44289125,
+    "total_fees": 88.50710875000001,
+    "realized_pnl": 2903.978396500006,
+    "unrealized_pnl": 15.775769192496227,
+    "stop_triggered": false,
+    "stop_date": null,
+    "stop_fill_price": 0.0,
+    "turnover": 126099.0,
+    "realized_trades": 3,
+    "win_count": 3,
+    "loss_count": 0,
+    "gross_profit": 2903.978396500006,
+    "gross_loss": 0.0,
+    "trading_days": 7,
+    "price_limit_pct": 9.9,
+    "init_cost": 59044.847669999996,
+    "max_holding_cnt": 2,
+    "min_float_pnl": -89.99391721687394,
+    "max_position_cost": 60029.99999999999
+  }
+}

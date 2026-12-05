@@ -205,6 +205,35 @@ def load_bars(
     - 自动选择该标的/周期在缓存中的复权标记；
     - 非法价格行（close<=0 或 high<low）会被跳过而不是伪造。
     """
+    bars, _flag = _load_bars_with_flag(code, frequency, start, end, path=path)
+    return bars
+
+
+def load_bars_with_adjustflag(
+    code: str,
+    frequency: str,
+    start: str | None = None,
+    end: str | None = None,
+    *,
+    path: str | Path | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """读取 K 线并同时返回本次实际使用的复权标记（单次打开只读连接）。
+
+    参数高原 / 参数搜索的结果组装需要回显 5m 与日线复权标记；此前在
+    ``_load_series`` 读完行情后又调用两次 :func:`adjustflag_for`，会重复打开
+    同一个 SQLite。本函数把「选复权标记 + 读 bar」合并为一次连接。
+    """
+    return _load_bars_with_flag(code, frequency, start, end, path=path)
+
+
+def _load_bars_with_flag(
+    code: str,
+    frequency: str,
+    start: str | None,
+    end: str | None,
+    *,
+    path: str | Path | None,
+) -> tuple[list[dict[str, Any]], str]:
     if frequency not in SUPPORTED_FREQUENCIES:
         raise ValueError(
             f"不支持的周期：{frequency!r}，只支持 {'/'.join(SUPPORTED_FREQUENCIES)}"
@@ -260,7 +289,7 @@ def load_bars(
                 "amount": float(amount or 0.0),
             }
         )
-    return bars
+    return bars, flag
 
 
 def list_available_codes(

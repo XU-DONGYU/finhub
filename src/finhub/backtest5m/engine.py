@@ -61,6 +61,85 @@ def _bar_stamp(bar: dict) -> str:
     return str(bar.get("timestamp") or bar.get("date") or _bar_day(bar))
 
 
+class PreparedBars:
+    """一次性预编译的 bar 序列，可跨多次 :func:`run_backtest` 调用复用。
+
+    参数高原 / 参数搜索会在同一滚动窗口内反复回测 24~84 次；每次都重新
+    解包 ``list[dict]``、提取 ``trading_day`` / ``timestamp``、推导换日边界
+    与前一交易日收盘价，属于纯重复劳动。``prepare_bars`` 把这些工作
+    压缩成不可变元组，热循环只做数值计算。
+
+    ``rows`` 的每个元素为
+    ``(open, close, high, low, volume, trading_day, timestamp)``；
+    ``prev_day_close`` 与 ``rows`` 等长，保存「前一交易日收盘价」，
+    首个交易日为 ``None``。对象本身只读，调用方不得修改内部元组。
+    """
+
+    __slots__ = (
+        "rows",
+        "prev_day_close",
+        "trading_days",
+        "first_open",
+        "last_close",
+    )
+
+    def __init__(
+        self,
+        rows: tuple[tuple[float, float, float, float, float | None, str, str], ...],
+        prev_day_close: tuple[float | None, ...],
+        trading_days: int,
+    ) -> None:
+        self.rows = rows
+        self.prev_day_close = prev_day_close
+        self.trading_days = int(trading_days)
+        self.first_open = float(rows[0][0]) if rows else 0.0
+        self.last_close = float(rows[-1][1]) if rows else 0.0
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
+def prepare_bars(klines) -> PreparedBars:
+    """把 ``list[dict]`` 预编译为 :class:`PreparedBars`。
+
+    已完成预编译的对象原样返回，便于 ``run_plateau`` / ``run_optimize``
+    在窗口级别只预编译一次、跨全部试验复用。解包口径与旧引擎逐字段一致：
+    ``trading_day`` 优先、``date`` 兜底；``timestamp`` 优先、``date`` /
+    ``trading_day`` 兜底；``volume`` 缺失保留 ``None``（兼容历史调用方）。
+    """
+    if isinstance(klines, PreparedBars):
+        return klines
+    rows: list[tuple[float, float, float, float, float | None, str, str]] = []
+    prev_closes: list[float | None] = []
+    days_seen: set[str] = set()
+    last_day: str | None = None
+    day_close: float | None = None
+    prev_day_close: float | None = None
+    for bar in klines:
+        day = _bar_day(bar)
+        stamp = _bar_stamp(bar)
+        close = bar["close"]
+        open_ = bar["open"]
+        high = bar["high"]
+        low = bar["low"]
+        volume = bar.get("volume")
+        if last_day is None:
+            last_day = day
+        elif day != last_day:
+            if day_close is not None:
+                prev_day_close = day_close
+            last_day = day
+            day_close = None
+        day_close = close
+        days_seen.add(day)
+        rows.append((open_, close, high, low, volume, day, stamp))
+        prev_closes.append(prev_day_close)
+    return PreparedBars(tuple(rows), tuple(prev_closes), len(days_seen))
+
+
 def _empty_backtest() -> dict:
     return {
         "rounds": 0,
@@ -120,7 +199,7 @@ def _annualized_pct(final_equity: float, capital: float, trading_days: int) -> f
 
 
 def run_backtest(
-    klines: list[dict],
+    klines: list[dict] | PreparedBars,
     grid: dict,
     fee_pct: float,
     min_fee: float = 0.0,
@@ -145,13 +224,21 @@ def run_backtest(
     - ``stamp_tax_rate``：卖出印花税率（小数，默认 A 股股票 0.0005；ETF/可转债传 0.0）；
     - ``transfer_fee_pct``：每边过户费率（%），买入、卖出各计一次；A 股股票 0.001，
       ETF/可转债传 0.0；
+    - ``klines`` 既接受 ``list[dict]``（内部调用 :func:`prepare_bars` 兼容旧调用方），
+      也接受 :class:`PreparedBars`。参数高原 / 参数搜索应在窗口级别预编译一次，
+      跨全部试验复用，避免重复解包与换日推导；
     - 返回字段与 ``finhub/core/backtest.py`` 保持一致，并新增 ``trades`` 明细。
 
     .. versionchanged:: 参数语义明确为「单边（每边）费率」。旧调用方若按
        「双边总费率」传参，需要将费率减半，否则会重复计费一倍。
+
+    .. versionchanged:: 热循环改为 O(1) 持仓标量状态；``PreparedBars``
+       预编译窗口，逐笔财务结果与 ``list[dict]`` 调用完全等价。
     """
     out = _empty_backtest()
-    if not klines:
+    prepared = prepare_bars(klines)
+    rows = prepared.rows
+    if not rows:
         return out
     limit_pct = max(float(price_limit_pct or 0.0), 0.0)
     out["price_limit_pct"] = limit_pct
@@ -159,19 +246,22 @@ def run_backtest(
     transfer_rate = max(float(transfer_fee_pct or 0.0), 0.0) / 100.0
     capital = float(grid.get("capital") or 0)
     shares = int(grid.get("shares_per_grid") or 0)
-    levels = list(grid.get("levels") or [])
+    levels = tuple(grid.get("levels") or ())
     if capital <= 0 or shares <= 0 or len(levels) < 2:
         return out
 
     slip = max(float(slippage_pct or 0.0), 0.0) / 100.0
     max_positions = int(max_positions or 0)
     t_plus_days = max(int(t_plus), 0)
-    can_sell_day = (lambda buy_day, cur_day: (buy_day < cur_day) if t_plus_days > 0 else True)
     gap_frac = float(grid.get("gap_pct") or 0) / 100.0
     buyable = levels[:-1]
     cash = capital
     positions: dict[int, dict] = {}
     base_lot: dict | None = None
+    # O(1) 持仓标量：权益 / 浮盈 / 高水位不再逐 bar 遍历 positions。
+    holding_shares = 0
+    holding_cost = 0.0
+    min_sell_level: float | None = None
     total_fees = 0.0
     realized_pnl = 0.0
     realized_trades = 0
@@ -204,22 +294,20 @@ def run_backtest(
     def holding_count() -> int:
         return len(positions) + (1 if base_lot else 0)
 
-    def position_value(price: float) -> float:
-        value = sum(p["shares"] * price for p in positions.values())
-        if base_lot:
-            value += base_lot["shares"] * price
-        return value
-
-    def cost_basis() -> float:
-        value = sum(p["price"] * p["shares"] for p in positions.values())
-        if base_lot:
-            value += base_lot["price"] * base_lot["shares"]
-        return value
-
     def update_high_water() -> None:
         nonlocal max_holding, max_position_cost
-        max_holding = max(max_holding, holding_count())
-        max_position_cost = max(max_position_cost, cost_basis())
+        count = len(positions) + (1 if base_lot else 0)
+        if count > max_holding:
+            max_holding = count
+        if holding_cost > max_position_cost:
+            max_position_cost = holding_cost
+
+    def refresh_min_sell_level() -> None:
+        nonlocal min_sell_level
+        if positions:
+            min_sell_level = min(levels[idx + 1] for idx in positions)
+        else:
+            min_sell_level = None
 
     def _record_buy(
         idx: int,
@@ -255,9 +343,10 @@ def run_backtest(
 
     def do_buy(idx: int, current_day: str, stamp: str) -> None:
         nonlocal cash, total_fees, turnover, buy_count, skipped_buys
+        nonlocal holding_shares, holding_cost
         if idx in positions:
             return
-        if max_positions > 0 and holding_count() >= max_positions:
+        if max_positions > 0 and (len(positions) + (1 if base_lot else 0)) >= max_positions:
             skipped_buys += 1
             return
         level = buyable[idx]
@@ -279,6 +368,9 @@ def run_backtest(
             "shares": shares,
             "buy_fee": fee + xfer,
         }
+        holding_shares += shares
+        holding_cost += fill * shares
+        refresh_min_sell_level()
         _record_buy(idx, fill, amount, fee, xfer, current_day, stamp, "grid", level, shares)
         update_high_water()
 
@@ -287,7 +379,11 @@ def run_backtest(
     ) -> None:
         nonlocal cash, total_fees, turnover, sell_count, rounds, realized_pnl
         nonlocal realized_trades, win_count, loss_count, gross_profit, gross_loss
+        nonlocal holding_shares, holding_cost
         pos = positions.pop(idx)
+        holding_shares -= pos["shares"]
+        holding_cost -= pos["price"] * pos["shares"]
+        refresh_min_sell_level()
         fill = price * (1 - slip)
         amount = fill * pos["shares"]
         fee = commission(amount, fee_pct, min_fee)
@@ -341,9 +437,12 @@ def run_backtest(
     ) -> None:
         nonlocal cash, total_fees, turnover, sell_count, realized_pnl, base_lot
         nonlocal realized_trades, win_count, loss_count, gross_profit, gross_loss
+        nonlocal holding_shares, holding_cost
         if not base_lot:
             return
         lot = base_lot
+        holding_shares -= lot["shares"]
+        holding_cost -= lot["price"] * lot["shares"]
         fill = price * (1 - slip)
         amount = fill * lot["shares"]
         fee = commission(amount, fee_pct, min_fee)
@@ -394,12 +493,12 @@ def run_backtest(
 
     def liquidate(price: float, current_day: str, stamp: str, reason: str) -> None:
         for idx in sorted(list(positions.keys())):
-            if can_sell_day(positions[idx]["buy_day"], current_day):
+            if t_plus_days <= 0 or positions[idx]["buy_day"] < current_day:
                 do_sell(idx, price, current_day, stamp, reason)
-        if base_lot and can_sell_day(base_lot["buy_day"], current_day):
+        if base_lot and (t_plus_days <= 0 or base_lot["buy_day"] < current_day):
             do_sell_base(price, current_day, stamp, reason)
 
-    first_open = klines[0]["open"]
+    first_open = prepared.first_open
     if auto_base_from_price and first_open > 0:
         # 单网格按当前价格对应的上方待卖格数自动建底仓，每格固定 shares（如 100 股）
         for idx, lv in enumerate(buyable):
@@ -425,14 +524,17 @@ def run_backtest(
                     "shares": shares,
                     "buy_fee": fee + xfer,
                 }
+                holding_shares += shares
+                holding_cost += fill * shares
+                refresh_min_sell_level()
                 _record_buy(
                     idx,
                     fill,
                     amount,
                     fee,
                     xfer,
-                    _bar_day(klines[0]),
-                    _bar_stamp(klines[0]),
+                    rows[0][5],
+                    rows[0][6],
                     "init_grid",
                     lv,
                     shares,
@@ -464,6 +566,8 @@ def run_backtest(
                     "buy_fee": fee + xfer,
                     "target": target,
                 }
+                holding_shares += init_shares
+                holding_cost += fill * init_shares
                 buy_count += 1
                 out["init_cost"] = cost
                 _record_buy(
@@ -472,8 +576,8 @@ def run_backtest(
                     amount,
                     fee,
                     xfer,
-                    _bar_day(klines[0]),
-                    _bar_stamp(klines[0]),
+                    rows[0][5],
+                    rows[0][6],
                     "init",
                     first_open,
                     init_shares,
@@ -483,10 +587,14 @@ def run_backtest(
     prev_close: float | None = None
     peak_equity = capital
     inline_mdd_pct = 0.0
+    daily_pending_day: str | None = None
+    daily_pending_equity = 0.0
 
     def record_bar(close: float, day: str, stamp: str) -> None:
         nonlocal min_equity_pnl, min_unrealized_pnl, peak_equity, inline_mdd_pct
-        pv = position_value(close)
+        nonlocal daily_pending_day, daily_pending_equity
+        # O(1)：holding_shares / holding_cost 只在成交时维护，热循环不再遍历持仓字典。
+        pv = holding_shares * close
         equity = cash + pv
         eq_rounded = round(equity, 2)
         if eq_rounded > peak_equity:
@@ -495,16 +603,25 @@ def run_backtest(
             dd = (peak_equity - eq_rounded) / peak_equity * 100.0
             if dd > inline_mdd_pct:
                 inline_mdd_pct = dd
-        min_equity_pnl = min(min_equity_pnl, equity - capital)
-        unreal = sum((close - p["price"]) * p["shares"] for p in positions.values())
-        if base_lot:
-            unreal += (close - base_lot["price"]) * base_lot["shares"]
-        min_unrealized_pnl = min(min_unrealized_pnl, unreal)
+        equity_pnl = equity - capital
+        if equity_pnl < min_equity_pnl:
+            min_equity_pnl = equity_pnl
+        unreal = close * holding_shares - holding_cost
+        if unreal < min_unrealized_pnl:
+            min_unrealized_pnl = unreal
         if daily_equity_only:
-            if equity_curve and equity_curve[-1]["trading_day"] == day:
-                equity_curve[-1]["equity"] = eq_rounded
+            # 日末净值只保留每日最后一个点：换日时落盘前一天，最后统一落盘最后一天。
+            if daily_pending_day is None:
+                daily_pending_day = day
+                daily_pending_equity = eq_rounded
+            elif day == daily_pending_day:
+                daily_pending_equity = eq_rounded
             else:
-                equity_curve.append({"trading_day": day, "equity": eq_rounded})
+                equity_curve.append(
+                    {"trading_day": daily_pending_day, "equity": daily_pending_equity}
+                )
+                daily_pending_day = day
+                daily_pending_equity = eq_rounded
         else:
             equity_curve.append(
                 {
@@ -517,30 +634,13 @@ def run_backtest(
                     "position_value": round(pv, 2),
                 }
             )
-        update_high_water()
 
-    last_day: str | None = None
-    day_close: float | None = None
-    prev_day_close: float | None = None
     limit_locked_bars = 0
     limit_locked_days: list[str] = []
+    final_row = rows[-1]
 
-    unpacked = [
-        (bar["open"], bar["close"], bar["high"], bar["low"], bar.get("volume"),
-         _bar_day(bar), _bar_stamp(bar))
-        for bar in klines
-    ]
-
-    for o, c, h, low, volume, current_day, stamp in unpacked:
-
-        if last_day is None:
-            last_day = current_day
-        elif current_day != last_day:
-            if day_close is not None:
-                prev_day_close = day_close
-            last_day = current_day
-            day_close = None
-        day_close = c
+    for bar_index, (o, c, h, low, volume, current_day, stamp) in enumerate(rows):
+        day_prev_close = prepared.prev_day_close[bar_index]
 
         # 停牌/无成交 bar：只记录权益，不撮合。volume 缺失（历史调用方）保持兼容。
         if volume is not None and float(volume) <= 0:
@@ -549,9 +649,9 @@ def run_backtest(
             continue
 
         # 涨跌停一字板：相对前一交易日收盘已到阈值且整根 bar 无振幅 → 无法撮合
-        if limit_pct > 0 and prev_day_close and prev_day_close > 0:
+        if limit_pct > 0 and day_prev_close and day_prev_close > 0:
             flat_bar = (h - low) <= 1e-9
-            move_pct = abs(c / prev_day_close - 1.0) * 100.0
+            move_pct = abs(c / day_prev_close - 1.0) * 100.0
             if flat_bar and move_pct >= limit_pct - 1e-9:
                 limit_locked_bars += 1
                 if current_day not in limit_locked_days:
@@ -562,8 +662,8 @@ def run_backtest(
 
         # 涨跌停价位（仅用于非一字板下的单向成交保护）
         limit_down_px = (
-            prev_day_close * (1.0 - limit_pct / 100.0)
-            if limit_pct > 0 and prev_day_close and prev_day_close > 0
+            day_prev_close * (1.0 - limit_pct / 100.0)
+            if limit_pct > 0 and day_prev_close and day_prev_close > 0
             else None
         )
 
@@ -586,26 +686,47 @@ def run_backtest(
             prev_close = c
             continue
 
-        # 开盘时，已持有仓位的卖价若已低于开盘价（含 T+1 解锁与跳空），立即按开盘价卖出
-        for i in range(len(buyable)):
-            pos = positions.get(i)
-            if pos and can_sell_day(pos["buy_day"], current_day) and levels[i + 1] <= o:
-                do_sell(i, o, current_day, stamp, "grid_gap")
-        if base_lot and can_sell_day(base_lot["buy_day"], current_day) and base_lot["target"] <= o:
+        # 开盘时，已持有仓位的卖价若已低于开盘价（含 T+1 解锁与跳空），立即按开盘价卖出。
+        # min_sell_level 剪枝：开盘价未达到任一在持格的目标价时，无需遍历持仓字典。
+        if min_sell_level is not None and o >= min_sell_level:
+            for i in sorted(positions):
+                pos = positions.get(i)
+                if (
+                    pos is not None
+                    and levels[i + 1] <= o
+                    and (t_plus_days <= 0 or pos["buy_day"] < current_day)
+                ):
+                    do_sell(i, o, current_day, stamp, "grid_gap")
+        if (
+            base_lot
+            and base_lot["target"] <= o
+            and (t_plus_days <= 0 or base_lot["buy_day"] < current_day)
+        ):
             do_sell_base(o, current_day, stamp, "grid_gap")
 
         start = prev_close if prev_close is not None else o
+        # 内联 OHLC 四段路径，避免每根 bar 构造临时 path 列表与 zip 迭代器。
         if c >= o:
-            path = [start, o, low, h, c]
+            point2, point3 = low, h
         else:
-            path = [start, o, h, low, c]
+            point2, point3 = h, low
 
         stopped_today = False
-        for prev, p in zip(path, path[1:]):
-            if p < prev:
+        segment = 0
+        segment_prev = start
+        while segment < 4:
+            if segment == 0:
+                point = o
+            elif segment == 1:
+                point = point2
+            elif segment == 2:
+                point = point3
+            else:
+                point = c
+            if point < segment_prev:
                 # 下跌段：先处理止损线以上的买单，再触发止损
-                if stop_price is not None and p <= stop_price < prev:
-                    hi = bisect_right(buyable, prev)
+                if stop_price is not None and point <= stop_price < segment_prev:
+                    hi = bisect_right(buyable, segment_prev)
                     lo = bisect_right(buyable, stop_price)
                     for i in range(hi - 1, lo - 1, -1):
                         if i not in positions:
@@ -620,24 +741,31 @@ def run_backtest(
                     stopped_today = True
                     break
                 # 正常下跌：只遍历本段实际穿越的档位
-                hi = bisect_right(buyable, prev)
-                lo = bisect_left(buyable, p)
+                hi = bisect_right(buyable, segment_prev)
+                lo = bisect_left(buyable, point)
                 for i in range(hi - 1, lo - 1, -1):
                     if i not in positions:
                         do_buy(i, current_day, stamp)
-            elif p > prev:
-                # 上涨段：只遍历本段实际穿越的卖价
-                hi = bisect_right(levels, p)
-                lo = bisect_right(levels, prev)
-                for j in range(lo, hi):
-                    i = j - 1
-                    pos = positions.get(i)
-                    if pos and can_sell_day(pos["buy_day"], current_day):
-                        do_sell(i, levels[j], current_day, stamp, "grid")
-                if base_lot and can_sell_day(base_lot["buy_day"], current_day):
-                    target = base_lot["target"]
-                    if prev < target <= p:
-                        do_sell_base(target, current_day, stamp, "grid")
+            elif point > segment_prev:
+                # 上涨段：只遍历本段实际穿越的卖价；空仓时无卖出可撮合，直接跳过。
+                if positions or base_lot:
+                    hi = bisect_right(levels, point)
+                    lo = bisect_right(levels, segment_prev)
+                    for j in range(lo, hi):
+                        i = j - 1
+                        pos = positions.get(i)
+                        if pos is not None and (
+                            t_plus_days <= 0 or pos["buy_day"] < current_day
+                        ):
+                            do_sell(i, levels[j], current_day, stamp, "grid")
+                    if base_lot and (
+                        t_plus_days <= 0 or base_lot["buy_day"] < current_day
+                    ):
+                        target = base_lot["target"]
+                        if segment_prev < target <= point:
+                            do_sell_base(target, current_day, stamp, "grid")
+            segment_prev = point
+            segment += 1
 
         record_bar(c, current_day, stamp)
         prev_close = c
@@ -645,11 +773,19 @@ def run_backtest(
             # 当日买入的仓位受 T+1 限制，留待后续交易日清仓
             continue
 
-    final_close = klines[-1]["close"]
-    final_pv = position_value(final_close)
+    if daily_equity_only and daily_pending_day is not None:
+        equity_curve.append(
+            {"trading_day": daily_pending_day, "equity": daily_pending_equity}
+        )
+
+    final_close = final_row[1]
+    # 末次持仓估值按旧口径逐项求和，保证 net_profit / end_holding_value 逐位一致。
+    final_pv = sum(p["shares"] * final_close for p in positions.values())
+    if base_lot:
+        final_pv += base_lot["shares"] * final_close
     final_equity = cash + final_pv
     net_profit = final_equity - capital
-    trading_days = len({_bar_day(bar) for bar in klines})
+    trading_days = prepared.trading_days
 
     max_drawdown_pct = inline_mdd_pct
 
@@ -667,8 +803,7 @@ def run_backtest(
             "max_position_cost": max_position_cost,
             "max_drawdown_pct": max_drawdown_pct,
             "end_holding": holding_count(),
-            "end_holding_qty": sum(p["shares"] for p in positions.values())
-            + (base_lot["shares"] if base_lot else 0),
+            "end_holding_qty": holding_shares,
             "end_holding_value": final_pv,
             "end_cash": cash,
             "min_float_pnl": min_unrealized_pnl,
