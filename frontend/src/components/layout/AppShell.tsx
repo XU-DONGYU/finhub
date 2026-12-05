@@ -8,8 +8,6 @@ import {
   Layers,
   Database,
   BookOpen,
-  PanelLeftClose,
-  PanelLeftOpen,
   Sun,
   Moon,
   Menu,
@@ -39,22 +37,11 @@ export interface AppShellProps {
   readonly children: React.ReactNode;
 }
 
-const SIDEBAR_KEY = 'finhub.sidebar_collapsed.v1';
-
-function readCollapsed(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
 export function AppShell({ children }: Readonly<AppShellProps>) {
   const location = useLocation();
   const { resolvedDark, toggleTheme } = useTheme();
   const { service } = useGlobalState();
 
-  const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const activeRoute = (() => {
@@ -66,18 +53,6 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
     setMobileOpen(false);
   }, [location.pathname, location.search]);
 
-  const toggleCollapse = () => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(SIDEBAR_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
-
   const dotCls =
     service.tone === 'ok'
       ? 'bg-good'
@@ -87,120 +62,8 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
           ? 'bg-danger'
           : 'bg-ink-3';
 
-  const sidebarContent = (isMobile: boolean) => {
-    const compact = !isMobile && collapsed;
-    return (
-      <div className="flex h-full flex-col justify-between">
-        <div>
-          <div className={`flex items-center border-b border-border h-11 px-2.5 ${compact ? 'justify-center' : 'justify-between'}`}>
-            <Link
-              to="/overview"
-              aria-label="FinHub 总览"
-              className="flex items-center gap-2 text-ink hover:no-underline min-w-0"
-            >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-accent text-white">
-                <svg viewBox="0 0 28 28" width="16" height="16" focusable="false" aria-hidden="true">
-                  <rect x="2" y="2" width="24" height="24" rx="5" fill="none" stroke="currentColor" strokeWidth="1.8" />
-                  <path d="M8 10h12M8 14h12M8 18h12M11 7v14M18 7v14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" opacity=".9" />
-                </svg>
-              </span>
-              {!compact && (
-                <span className="min-w-0 leading-tight">
-                  <span className="block truncate text-sm font-bold tracking-tight text-ink">FinHub</span>
-                  <span className="block truncate text-[10px] font-medium text-ink-3">网格研究工作台</span>
-                </span>
-              )}
-            </Link>
-            {isMobile && (
-              <button
-                type="button"
-                aria-label="关闭导航"
-                onClick={() => setMobileOpen(false)}
-                className="rounded-control p-1 text-ink-2 hover:bg-surface-2 hover:text-ink"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          <nav id="main-nav" aria-label="主导航" className="p-2 space-y-0.5">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeRoute === item.key;
-              return (
-                <Link
-                  key={item.key}
-                  to={item.path}
-                  data-route={item.key}
-                  aria-current={isActive ? 'page' : undefined}
-                  title={compact ? item.label : undefined}
-                  className={`flex items-center gap-2 rounded-[7px] px-2.5 py-2 text-[13px] font-medium transition-colors hover:no-underline ${
-                    compact ? 'justify-center px-0' : ''
-                  } ${
-                    isActive
-                      ? 'bg-accent-soft text-accent font-semibold'
-                      : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {!compact && <span className="truncate">{item.label}</span>}
-                </Link>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div className="border-t border-border p-2 space-y-1.5">
-          <div
-            id="header-status"
-            role="status"
-            aria-live="polite"
-            title={service.text}
-            className={`flex items-center gap-2 rounded-[7px] bg-surface-2/70 px-2.5 py-1.5 text-[11px] text-ink-2 ${
-              compact ? 'justify-center px-0' : ''
-            }`}
-          >
-            <span id="service-dot" className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} aria-hidden="true" />
-            {!compact && (
-              <span id="service-text" className="truncate font-mono">
-                {service.text}
-              </span>
-            )}
-          </div>
-
-          <div className={`flex items-center gap-1 ${compact ? 'flex-col' : 'justify-between'}`}>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={resolvedDark ? '切换为浅色主题' : '切换为深色主题'}
-              title={resolvedDark ? '切换浅色模式' : '切换深色模式'}
-              className={`flex items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-xs text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors ${
-                compact ? 'w-full justify-center px-0' : 'flex-1'
-              }`}
-            >
-              {resolvedDark ? <Sun className="h-4 w-4 shrink-0" /> : <Moon className="h-4 w-4 shrink-0" />}
-              {!compact && <span>{resolvedDark ? '浅色模式' : '深色模式'}</span>}
-            </button>
-
-            {!isMobile && (
-              <button
-                type="button"
-                onClick={toggleCollapse}
-                aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
-                title={collapsed ? '展开侧边栏' : '收起侧边栏'}
-                className="flex items-center justify-center rounded-[7px] p-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
-              >
-                {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  };
-
   return (
-    <div className="min-h-[100dvh] flex bg-canvas text-ink">
+    <div className="min-h-[100dvh] flex flex-col bg-canvas text-ink">
       <a
         href="#view"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[70] focus:rounded-control focus:bg-accent focus:px-3 focus:py-1.5 focus:text-xs focus:text-white"
@@ -208,14 +71,88 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
         跳到主要内容
       </a>
 
-      {/* Desktop persistent collapsible sidebar */}
-      <aside
-        className={`hidden lg:block shrink-0 border-r border-border bg-surface sticky top-0 h-[100dvh] transition-[width] duration-200 ${
-          collapsed ? 'w-16' : 'w-[172px]'
-        }`}
-      >
-        {sidebarContent(false)}
-      </aside>
+      {/* Fixed minimalist single-row top navigation bar */}
+      <header className="fixed top-0 left-0 right-0 z-40 h-14 border-b border-border bg-surface/95 backdrop-blur-sm">
+        <div className="max-w-[1520px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+          {/* Left: Domain wordmark as Home button */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="打开导航菜单"
+              className="lg:hidden rounded-control border border-border p-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <Link
+              to="/overview"
+              aria-label="reversion 首页"
+              className="inline-flex items-center gap-2 text-[17px] font-bold tracking-tight text-ink hover:opacity-80 hover:no-underline transition-opacity"
+            >
+              <span>reversion</span>
+            </Link>
+          </div>
+
+          {/* Center: Clean horizontal text navigation with active underline */}
+          <nav
+            id="main-nav"
+            aria-label="主导航"
+            className="hidden lg:flex items-center gap-7 h-full"
+          >
+            {NAV_ITEMS.map((item) => {
+              const isActive = activeRoute === item.key;
+              return (
+                <Link
+                  key={item.key}
+                  to={item.path}
+                  data-route={item.key}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`h-full inline-flex items-center border-b-2 text-[13px] transition-colors hover:no-underline ${
+                    isActive
+                      ? 'border-ink text-ink font-semibold'
+                      : 'border-transparent text-ink-3 hover:text-ink font-medium'
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </nav>
+
+          {/* Right: Health dot, theme toggle, and primary CTA pill */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div
+              id="header-status"
+              role="status"
+              aria-live="polite"
+              title={service.text}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2/60 px-2.5 py-1 text-[11px] text-ink-2"
+            >
+              <span id="service-dot" className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} aria-hidden="true" />
+              <span id="service-text" className="font-mono max-w-[110px] truncate">
+                {service.text}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={resolvedDark ? '切换为浅色主题' : '切换为深色主题'}
+              title={resolvedDark ? '切换浅色模式' : '切换深色模式'}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
+            >
+              {resolvedDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            <Link
+              to="/grid"
+              className="inline-flex items-center rounded-full bg-ink px-4 py-1.5 text-xs font-semibold text-surface hover:opacity-90 active:translate-y-px transition-all hover:no-underline"
+            >
+              开始分析
+            </Link>
+          </div>
+        </div>
+      </header>
 
       {/* Mobile slide-over drawer */}
       {mobileOpen && (
@@ -225,40 +162,72 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             if (e.target === e.currentTarget) setMobileOpen(false);
           }}
         >
-          <aside className="h-full w-52 border-r border-border bg-surface shadow-drawer">
-            {sidebarContent(true)}
+          <aside className="h-full w-60 border-r border-border bg-surface shadow-drawer flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between h-14 px-4 border-b border-border">
+                <Link
+                  to="/overview"
+                  onClick={() => setMobileOpen(false)}
+                  className="text-base font-bold tracking-tight text-ink hover:no-underline"
+                >
+                  reversion
+                </Link>
+                <button
+                  type="button"
+                  aria-label="关闭导航"
+                  onClick={() => setMobileOpen(false)}
+                  className="rounded-control p-1 text-ink-2 hover:bg-surface-2 hover:text-ink"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <nav aria-label="移动端导航" className="p-2.5 space-y-1">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeRoute === item.key;
+                  return (
+                    <Link
+                      key={item.key}
+                      to={item.path}
+                      className={`flex items-center gap-2.5 rounded-[7px] px-3 py-2 text-[13px] font-medium transition-colors hover:no-underline ${
+                        isActive
+                          ? 'bg-accent-soft text-accent font-semibold'
+                          : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+            </div>
+            <div className="border-t border-border p-3 text-[11px] text-ink-3 font-mono">
+              {service.text}
+            </div>
           </aside>
         </div>
       )}
 
-      {/* Main content column */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile-only compact drawer trigger */}
-        <header className="sticky top-0 z-30 flex h-11 items-center gap-2.5 border-b border-border bg-surface/95 px-3.5 backdrop-blur-sm lg:hidden">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            aria-label="打开导航菜单"
-            className="rounded-control border border-border p-1 text-ink-2 hover:bg-surface-2"
-          >
-            <Menu className="h-4 w-4" />
-          </button>
-          <span className="text-sm font-bold tracking-tight text-ink">FinHub</span>
-        </header>
-
-        <main id="view" tabIndex={-1} className="flex-1 w-full max-w-[1520px] mx-auto px-4 sm:px-6 py-5 space-y-5 outline-none">
-          {children}
-        </main>
-
-        <footer className="border-t border-border bg-surface/60 px-4 sm:px-6 py-4 text-[11px] text-ink-3">
-          <div className="max-w-[1520px] mx-auto flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
-            <p className="leading-relaxed max-w-4xl">
-              <strong className="text-ink-2">免责声明</strong>：本工具仅用于个人研究与学习。页面中的行情、指标、评分、网格参数与回测结果均由公开数据计算或由第三方接口提供，可能存在延迟、缺失或错误，不构成任何投资建议或交易依据。历史回测不代表未来收益，网格交易在单边行情中可能持续买入或提前卖光。请独立判断并注意风险。
-            </p>
-            <p className="font-mono shrink-0">FinHub · React + Vite + ECharts · 无外部 CDN</p>
+      {/* Main content area */}
+      <main id="view" tabIndex={-1} className="flex-1 w-full pt-14 outline-none">
+        {activeRoute === 'overview' ? (
+          children
+        ) : (
+          <div className="max-w-[1520px] mx-auto px-4 sm:px-6 py-5 space-y-5">
+            {children}
           </div>
-        </footer>
-      </div>
+        )}
+      </main>
+
+      <footer className="border-t border-border bg-surface/60 px-4 sm:px-6 py-4 text-[11px] text-ink-3">
+        <div className="max-w-[1520px] mx-auto flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="leading-relaxed max-w-4xl">
+            <strong className="text-ink-2">免责声明</strong>：本工具仅用于个人研究与学习。页面中的行情、指标、评分、网格参数与回测结果均由公开数据计算或由第三方接口提供，可能存在延迟、缺失或错误，不构成任何投资建议或交易依据。历史回测不代表未来收益，网格交易在单边行情中可能持续买入或提前卖光。请独立判断并注意风险。
+          </p>
+          <p className="font-mono shrink-0">reversion · FinHub · React + Vite + ECharts · 无外部 CDN</p>
+        </div>
+      </footer>
     </div>
   );
 }
