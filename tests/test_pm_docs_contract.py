@@ -1308,3 +1308,21 @@ def test_architecture_lists_existing_self_evolving_test_anchors():
             missing.append(f"{filename}::{name}")
     assert not missing, f"§15.1 引用了不存在的测试：{missing}"
 
+
+def test_qa_workflow_prioritizes_tests_diff_and_guards_truncation():
+    """QA 工作流必须输出完整文件/测试函数清单并优先展示 tests diff，防止截断误报熔断。"""
+    qa_wf = _read(ROOT / ".github" / "workflows" / "agent-qa.yml")
+    assert 'gh pr diff "${PR_NUM}" | head -n 600' not in qa_wf
+    for token in (
+        "Changed Files (Complete List)",
+        "Test Functions Added/Modified in PR",
+        "Tests Diff (Prioritized",
+        "Non-Test Diff",
+    ):
+        assert token in qa_wf, f"agent-qa.yml 缺少分段上下文：{token}"
+
+    qa_prompt = _read(ROOT / ".agents" / "prompts" / "qa-architect.md")
+    assert "Changed Files (Complete List)" in qa_prompt
+    assert "Test Functions Added/Modified in PR" in qa_prompt
+
+
