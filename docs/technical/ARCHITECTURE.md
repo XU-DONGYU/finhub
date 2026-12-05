@@ -1128,6 +1128,7 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 | `test_architecture_lists_only_existing_triage_test_anchors` | §14.3 每个测试锚点都能在测试文件中找到真实函数体 |
 | `test_architect_prompt_contract_and_sleep_guard` | 首席软件架构师提示词、`NO_HIGH_IMPACT_PROPOSAL` 休眠与六角色协作契约 |
 | `test_self_evolving_loop_contracts` | 北极星战略换挡、遥测采样接入与四级渐进式虚拟用户契约 |
+| `test_qa_workflow_prioritizes_tests_diff_and_guards_truncation` | QA 审查优先展示完整文件/测试函数列表并防 Diff 截断误报熔断 |
 
 ## 15. 六角色多 Agent 协作与首席架构师机制
 
@@ -1175,4 +1176,12 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 - 五个计数（休眠次数、Stage B 完成/剩余/已推进数、High 阻塞数）任一为负都直接抛出 `ValueError`，CLI 随之非零退出，禁止用非法状态绕过门禁。
 
 锚点：`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_requires_all_three_conditions`、`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_rejects_every_negative_counter`、`tests/scripts/test_collect_telemetry.py::test_collector_cli_surfaces_negative_counter_without_bypassing_gate`、`tests/scripts/test_collect_telemetry.py::test_collector_markdown_exposes_strategic_shift_decision`。
+
+### 15.3 QA Diff 优先切分与截断防误报机制
+
+针对大 PR 仅截取 `gh pr diff | head -n 600` 导致按字母排在后面的 `tests/` 被截断、进而引发 QA 误报“缺失测试”并触发 `MAX_FIX_ROUNDS=3` 熔断的问题：
+
+- `.github/workflows/agent-qa.yml` 先采集完整文件清单 `Changed Files (Complete List)` 与全量 Diff 提取的 `Test Functions Added/Modified in PR` 列表（不截断），再把正文 Diff 拆分为 `Tests Diff (Prioritized, up to 600 lines)` 与 `Non-Test Diff (up to 600 lines)`；
+- `.agents/prompts/qa-architect.md` 强制要求 QA 审查前先核对上述两张完整清单，禁止因正文超过 600 行被截断而将已存在测试误判为 `Blocker`；
+- 契约锁定：`tests/test_pm_docs_contract.py::test_qa_workflow_prioritizes_tests_diff_and_guards_truncation`。
 

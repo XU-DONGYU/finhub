@@ -25,6 +25,9 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Check circuit breaker (MAX_FIX_ROUNDS=3) and collect PR diff
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -47,13 +50,71 @@ jobs:
           fi
 
           mkdir -p /tmp/qa-ctx
-          {
-            echo "## PR #${PR_NUM} Diff"
-            gh pr diff "${PR_NUM}" | head -n 600
-            echo ""
-            echo "## PRD"
-            cat docs/product/PRD.md
-          } > /tmp/qa-ctx/input.md
+          gh pr diff "${PR_NUM}" > /tmp/qa-ctx/full.diff
+          gh pr view "${PR_NUM}" --json files --jq '.files[] | "- \(.path) (+\(.additions)/-\(.deletions))"' > /tmp/qa-ctx/files.txt
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          pr_num = os.environ["PR_NUM"]
+          files_text = Path("/tmp/qa-ctx/files.txt").read_text(encoding="utf-8", errors="replace").strip()
+          diff_lines = Path("/tmp/qa-ctx/full.diff").read_text(encoding="utf-8", errors="replace").splitlines()
+
+          test_lines: list[str] = []
+          non_test_lines: list[str] = []
+          test_funcs: list[str] = []
+          seen_funcs: set[str] = set()
+
+          current_path = ""
+          current_is_test = False
+          fn_re = re.compile(r"^[+ ]\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(")
+          hdr_re = re.compile(r"^diff --git a/.+? b/(.+)$")
+
+          for line in diff_lines:
+              m_hdr = hdr_re.match(line)
+              if m_hdr:
+                  current_path = m_hdr.group(1)
+                  current_is_test = current_path.startswith("tests/") or Path(current_path).name.startswith("test_")
+              if current_is_test:
+                  test_lines.append(line)
+                  m_fn = fn_re.match(line)
+                  if m_fn:
+                      ref = f"- `{current_path}::{m_fn.group(1)}`"
+                      if ref not in seen_funcs:
+                          seen_funcs.add(ref)
+                          test_funcs.append(ref)
+              else:
+                  non_test_lines.append(line)
+
+          def _clip(lines: list[str], limit: int, note: str) -> str:
+              if not lines:
+                  return "(none)"
+              if len(lines) <= limit:
+                  return "\n".join(lines)
+              return "\n".join(lines[:limit]) + f"\n... [truncated {len(lines) - limit} lines; {note}]"
+
+          prd_path = Path("docs/product/PRD.md")
+          prd_text = prd_path.read_text(encoding="utf-8", errors="replace") if prd_path.exists() else ""
+
+          sections = [
+              f"## PR #{pr_num} Changed Files (Complete List)",
+              files_text or "(none)",
+              "",
+              "## Test Functions Added/Modified in PR",
+              "\n".join(test_funcs) if test_funcs else "(none detected in diff)",
+              "",
+              "## Tests Diff (Prioritized, up to 600 lines)",
+              _clip(test_lines, 600, "see Changed Files & Test Functions above"),
+              "",
+              "## Non-Test Diff (up to 600 lines)",
+              _clip(non_test_lines, 600, "do NOT report files listed in Changed Files as missing solely due to truncation"),
+              "",
+              "## PRD",
+              prd_text,
+          ]
+          Path("/tmp/qa-ctx/input.md").write_text("\n".join(sections), encoding="utf-8")
+          PY
       - name: Run QA Agent & Post Review Comment
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
