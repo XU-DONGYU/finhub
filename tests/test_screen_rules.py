@@ -108,6 +108,45 @@ def test_listing_boundary():
     assert any("上市满期" in r for r in failed["fail_reasons"])
 
 
+def _listing_check(asset: str, days: int) -> dict:
+    """取「上市满期」检查项的 detail，用于断言资产阈值文案。"""
+    listing = (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
+    item = _stock_item(asset=asset, listing_date=listing)
+    if asset == "etf":
+        item.update(code="510300", name="沪深300ETF", avg_amount=3.0e8)
+    elif asset == "us_etf":
+        item.update(code="QQQ", name="纳指100ETF", avg_amount=3.0e8)
+    checks = rules.checks_for(asset, item, None, None)
+    return next(check for check in checks if check["name"] == "上市满期")
+
+
+def test_etf_listing_detail_shows_one_year():
+    """ETF 阈值是 365 天，不能沿用 A 股的「2 年」硬编码。"""
+    check = _listing_check("etf", config.THRESHOLDS["etf"]["min_listing_days"])
+    assert check["pass"] is True
+    assert check["detail"] == "要求 ≥ 365 天（1 年）"
+
+
+def test_us_etf_listing_detail_shows_one_year():
+    check = _listing_check("us_etf", config.THRESHOLDS["us_etf"]["min_listing_days"])
+    assert check["pass"] is True
+    assert check["detail"] == "要求 ≥ 365 天（1 年）"
+
+
+def test_stock_listing_detail_keeps_two_years():
+    check = _listing_check("stock", config.THRESHOLDS["stock"]["min_listing_days"])
+    assert check["pass"] is True
+    assert check["detail"] == "要求 ≥ 730 天（2 年）"
+
+
+@pytest.mark.parametrize("asset", ["etf", "us_etf"])
+def test_short_listing_detail_still_reports_threshold_years(asset):
+    """未满阈值时 detail 仍应显示该资产的真实阈值，而不是上市天数或错误年数。"""
+    check = _listing_check(asset, config.THRESHOLDS[asset]["min_listing_days"] - 1)
+    assert check["pass"] is False
+    assert check["detail"] == "要求 ≥ 365 天（1 年）"
+
+
 def test_stock_fails_st_name():
     assert rules.evaluate_pool("stock", [_stock_item(name="*ST测试")])[0]["passed"] is False
     assert rules.evaluate_pool("stock", [_stock_item(name="退市整理")])[0]["passed"] is False

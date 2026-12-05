@@ -9,6 +9,13 @@
 - DB `screen_metrics` 仍存**小数比例**（`0.022`），避免改变筛选阈值、池内百分位和历史数据；
   只在 API/CSV 出口通过 `metrics_canonical.fraction_to_pct` 转换。
 - 百分比字段：`change_pct`、`vol_ann`、`atr_pct`、`amp20`、`ch_width`、`slope_ann`。
+- 筛选 `slope_ann` = 近 250 日 `lnP` 对 `t` 的 OLS 斜率 × `A_SHARE_YEAR_DAYS`
+  （`screen_config.A_SHARE_YEAR_DAYS = 242`）；年化常数不是 250，前端表头提示必须写 `× 242`。
+- `ch_width` = `(P80 − P20) ÷ P50`：DB / `screen_metrics` 存小数比例（`0.154`），
+  API / CSV / 前端表格为百分数（`15.4` 表示 15.4%）。表头提示的理想区间按展示单位写作
+  `15%–50%`，不能与小数区间 `0.15–0.50` 混用。
+- 上市满期阈值来自 `THRESHOLDS[asset]["min_listing_days"]`：A 股 730 天（2 年）、
+  场内 ETF 与美股 ETF 365 天（1 年）；详情文案按阈值动态显示年数，不硬编码「2 年」。
 - 非百分比：`close`（元）、`avg_amount`（元）、`turnover`（小数比例，UI 用 `ratioPct`）、
   `plan.step_pct` / `per_grid_pct` / `base_position`（小数比例，沿用旧 screener 契约）。
 
@@ -33,6 +40,9 @@
 | 网格筛选 `/screener/items` | 年化波动 | `vol_ann` | `bar_daily`（前复权） | 750 日 |
 | | ATR% | `atr_pct` | `bar_daily` | 750 日递推 |
 | | 涨跌幅 | `change_pct` | `bar_daily` 收盘/前收 | 750 日 |
+| | 趋势斜率 | `slope_ann` | `bar_daily` 收盘，250 日 `lnP` 对 `t` 回归斜率 × 242 | 250 日 |
+| | 通道宽度 | `ch_width` | `bar_daily` 收盘，`(P80 − P20) ÷ P50`；DB 小数、API 百分数 | 250 日 |
+| | 上市满期 | 检查项 `detail` | `THRESHOLDS.min_listing_days`（stock 730 天 / ETF 365 天） | — |
 | | 价格 | `close` | `bar_daily` 收盘 | — |
 | | 评分 | `score` | 池内百分位（A股池） | 本轮筛选 |
 | 网格分析 `/grid/analyze` | 年化波动 | `volatility.vol_ann_pct` | `bar_daily:qfq:250` | 250 日 |
