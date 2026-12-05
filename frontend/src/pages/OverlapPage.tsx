@@ -258,10 +258,11 @@ export function OverlapPage(_props: Readonly<OverlapPageProps>) {
       </div>
 
       {/* Master-Detail Split */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.25fr_0.95fr]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] items-stretch">
         <SectionCard
           title="指数重叠矩阵热力图"
           subtitle={matrixCodes.length ? `点击任意非对角线单元格切换 A / B（${matrixCodes.length} 只样本指数）` : '月末权重口径'}
+          bodyClassName="p-2.5 sm:p-3"
           foot={effectiveWeightDate ? <SourceFoot as_of={effectiveWeightDate} /> : undefined}
         >
           {indicesQuery.isLoading || (matrixQuery.isLoading && !matrixCodes.length) ? (
@@ -284,6 +285,9 @@ export function OverlapPage(_props: Readonly<OverlapPageProps>) {
               valueFormat={(v) => (isNum(v) ? ratioPct(v, 0) : MISSING)}
               minValue={0}
               maxValue={1}
+              colorScale="rank"
+              symmetricSelect
+              hideZeroLabel
               highlightCell={aIndex >= 0 && bIndex >= 0 ? { xi: bIndex, yi: aIndex } : null}
               onCellClick={(xi, yi) => {
                 const codeA = matrixCodes[yi]?.code;
@@ -295,7 +299,6 @@ export function OverlapPage(_props: Readonly<OverlapPageProps>) {
                 store.save('b', codeB);
                 setMemberPage(1);
               }}
-              height={430}
             />
           )}
         </SectionCard>
@@ -349,7 +352,7 @@ export function OverlapPage(_props: Readonly<OverlapPageProps>) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="space-y-2 rounded-[8px] border border-border bg-surface-2/40 p-3">
                   <div className="text-[11px] font-semibold text-ink-2">数量覆盖率</div>
                   <CovRow label={`${nameA} 被覆盖`} ratio={covAB} barCls="bg-accent" />

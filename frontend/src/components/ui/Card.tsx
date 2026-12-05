@@ -25,10 +25,10 @@ export function SectionCard({
   return (
     <section
       id={id}
-      className={`rounded-card border border-border bg-surface shadow-card transition-colors ${className}`}
+      className={`flex flex-col rounded-card border border-border bg-surface shadow-card transition-colors ${className}`}
     >
       {(title || subtitle || actions) && (
-        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
+        <header className="flex shrink-0 flex-wrap items-start justify-between gap-2.5 border-b border-border px-4 py-2.5">
           <div className="min-w-0 flex-1">
             {title && (
               <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold tracking-tight text-ink">
@@ -41,10 +41,10 @@ export function SectionCard({
         </header>
       )}
       {children != null && children !== '' && (
-        <div className={`p-4 ${bodyClassName}`}>{children}</div>
+        <div className={`flex-1 p-3.5 ${bodyClassName}`}>{children}</div>
       )}
       {foot != null && foot !== '' && (
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface-2/50 px-4 py-2 text-[11px] text-ink-3 rounded-b-card">
+        <footer className="mt-auto shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface-2/50 px-4 py-1.5 text-[11px] leading-snug text-ink-3 rounded-b-card">
           {foot}
         </footer>
       )}
@@ -75,19 +75,20 @@ const KPI_TONE_CLS: Record<string, string> = {
 };
 
 export function KpiGrid({ items, className = '' }: Readonly<KpiGridProps>) {
+  const hasGridCols = /\bgrid-cols-/.test(className);
   return (
-    <div className={`grid grid-cols-[repeat(auto-fit,minmax(148px,1fr))] gap-2.5 ${className}`}>
+    <div className={`grid gap-2 ${hasGridCols ? '' : 'grid-cols-[repeat(auto-fit,minmax(140px,1fr))]'} ${className}`}>
       {items.map((item, idx) => (
         <div
           key={`${item.label}-${idx}`}
-          className="flex flex-col justify-between rounded-[8px] border border-border bg-surface-2/60 px-3 py-2.5"
+          className="flex flex-col justify-between rounded-[8px] border border-border bg-surface-2/60 px-3 py-2"
         >
           <div className="text-[11px] font-medium text-ink-3 leading-tight">{item.label}</div>
-          <div className={`mt-1 flex items-baseline gap-1 font-mono text-[18px] font-semibold tracking-tight ${KPI_TONE_CLS[item.tone || ''] || 'text-ink'}`}>
+          <div className={`mt-0.5 flex items-baseline gap-1 font-mono text-[17px] font-semibold tracking-tight ${KPI_TONE_CLS[item.tone || ''] || 'text-ink'}`}>
             <span>{item.value}</span>
             {item.unit && <span className="text-[11px] font-normal text-ink-3">{item.unit}</span>}
           </div>
-          {item.sub && <div className="mt-1 text-[11px] text-ink-3 leading-snug">{item.sub}</div>}
+          {item.sub && <div className="mt-0.5 text-[11px] text-ink-3 leading-snug">{item.sub}</div>}
         </div>
       ))}
     </div>
