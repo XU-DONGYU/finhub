@@ -20,6 +20,7 @@ jobs:
     if: >-
       github.actor == 'XU-DONGYU' &&
       !contains(github.event.issue.labels.*.name, 'user-feedback') &&
+      !contains(github.event.issue.labels.*.name, 'needs-arch') &&
       (github.event_name == 'workflow_dispatch' ||
        github.event.action == 'opened' ||
        (github.event.action == 'labeled' && github.event.label.name == 'ready-for-dev'))

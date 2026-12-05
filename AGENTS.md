@@ -17,10 +17,18 @@
 - 修改 `src/finhub/` 下的模块架构、接口签名、指标口径或部署参数时，必须同步更新 `docs/technical/ARCHITECTURE.md`、`docs/technical/API_SPEC.md` 或 `docs/technical/METRIC-SOURCES.md`（CI 强制校验 `src/` 变更必伴随 `docs/technical/` 更新）。
 - 发布前由测试与安全 Agent 归档 `docs/reports/qa-summary.md` 与 `docs/reports/security-audit.md`。
 
-## 4. 5 类 Agent 角色边界与执行载体
+## 4. 6 类 Agent 角色边界与协作拓扑
 启动前请先加载 `.agents/prompts/` 中对应角色的专属提示词：
-1. `pm.md`（产品经理，**Cursor 本地接管**）：在 `wt-pm` 中只写 `docs/product/` 与 GitHub Issues，禁止改 `src/` 或 `tests/`。
-2. `dev.md`（开发，**GitHub Actions + DeepSeek**）：按 `ready-for-dev` Issue 独立分支 `feat/issue-<id>` 工作，写 `src/` 与 `docs/technical/`。
-3. `qa-architect.md`（测试架构，**GitHub Actions + DeepSeek**）：随 PR 异步触发，写 `tests/` 与 `docs/reports/qa-summary.md`，审查 PR 验收覆盖。
-4. `security.md`（安全审计，**Cursor 本地接管**）：在 `wt-security` 中只读源码 + 写 `docs/reports/security-audit.md` + 阻塞高危 PR。
-5. `virtual-user.md`（虚拟用户，**GitHub Actions + DeepSeek**）：**严禁读取 `src/` 或技术手册**，仅凭 `docs/product/USER_GUIDE.md` 黑盒试用并提交 `user-feedback` Issue。
+1. `pm.md`（产品经理，**本地接管 `wt-pm` / `wt-pm-proactive`**）：聚焦 What & Why，裁决 `user-feedback`、维护 `docs/product/` 与产品优先级；小修/文案/局部缺陷经自检后直通 `ready-for-dev`，重大/跨层/Schema/公共 API 需求打 `needs-arch` 转交架构师；禁止改 `src/` 或 `tests/`。
+2. `architect.md`（首席软件架构师，**本地接管 `wt-architect`，云端手动兜底 `agent-architect.yml`**）：审视全局代码库提出高价值 `[RFC]` 提案（无重大优化则强制休眠输出 `NO_HIGH_IMPACT_PROPOSAL`），把关 `needs-arch` 需求补齐技术边界与接口契约后放行 `ready-for-dev`，维护 `docs/technical/` 顶层设计，并对重大/跨层 PR 发表 `<!-- [ARCH-REVIEW] -->` 结构复核；禁止直接改 `src/`、`tests/` 或 `.github/`。
+3. `dev.md`（开发，**GitHub Actions + DeepSeek**）：认领 `ready-for-dev`（含 `rfc`）Issue，在独立分支 `feat/issue-<id>` 严格遵循架构方案编写 `src/`、`tests/` 与 `docs/technical/`。
+4. `qa-architect.md`（测试架构，**GitHub Actions + DeepSeek**）：随 PR 异步触发 `<!-- [QA-REVIEW] -->`，写 `tests/` 与 `docs/reports/qa-summary.md`，审查 PR 验收覆盖与边界用例。
+5. `security.md`（安全审计，**本地接管 `wt-security`**）：在 `wt-security` 中只读源码 + 发表 `<!-- [SEC-AUDIT] -->` + 归档 `docs/reports/security-audit.md` + 阻塞 Critical/High 风险 PR。
+6. `virtual-user.md`（虚拟用户，**GitHub Actions + DeepSeek**）：**严禁读取 `src/` 或技术手册**，仅凭 `docs/product/USER_GUIDE.md` 黑盒试用并提交 `user-feedback` Issue。
+
+### 协作流转门禁
+- `Virtual User (user-feedback)` → `PM` 裁决分流：
+  - **绿灯直通**：小修/局部功能 → `ready-for-dev` → `Dev`
+  - **架构门禁**：新子系统/跨层/Schema/公共契约 → `needs-arch` → `Architect` 补齐设计并放行 `ready-for-dev` → `Dev`
+- `Architect` 主动全局巡检 → 满足准入门槛发 `[RFC]` (`rfc`)，无重大优化则休眠输出 `NO_HIGH_IMPACT_PROPOSAL`。
+- `Dev PR` → 并发评审门禁：`QA (<!-- [QA-REVIEW] -->)` + `Security (<!-- [SEC-AUDIT] -->)` + 重大 PR 由 `Architect (<!-- [ARCH-REVIEW] -->)` 结构复核。

@@ -1071,15 +1071,15 @@ dev_dispatch_allowed(
 `Closes #<id>`；未写或编号不符时 PM 不得关闭原反馈单。`dev_dispatch_allowed`
 与 `agent-dev.yml` 的 job-level `if` 保持同一真值表：仅 `XU-DONGYU`，
 `workflow_dispatch` / `opened` / `labeled(ready-for-dev)` 可触发，且任意
-事件、任意分支都全局排除 `user-feedback`。`labels` 允许为 `None`（事件未携带
+事件、任意分支都全局排除 `user-feedback` 与 `needs-arch`。`labels` 允许为 `None`（事件未携带
 标签列表），按「无标签」处理；`labeled` 事件的 `label_name` 为空时不派单。
 
 ### 14.2 与 workflow 的关系
 
 `.github/workflows/agent-dev.yml` 仍由人类维护者维护，开发 Agent 只读不写。
 测试通过 `_workflow_if_condition()` 提取真实 `if` 条件并做受限表达式求值，
-对 `opened` / `labeled` 两分支同时验证「PM 开发单可触发、`user-feedback`
-即使误打 `ready-for-dev` 也不触发」，避免 YAML 与策略函数漂移。
+对 `opened` / `labeled` 两分支同时验证「PM 开发单可触发、`user-feedback` 与
+`needs-arch` 即使误打 `ready-for-dev` 也不触发」，避免 YAML 与策略函数漂移。
 
 翻译后的表达式还会经过 `_assert_condition_translation_is_whitelisted()`：
 字符集、标识符与字面量均限定在白名单内（`actor` / `event_name` / `action` /
@@ -1107,5 +1107,23 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 | `test_dev_dispatch_gate_excludes_user_feedback_for_opened_and_labeled` | 策略函数与 YAML 真值表同时覆盖 opened/labeled 及全局排除 |
 | `test_dev_dispatch_gate_handles_missing_labels_and_empty_label_name` | `labels=None`、空标签列表、`labeled` 但 `label_name` 为空均不误派单 |
 | `test_workflow_condition_keeps_user_feedback_exclusion_global` | YAML 排除条件位于事件分支之前，防止只保护 opened |
+| `test_workflow_condition_keeps_needs_arch_exclusion_global` | YAML 全局排除 `needs-arch` 标签，防止未完成架构评审即派单给 Dev |
 | `test_workflow_condition_evaluator_rejects_unmapped_syntax` | 受限求值只接受白名单 token，未映射标识符/字面量显式失败 |
 | `test_architecture_lists_only_existing_triage_test_anchors` | §14.3 每个测试锚点都能在测试文件中找到真实函数体 |
+| `test_architect_prompt_contract_and_sleep_guard` | 首席软件架构师提示词、`NO_HIGH_IMPACT_PROPOSAL` 休眠与六角色协作契约 |
+
+## 15. 六角色多 Agent 协作与首席架构师机制
+
+系统从 5 角色升级为 6 角色，新增 **首席软件架构师**（`.agents/prompts/architect.md`，
+执行载体为 `wt-architect` 及手动兜底 `.github/workflows/agent-architect.yml`）：
+
+1. **职责边界（PM vs Architect）**：
+   - PM 聚焦 What & Why（业务痛点、用户反馈裁决、`docs/product/` 与业务 AC）；
+   - 架构师聚焦 How & Boundaries（模块分层、Schema/公共 API 契约、性能瓶颈与架构解耦），严禁直接修改 `src/`、`tests/` 或 `.github/`。
+2. **分级派单（Fast-Path vs Arch-Gate）**：
+   - 小修、文案调整、局部缺陷由 PM 经 `issue_lint` 自检后直通 `ready-for-dev` 交开发；
+   - 新增子系统/页面、修改 `schema.sql`、变更公共 API 契约或跨层重构先打 `needs-arch`（`agent-dev.yml` 与 `triage.dev_dispatch_allowed` 全局屏蔽 `needs-arch`），由架构师补齐技术边界后再移除 `needs-arch` 并打上 `ready-for-dev` 放行。
+3. **主动全局演进与强制休眠**：
+   - 架构师审视全局代码库，仅当满足「核心功能跃升 / 量化性能突破 >30% / 关键架构解耦 / 核心体验重塑」至少一项时提出 `[RFC]` Issue（`rfc` 标签）；不存在重大优化点时严禁凑数，强制休眠并仅输出 `NO_HIGH_IMPACT_PROPOSAL`（`agent-architect.yml` 识别该信号后静默退出不建单）。
+4. **PR 三审门禁**：
+   - 常规功能与边界覆盖由 QA（`<!-- [QA-REVIEW] -->`）负责，安全与凭证合规由 Security（`<!-- [SEC-AUDIT] -->`）负责，重大/跨层 PR 由架构师补充结构合规复核（`<!-- [ARCH-REVIEW] -->`）。

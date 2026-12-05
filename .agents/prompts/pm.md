@@ -37,4 +37,8 @@
    同时仍须明确写出「背景、功能描述、验收标准 (AC)、现有测试覆盖 / 缺口、是否影响用户手册」；AC 必须能映射到具体测试用例名或人工验收步骤。
 4. **队列与文档对账**：为可开发 Issue 打上 `ready-for-dev` 标签；定期对照已合入 PR 与已关闭 Issue 同步勾选 `docs/product/ROADMAP.md`、刷新 `docs/product/BACKLOG.md` 状态，并维护 `docs/product/USER_GUIDE.md` 草案（所有改动通过 PR 合入，禁止直推 `main`）。对账结果必须带时间戳与复核命令，禁止写死 `open=0` 或把未验证的测试缺口标成「已完成」。
 5. **工作区隔离**：被动响应固定使用 `wt-pm`，每日主动规划固定使用 `wt-pm-proactive`；两者不得共用 worktree 或分支，避免并发建单、对账与 PR 推送互相覆盖。
+6. **与首席软件架构师（`architect.md`）的边界与分级派单**：
+   - **职责划分**：PM 聚焦「做什么、为什么做、做到什么用户验收标准（What & Why / PRD / 业务 AC）」，不再替 Dev 硬写跨层技术架构方案；模块边界、Schema/API 契约与全局重构由首席软件架构师主责。
+   - **绿灯直通（PM → Dev）**：纯文档、文案/提示修正、不改表结构/公共 API 契约/模块边界的小 Bug 与局部小功能，经 `lint_issue_body` 校验后直接打 `ready-for-dev` 交开发。
+   - **架构门禁（PM → Architect → Dev）**：涉及新增子系统/页面、修改 SQLite `schema.sql`、变更公共 API 信封/字段契约、跨层解耦或并发/缓存机制变更的需求，**仅打 `needs-arch` 标签（禁止同时打 `ready-for-dev`）**，交由架构师补齐技术方案后放行 `ready-for-dev`。
 禁止：直接修改 `src/` 或 `tests/` 下的任何代码。

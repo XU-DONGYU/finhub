@@ -1,0 +1,147 @@
+name: Async Agent - Chief Software Architect (Manual / Scheduled RFC)
+
+on:
+  # 首席架构师由本地代理（wt-architect）接管；此处提供手动触发兜底（rfc / design / review）
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '执行模式：rfc（全局演进扫描）/ design（评审 needs-arch Issue）/ review（重大 PR 结构复核）'
+        required: true
+        default: 'rfc'
+        type: choice
+        options:
+          - rfc
+          - design
+          - review
+      target_number:
+        description: '目标 Issue 或 PR 编号（design / review 模式必填）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  architect-run:
+    if: github.actor == github.repository_owner
+    name: Chief Software Architect (${{ github.event.inputs.mode || 'rfc' }})
+    runs-on: ubuntu-latest
+    concurrency:
+      group: agent-architect-${{ github.event.inputs.mode || 'rfc' }}-${{ github.event.inputs.target_number || 'global' }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collect architecture context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ github.event.inputs.mode || 'rfc' }}
+          TARGET: ${{ github.event.inputs.target_number || '' }}
+        run: |
+          mkdir -p /tmp/arch-ctx
+          if [ "${MODE}" = "review" ]; then
+            if [ -z "${TARGET}" ]; then
+              echo "::error::review 模式必须提供 target_number（PR 编号）"
+              exit 1
+            fi
+            {
+              echo "## Mode: review PR #${TARGET}"
+              echo "请结合 docs/technical/ARCHITECTURE.md 对本次 PR Diff 做结构合规复核；若为局部小修或无结构风险，简洁放行或输出 NO_HIGH_IMPACT_PROPOSAL。"
+              echo ""
+              echo "### PR #${TARGET} Diff (head 600 lines)"
+              gh pr diff "${TARGET}" | head -n 600
+              echo ""
+              echo "### docs/technical/ARCHITECTURE.md"
+              cat docs/technical/ARCHITECTURE.md
+            } > /tmp/arch-ctx/input.md
+          elif [ "${MODE}" = "design" ]; then
+            if [ -z "${TARGET}" ]; then
+              echo "::error::design 模式必须提供 target_number（Issue 编号）"
+              exit 1
+            fi
+            {
+              echo "## Mode: design needs-arch Issue #${TARGET}"
+              echo "请基于架构师职责为该 Issue 补齐模块边界、数据流、接口契约与顺序子任务拆解，明确可放行给 Dev 的方案。"
+              echo ""
+              echo "### Issue #${TARGET}"
+              gh issue view "${TARGET}" --json title,body,labels,comments
+              echo ""
+              echo "### docs/technical/ARCHITECTURE.md"
+              cat docs/technical/ARCHITECTURE.md
+              echo ""
+              echo "### docs/product/PRD.md"
+              cat docs/product/PRD.md
+            } > /tmp/arch-ctx/input.md
+          else
+            {
+              echo "## Mode: rfc (Global Codebase Scan)"
+              echo "请审视仓库结构、架构文档与开放队列；仅当满足准入门槛时按约定格式输出 1 个 [RFC] 提案；否则严禁凑数，仅输出 NO_HIGH_IMPACT_PROPOSAL。"
+              echo ""
+              echo "### Repository File Tree (src/ & docs/)"
+              find src docs -maxdepth 4 -type f | sort
+              echo ""
+              echo "### Open Issues"
+              gh issue list --state open --limit 30 --json number,title,labels
+              echo ""
+              echo "### docs/technical/ARCHITECTURE.md"
+              cat docs/technical/ARCHITECTURE.md
+              echo ""
+              echo "### docs/product/PRD.md"
+              cat docs/product/PRD.md
+            } > /tmp/arch-ctx/input.md
+          fi
+
+      - name: Run Architect Agent
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.DEEPSEEK }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 .agents/scripts/agent_runner.py \
+            --role architect \
+            --context-file /tmp/arch-ctx/input.md \
+            --out-file /tmp/arch-ctx/out.md
+
+      - name: Handle Architect Output (Sleep Guard / RFC / Review)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ github.event.inputs.mode || 'rfc' }}
+          TARGET: ${{ github.event.inputs.target_number || '' }}
+        run: |
+          if [ ! -s /tmp/arch-ctx/out.md ]; then
+            echo "[INFO] 架构师无输出，跳过。"
+            exit 0
+          fi
+
+          TRIMMED="$(tr -d '[:space:]' < /tmp/arch-ctx/out.md)"
+          if [ "${TRIMMED}" = "NO_HIGH_IMPACT_PROPOSAL" ]; then
+            echo "[SLEEP] NO_HIGH_IMPACT_PROPOSAL — 当前无满足准入门槛的重大演进点，架构师强制休眠。"
+            exit 0
+          fi
+
+          if [ "${MODE}" = "review" ] && [ -n "${TARGET}" ]; then
+            {
+              echo "<!-- [ARCH-REVIEW] -->"
+              cat /tmp/arch-ctx/out.md
+            } > /tmp/arch-ctx/comment.md
+            gh pr comment "${TARGET}" --body-file /tmp/arch-ctx/comment.md
+          elif [ "${MODE}" = "design" ] && [ -n "${TARGET}" ]; then
+            {
+              echo "<!-- [ARCH-DESIGN] -->"
+              cat /tmp/arch-ctx/out.md
+            } > /tmp/arch-ctx/comment.md
+            gh issue comment "${TARGET}" --body-file /tmp/arch-ctx/comment.md
+          else
+            TITLE="$(grep -m1 '^## \[RFC\]' /tmp/arch-ctx/out.md | sed 's/^## //')"
+            if [ -z "${TITLE}" ]; then
+              TITLE="[RFC] 架构演进提案"
+            fi
+            gh label create "rfc" --color "5319E7" --description "首席架构师重大演进提案 (RFC)" --force >/dev/null 2>&1 || true
+            gh label create "needs-human-decision" --color "d93f0b" --force >/dev/null 2>&1 || true
+            gh issue create \
+              --title "${TITLE}" \
+              --label "rfc,needs-human-decision" \
+              --body-file /tmp/arch-ctx/out.md
+          fi
