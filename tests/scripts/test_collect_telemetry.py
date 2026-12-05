@@ -313,16 +313,44 @@ def test_strategic_shift_gate_requires_all_three_conditions(
         assert reason in decision["reasons"]
 
 
-def test_strategic_shift_gate_rejects_negative_counters() -> None:
+@pytest.mark.parametrize(
+    "field",
+    [
+        "consecutive_sleeps",
+        "stage_b_completed",
+        "stage_b_remaining",
+        "stage_b_open_work",
+        "high_blockers",
+    ],
+)
+def test_strategic_shift_gate_rejects_every_negative_counter(field: str) -> None:
+    """QA 阻塞项：五个运行态计数任一为负都必须显式拒绝，不能被比较逻辑吞掉。"""
     collector = _load_collector()
-    with pytest.raises(ValueError, match="不得为负"):
-        collector.evaluate_strategic_shift(
-            consecutive_sleeps=-1,
-            stage_b_completed=0,
-            stage_b_remaining=0,
-            stage_b_open_work=0,
-            high_blockers=0,
-        )
+    kwargs = {
+        "consecutive_sleeps": 2,
+        "stage_b_completed": 0,
+        "stage_b_remaining": 0,
+        "stage_b_open_work": 0,
+        "high_blockers": 0,
+    }
+    kwargs[field] = -1
+    with pytest.raises(ValueError, match=field):
+        collector.evaluate_strategic_shift(**kwargs)
+
+
+def test_collector_cli_surfaces_negative_counter_without_bypassing_gate(tmp_path: Path) -> None:
+    """负数必须让 CLI 非零退出，禁止“异常被忽略后继续输出合格报告”。"""
+    proc = _run_collector(
+        "--repo-root",
+        str(ROOT),
+        "--data-dir",
+        str(tmp_path / "none"),
+        "--skip-bench",
+        "--sleep-streak",
+        "-1",
+    )
+    assert proc.returncode != 0
+    assert "不得为负" in proc.stderr
 
 
 def test_collector_markdown_exposes_strategic_shift_decision(tmp_path: Path) -> None:

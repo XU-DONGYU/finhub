@@ -1160,7 +1160,8 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 3. **四级渐进式虚拟用户（`L1~L4`）**：
    - `.github/workflows/virtual-user-loop.yml` 每日轮换 `新手用户(L1)` / `边界探索者(L2)` / `高并发重度用户(L3)` / `量化组合实战员(L4)`，正确解包 `data = d.get("data")` 与传递 `slippage_pct`，并将反馈细分为 `bug`、`ux_gap` 与 `capability_gap` 回流 PM 与北极星队列。
    - 画像/层级与分类的归一化抽成 `resolve_scenario_tier` / `normalize_category` / `normalize_tier` 纯函数：非法显式层级降级 `L1`，非法分类降级 `bug`，模型回填的非法层级回退到本次真实执行层级，避免自由文本污染 Issue 元信息。
-   - 锚点：`tests/scripts/test_virtual_user_contracts.py::test_invalid_scenario_tier_degrades_to_l1`、`tests/scripts/test_virtual_user_contracts.py::test_category_normalization_never_leaks_unknown_values`、`tests/test_pm_docs_contract.py::test_self_evolving_loop_contracts`。
+   - L1/L2 不依赖 workflow 冒烟才算验证：空库冷启动由 API 级用例断言 `has_run` / `has_sync` 与「暂无合格标的」文案不误报；A 股规则由无行情缓存依赖的 `trade-rules` 用例锁定主板/ETF/创业板/可转债口径，空代码中文提示与 T+1/停牌语义分别由 API 与引擎既有黄金用例兜底。
+   - 锚点：`tests/scripts/test_virtual_user_contracts.py::test_invalid_scenario_tier_degrades_to_l1`、`tests/scripts/test_virtual_user_contracts.py::test_category_normalization_never_leaks_unknown_values`、`tests/scripts/test_virtual_user_contracts.py::test_l1_empty_db_cold_start_has_no_misleading_no_target_message`、`tests/scripts/test_virtual_user_contracts.py::test_l2_a_share_rules_are_exposed_without_market_cache`、`tests/scripts/test_virtual_user_contracts.py::test_l2_empty_code_returns_readable_chinese_validation_message`、`tests/test_backtest5m_rules.py::test_same_day_buy_cannot_be_sold`、`tests/test_backtest5m_rules.py::test_zero_volume_suspended_bar_does_not_trade`、`tests/test_pm_docs_contract.py::test_self_evolving_loop_contracts`。
 
 ### 15.2 战略换挡的确定性判定
 
@@ -1170,7 +1171,7 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 
 - `stage_b_saturated = remaining == 0 or open_work >= remaining`；
 - `eligible = consecutive_sleeps >= 2 and stage_b_saturated and high_blockers == 0`；
-- 负数计数直接抛出 `ValueError`，禁止用非法状态绕过门禁。
+- 五个计数（休眠次数、Stage B 完成/剩余/已推进数、High 阻塞数）任一为负都直接抛出 `ValueError`，CLI 随之非零退出，禁止用非法状态绕过门禁。
 
-锚点：`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_requires_all_three_conditions`、`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_rejects_negative_counters`、`tests/scripts/test_collect_telemetry.py::test_collector_markdown_exposes_strategic_shift_decision`。
+锚点：`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_requires_all_three_conditions`、`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_rejects_every_negative_counter`、`tests/scripts/test_collect_telemetry.py::test_collector_cli_surfaces_negative_counter_without_bypassing_gate`、`tests/scripts/test_collect_telemetry.py::test_collector_markdown_exposes_strategic_shift_decision`。
 
