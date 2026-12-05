@@ -44,7 +44,7 @@ An institutional quantitative research workbench tailored for A-share equities, 
 
 ## 5. Layout Principles
 - **App Shell:** Fixed single-row Top Navigation Bar (`56px` height, `backdrop-blur`, `1px` bottom border) housing the lowercase `reversion` domain wordmark as the Home button on the left, 7 horizontal text navigation routes with a crisp active bottom underline in the center, and service health dot, theme toggle, and primary CTA pill (`开始分析`) on the right. Mobile viewports (`< 1024px`) collapse navigation into a slide-out drawer.
-- **Homepage (`#/`):** Standalone gallery-grade landing page (`HomePage`) containing only the conceptual **Harmonic Equilibrium Field** Key Visual (`ReversionKeyVisual` — 16 fine sine-interference curves converging toward `μ = 0` inside `±1σ / ±2σ / ±3σ` bands) plus one concise editorial paragraph and a link to `#/overview`. `#/overview` remains a dedicated Market Overview dashboard page.
+- **Homepage (`#/`):** Standalone gallery-grade landing page (`HomePage`) containing only the full-bleed 3D-perspective **Topographic Reversion Wave** Canvas Key Visual (`ReversionKeyVisual`, Stitch 1A-2 clean enlarged edition: 44 cobalt-to-slate contour rows + glowing cobalt equilibrium spine, zero axis ticks/labels) paired with an asymmetric bottom-left editorial lockup (`reversion` + one concise paragraph + link to `#/overview`). `#/overview` remains a dedicated Market Overview dashboard page.
 - **Responsive Grid:** CSS Grid layouts with `1440px–1520px` max content width, asymmetric splits (`1.15fr / 0.85fr` or sidebar-form + main-workspace) where appropriate, collapsing cleanly to single column below `768px` with zero horizontal page overflow.
 
 ## 6. Motion & Interaction
