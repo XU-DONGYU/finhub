@@ -14,15 +14,33 @@ import ast
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import tracemalloc
+from collections import Counter, deque
+from collections.abc import Iterable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 MEMORY_LIMIT_MB = 700
 _FORBIDDEN_BACKTEST5M_IMPORTS = ("core", "services", "sources", "web")
+_LARGE_BAR_DAILY_MB = 200.0
+_HOST_SERVICES = (
+    "finhub.service",
+    "finhub-screen.service",
+    "finhub-track.service",
+    "finhub-dragon.service",
+    "finhub-backup.service",
+)
+_LOG_ALERT_RE = re.compile(
+    r"(error|warn|warning|exception|traceback|failed|oom|killed)",
+    flags=re.IGNORECASE,
+)
+_NGINX_STATUS_RE = re.compile(r'"[A-Z]+\s+[^"]*\s+HTTP/[0-9.]+"\s+(\d{3})\b')
 
 
 def _default_repo_root() -> Path:
@@ -191,7 +209,16 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def _read_finhub_db(db_path: Path) -> dict[str, Any]:
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {
+        str(row[1])
+        for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+
+
+def _read_finhub_db(
+    db_path: Path, *, as_of_date: date | None = None
+) -> dict[str, Any]:
     if not db_path.exists() or not db_path.is_file():
         return {"status": "offline_no_db", "path": db_path.name}
     size_mb = round(db_path.stat().st_size / (1024 * 1024), 2)
@@ -200,10 +227,38 @@ def _read_finhub_db(db_path: Path) -> dict[str, Any]:
     except sqlite3.Error as exc:
         return {"status": "error", "size_mb": size_mb, "error": str(exc)}
     try:
-        counts: dict[str, int] = {}
+        counts: dict[str, int | None] = {}
+        latest_bar_date: str | None = None
         for table in ("instrument", "bar_daily", "screen_run", "job_run"):
-            if _table_exists(conn, table):
+            if not _table_exists(conn, table):
+                continue
+            if table == "bar_daily" and size_mb > _LARGE_BAR_DAILY_MB:
+                counts[table] = None
+                if "date" in _table_columns(conn, "bar_daily"):
+                    row = conn.execute("SELECT MAX(date) FROM bar_daily").fetchone()
+                    latest_bar_date = str(row[0]) if row and row[0] else None
+            else:
                 counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+
+        latest_screen_run: dict[str, Any] | None = None
+        if _table_exists(conn, "screen_run"):
+            sr_cols = _table_columns(conn, "screen_run")
+            if {"status", "finished_at", "data_as_of"}.issubset(sr_cols):
+                row = conn.execute(
+                    "SELECT status, finished_at, data_as_of FROM screen_run "
+                    "WHERE status='success' ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                if row is None:
+                    row = conn.execute(
+                        "SELECT status, finished_at, data_as_of FROM screen_run "
+                        "ORDER BY id DESC LIMIT 1"
+                    ).fetchone()
+                if row is not None:
+                    latest_screen_run = {
+                        "status": str(row[0] or ""),
+                        "finished_at": str(row[1] or ""),
+                        "data_as_of": str(row[2] or ""),
+                    }
 
         jobs_summary: dict[str, Any] = {"recent_total": 0, "failed": 0, "success": 0}
         if _table_exists(conn, "job_run"):
@@ -215,25 +270,74 @@ def _read_finhub_db(db_path: Path) -> dict[str, Any]:
             jobs_summary["success"] = sum(1 for (st,) in rows if st == "success")
 
         unhealthy_sources: list[dict[str, Any]] = []
+        stale_sources: list[dict[str, Any]] = []
         if _table_exists(conn, "source_status"):
-            rows = conn.execute(
-                "SELECT name, ok, last_error FROM source_status WHERE ok=0"
-            ).fetchall()
-            for name, ok, last_error in rows:
-                unhealthy_sources.append(
-                    {
-                        "name": str(name),
-                        "ok": bool(ok),
-                        "error": str(last_error or "")[:120],
-                    }
-                )
-        return {
+            src_cols = _table_columns(conn, "source_status")
+            if {"source_id", "stale", "error", "data_date"}.issubset(src_cols):
+                ref_date = as_of_date or date.today()
+                rows = conn.execute(
+                    "SELECT source_id, name, kind, data_date, last_ok_at, stale, error "
+                    "FROM source_status ORDER BY source_id"
+                ).fetchall()
+                for source_id, name, kind, data_date, _last_ok, stale, err in rows:
+                    err_text = str(err or "").strip()
+                    if int(stale or 0) != 0 or err_text:
+                        unhealthy_sources.append(
+                            {
+                                "source_id": str(source_id),
+                                "name": str(name),
+                                "kind": str(kind or ""),
+                                "stale": bool(stale),
+                                "error": err_text[:120],
+                            }
+                        )
+                    kind_str = str(kind or "")
+                    date_str = str(data_date or "")[:10]
+                    if kind_str == "legacy" or not date_str:
+                        continue
+                    try:
+                        parsed = date.fromisoformat(date_str)
+                    except ValueError:
+                        continue
+                    lag_days = (ref_date - parsed).days
+                    threshold = 40 if "weight" in str(source_id).lower() else 5
+                    if lag_days > threshold:
+                        stale_sources.append(
+                            {
+                                "source_id": str(source_id),
+                                "name": str(name),
+                                "kind": kind_str,
+                                "data_date": date_str,
+                                "lag_days": lag_days,
+                                "threshold_days": threshold,
+                            }
+                        )
+            elif {"name", "ok", "last_error"}.issubset(src_cols):
+                rows = conn.execute(
+                    "SELECT name, ok, last_error FROM source_status WHERE ok=0"
+                ).fetchall()
+                for name, ok, last_error in rows:
+                    unhealthy_sources.append(
+                        {
+                            "name": str(name),
+                            "ok": bool(ok),
+                            "error": str(last_error or "")[:120],
+                        }
+                    )
+
+        payload: dict[str, Any] = {
             "status": "ok",
             "size_mb": size_mb,
             "counts": counts,
             "recent_jobs": jobs_summary,
             "unhealthy_sources": unhealthy_sources,
+            "stale_sources": stale_sources,
         }
+        if latest_bar_date is not None:
+            payload["latest_bar_date"] = latest_bar_date
+        if latest_screen_run is not None:
+            payload["latest_screen_run"] = latest_screen_run
+        return payload
     except sqlite3.Error as exc:
         return {"status": "error", "size_mb": size_mb, "error": str(exc)}
     finally:
@@ -338,6 +442,222 @@ def evaluate_strategic_shift(
     }
 
 
+def _parse_meminfo(text: str) -> dict[str, Any]:
+    kb: dict[str, int] = {}
+    for line in text.splitlines():
+        parts = line.split(":")
+        if len(parts) < 2:
+            continue
+        key = parts[0].strip()
+        num_match = re.search(r"(\d+)", parts[1])
+        if num_match:
+            kb[key] = int(num_match.group(1))
+    total_kb = kb.get("MemTotal", 0)
+    avail_kb = kb.get("MemAvailable", kb.get("MemFree", 0))
+    swap_total_kb = kb.get("SwapTotal", 0)
+    swap_free_kb = kb.get("SwapFree", 0)
+    mem_used_pct = (
+        round((total_kb - avail_kb) / total_kb * 100.0, 1) if total_kb > 0 else 0.0
+    )
+    return {
+        "mem_total_mb": round(total_kb / 1024.0, 1),
+        "mem_available_mb": round(avail_kb / 1024.0, 1),
+        "mem_used_pct": mem_used_pct,
+        "swap_total_mb": round(swap_total_kb / 1024.0, 1),
+        "swap_used_mb": round(max(swap_total_kb - swap_free_kb, 0) / 1024.0, 1),
+    }
+
+
+def _parse_systemctl_show(text: str) -> dict[str, Any]:
+    kv: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        kv[key.strip()] = val.strip()
+
+    def _mb(raw: str | None) -> float | None:
+        if not raw or not raw.isdigit():
+            return None
+        val = int(raw)
+        if val < 0:
+            return None
+        return round(val / (1024.0 * 1024.0), 1)
+
+    def _int_or_none(raw: str | None) -> int | None:
+        if not raw or not raw.isdigit():
+            return None
+        return int(raw)
+
+    restarts_raw = kv.get("NRestarts")
+    return {
+        "active_state": kv.get("ActiveState", ""),
+        "sub_state": kv.get("SubState", ""),
+        "result": kv.get("Result", ""),
+        "exit_status": _int_or_none(kv.get("ExecMainStatus")),
+        "memory_current_mb": _mb(kv.get("MemoryCurrent")),
+        "memory_peak_mb": _mb(kv.get("MemoryPeak")),
+        "n_restarts": int(restarts_raw) if restarts_raw and restarts_raw.isdigit() else 0,
+        "exit_timestamp": kv.get("ExecMainExitTimestamp", ""),
+    }
+
+
+def _aggregate_journal_fingerprints(
+    lines: Iterable[str], top_n: int = 5
+) -> list[dict[str, Any]]:
+    counts: Counter[str] = Counter()
+    for raw in lines:
+        line = str(raw).strip()
+        if not line or not _LOG_ALERT_RE.search(line):
+            continue
+        # Strip leading syslog header (<Mon> <Day> <Time> <host> <proc>[pid]: )
+        norm = re.sub(
+            r"^(?:[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\S+\s+[^:\s]+(?:\[\d+\])?:\s*)",
+            "",
+            line,
+        )
+        # Strip leading ISO timestamp
+        norm = re.sub(
+            r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s*",
+            "",
+            norm,
+        )
+        norm = re.sub(r"0x[0-9a-fA-F]+", "<HEX>", norm)
+        norm = re.sub(r"\b[0-9a-fA-F]{8,}\b", "<HEX>", norm)
+        norm = re.sub(r"\b\d+(?:\.\d+)?\b", "<N>", norm)
+        norm = re.sub(r"\s+", " ", norm).strip()[:160]
+        if norm:
+            counts[norm] += 1
+    return [
+        {"fingerprint": fp, "count": cnt}
+        for fp, cnt in counts.most_common(top_n)
+    ]
+
+
+def _parse_nginx_hub_statuses(lines: Iterable[str]) -> dict[str, Any]:
+    by_class = {"2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0}
+    key_errors = {"409": 0, "429": 0, "500": 0, "502": 0, "503": 0, "504": 0}
+    total = 0
+    for raw in lines:
+        line = str(raw)
+        if "/hub/" not in line:
+            continue
+        m = _NGINX_STATUS_RE.search(line)
+        if not m:
+            continue
+        code = m.group(1)
+        total += 1
+        prefix = f"{code[0]}xx"
+        if prefix in by_class:
+            by_class[prefix] += 1
+        if code in key_errors:
+            key_errors[code] += 1
+    return {
+        "total_hub_requests": total,
+        "by_class": by_class,
+        "key_errors": key_errors,
+    }
+
+
+def _dir_size_mb(path: Path) -> float | None:
+    if not path.exists() or not path.is_dir():
+        return None
+    total = 0
+    try:
+        for item in path.rglob("*"):
+            if item.is_file():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    return round(total / (1024.0 * 1024.0), 1)
+
+
+def collect_host_telemetry(repo_root: Path, data_dir: Path) -> dict[str, Any]:
+    """Linux 主机与 systemd 运行态只读采集（非 Linux 平台自动跳过）。"""
+    if sys.platform != "linux":
+        return {"status": "unsupported_platform", "platform": sys.platform}
+
+    mem_info: dict[str, Any] = {}
+    mem_path = Path("/proc/meminfo")
+    if mem_path.exists():
+        try:
+            mem_info = _parse_meminfo(mem_path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+
+    usage_target = data_dir if data_dir.exists() else repo_root
+    disk = shutil.disk_usage(usage_target)
+    disk_info = {
+        "total_gb": round(disk.total / (1024.0**3), 1),
+        "used_gb": round(disk.used / (1024.0**3), 1),
+        "used_pct": round(disk.used / disk.total * 100.0, 1) if disk.total > 0 else 0.0,
+        "data_dir_mb": _dir_size_mb(data_dir),
+        "backup_dir_mb": _dir_size_mb(repo_root / "backup"),
+    }
+
+    services: dict[str, Any] = {}
+    props = "ActiveState,SubState,Result,ExecMainStatus,MemoryCurrent,MemoryPeak,NRestarts,ExecMainExitTimestamp"
+    for svc in _HOST_SERVICES:
+        try:
+            proc = subprocess.run(
+                ["systemctl", "show", svc, "-p", props, "--no-pager"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                services[svc] = _parse_systemctl_show(proc.stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+
+    journal_top: list[dict[str, Any]] = []
+    try:
+        cmd = ["journalctl", "--since", "24 hours ago", "--no-pager"]
+        for svc in _HOST_SERVICES:
+            cmd.extend(["-u", svc])
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            journal_top = _aggregate_journal_fingerprints(proc.stdout.splitlines(), top_n=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    nginx_summary: dict[str, Any] | None = None
+    tail_lines: deque[str] = deque(maxlen=10_000)
+    read_any_nginx = False
+    for log_name in ("/var/log/nginx/access.log.1", "/var/log/nginx/access.log"):
+        log_path = Path(log_name)
+        if not log_path.exists():
+            continue
+        try:
+            with log_path.open("r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    tail_lines.append(line)
+            read_any_nginx = True
+        except OSError:
+            continue
+    if read_any_nginx:
+        nginx_summary = _parse_nginx_hub_statuses(tail_lines)
+
+    return {
+        "status": "ok",
+        "memory": mem_info,
+        "disk": disk_info,
+        "services": services,
+        "journal_top_alerts": journal_top,
+        "nginx_hub": nginx_summary,
+    }
+
+
 def collect_all(
     repo_root: Path,
     *,
@@ -347,6 +667,8 @@ def collect_all(
     sleep_streak: int | None = None,
     stage_b_open_work: int = 0,
     high_blockers: int = 0,
+    include_host: bool = False,
+    as_of_date: date | None = None,
 ) -> dict[str, Any]:
     resolved_root = repo_root.resolve()
     resolved_data_dir = (
@@ -381,17 +703,25 @@ def collect_all(
                 high_blockers=high_blockers,
             ),
         }
+    host_stats = (
+        collect_host_telemetry(resolved_root, resolved_data_dir)
+        if include_host
+        else {"status": "not_requested"}
+    )
     return {
         "codebase": collect_codebase_stats(resolved_root),
         "engine_benchmark": (
             {"status": "skipped"} if skip_bench else collect_engine_benchmark(resolved_root)
         ),
         "runtime_db": {
-            "finhub_db": _read_finhub_db(resolved_data_dir / "finhub.db"),
+            "finhub_db": _read_finhub_db(
+                resolved_data_dir / "finhub.db", as_of_date=as_of_date
+            ),
             "intraday_cache": _read_intraday_db(resolved_intraday),
         },
         "north_star": north_star,
         "strategic_shift": strategic_shift,
+        "host": host_stats,
     }
 
 
@@ -428,13 +758,25 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.extend(["", "### 3. Read-Only Runtime DB Health"])
     if fdb.get("status") == "ok":
         jobs = fdb["recent_jobs"]
+        stale = fdb.get("stale_sources") or []
         lines.extend(
             [
-                f"- `finhub.db`: size `{fdb['size_mb']} MB`, counts `{fdb['counts']}`",
+                f"- `finhub.db`: size `{fdb['size_mb']} MB`, counts `{fdb['counts']}`"
+                + (f", latest_bar_date `{fdb['latest_bar_date']}`" if fdb.get("latest_bar_date") else ""),
                 f"- Recent jobs (last {jobs['recent_total']}): success `{jobs['success']}`, failed `{jobs['failed']}`",
-                f"- Unhealthy sources (`ok=0`): `{len(fdb['unhealthy_sources'])}`",
+                f"- Unhealthy sources (stale/error): `{len(fdb['unhealthy_sources'])}`",
+                f"- Stale sources exceeding lag threshold: `{len(stale)}`",
             ]
         )
+        if fdb.get("latest_screen_run"):
+            sr = fdb["latest_screen_run"]
+            lines.append(
+                f"- Latest screen_run: status `{sr['status']}`, finished `{sr['finished_at']}`, data_as_of `{sr['data_as_of']}`"
+            )
+        for item in stale[:6]:
+            lines.append(
+                f"  - `{item['source_id']}` ({item['name']}): data_date `{item['data_date']}`, lag `{item['lag_days']}d` (>{item['threshold_days']}d)"
+            )
     else:
         lines.append(f"- `finhub.db`: `{fdb.get('status')}`")
 
@@ -468,6 +810,36 @@ def render_markdown(report: dict[str, Any]) -> str:
             ]
         )
 
+    host = report.get("host") or {}
+    if host.get("status") == "ok":
+        mem = host.get("memory") or {}
+        disk = host.get("disk") or {}
+        lines.extend(
+            [
+                "",
+                "### 6. Host & Systemd Production Telemetry",
+                f"- Memory: `{mem.get('mem_used_pct')}%` used (`{mem.get('mem_available_mb')} MB` avail / `{mem.get('mem_total_mb')} MB` total), Swap used `{mem.get('swap_used_mb')} MB` / `{mem.get('swap_total_mb')} MB`",
+                f"- Disk: `{disk.get('used_pct')}%` (`{disk.get('used_gb')} GB` / `{disk.get('total_gb')} GB`), `data/`=`{disk.get('data_dir_mb')} MB`, `backup/`=`{disk.get('backup_dir_mb')} MB`",
+            ]
+        )
+        svcs = host.get("services") or {}
+        for svc, info in svcs.items():
+            lines.append(
+                f"  - `{svc}`: state=`{info.get('active_state')}/{info.get('result')}`, exit=`{info.get('exit_status')}`, mem=`{info.get('memory_current_mb')}MB` (peak `{info.get('memory_peak_mb')}MB`), restarts=`{info.get('n_restarts')}`"
+            )
+        alerts = host.get("journal_top_alerts") or []
+        if alerts:
+            lines.append("- Top 24h journal alerts:")
+            for item in alerts:
+                lines.append(f"  - ({item['count']}x) `{item['fingerprint']}`")
+        nginx = host.get("nginx_hub")
+        if nginx:
+            lines.append(
+                f"- Nginx `/hub/`: total `{nginx['total_hub_requests']}`, classes `{nginx['by_class']}`, key_errors `{nginx['key_errors']}`"
+            )
+    elif host.get("status") not in (None, "not_requested"):
+        lines.extend(["", "### 6. Host & Systemd Production Telemetry", f"- Status: `{host.get('status')}`"])
+
     return "\n".join(lines) + "\n"
 
 
@@ -477,6 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--intraday-cache", type=Path, default=None)
     parser.add_argument("--skip-bench", action="store_true")
+    parser.add_argument("--include-host", action="store_true")
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument(
         "--sleep-streak",
@@ -506,6 +879,7 @@ def main(argv: list[str] | None = None) -> int:
         sleep_streak=args.sleep_streak,
         stage_b_open_work=args.stage_b_open_work,
         high_blockers=args.high_blockers,
+        include_host=args.include_host,
     )
     if args.as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

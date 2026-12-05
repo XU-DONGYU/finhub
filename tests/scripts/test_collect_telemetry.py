@@ -7,6 +7,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -420,3 +421,122 @@ def test_collector_json_reports_strategic_shift_not_requested_by_default(tmp_pat
     )
     payload = json.loads(proc.stdout)
     assert payload["strategic_shift"]["status"] == "not_requested"
+    assert payload["host"] == {"status": "not_requested"}
+
+
+def test_collect_telemetry_reads_real_production_schema_and_freshness_lag(tmp_path: Path) -> None:
+    """对齐真实 schema.sql 中的 source_status 列，验证滞后天数的精准判定。"""
+    collector = _load_collector()
+    schema_sql = (ROOT / "src" / "finhub" / "db" / "schema.sql").read_text(encoding="utf-8")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+
+    conn = sqlite3.connect(str(data_dir / "finhub.db"))
+    conn.executescript(schema_sql)
+    conn.execute(
+        "INSERT INTO screen_run(started_at, finished_at, status, trigger, data_as_of) "
+        "VALUES ('2026-12-04T10:00:00', '2026-12-04T10:05:00', 'success', 'cron', '2026-12-04')"
+    )
+    conn.execute(
+        "INSERT INTO job_run(job, status, trigger, started_at, finished_at) "
+        "VALUES ('all', 'success', 'cron', '2026-12-04T10:00:00', '2026-12-04T10:05:00')"
+    )
+    conn.executemany(
+        "INSERT INTO source_status(source_id, name, kind, data_date, last_ok_at, last_attempt_at, stale, error) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("tencent:bars:stock", "腾讯日K stock", "market", "2026-12-04", "2026-12-04T19:00:00", "2026-12-04T19:00:00", 0, None),
+            ("sse_share", "上海证券交易所 ETF 份额", "official", "2026-11-24", "2026-11-25T20:11:10", "2026-11-25T20:11:10", 0, None),
+            ("csi_weight", "中证指数月末权重", "official", "2026-10-30", "2026-11-25T20:11:10", "2026-11-25T20:11:10", 0, None),
+            ("legacy:screener", "旧筛选器日K", "legacy", "2026-11-20", "2026-11-27T16:53:44", "2026-11-27T16:53:44", 0, None),
+            ("fuyao:dragon", "扶摇龙虎榜", "official", "2026-12-05", "2026-12-05T18:30:00", "2026-12-05T18:30:00", 1, "HTTP 502 Bad Gateway"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    report = collector.collect_all(
+        ROOT,
+        data_dir=data_dir,
+        skip_bench=True,
+        as_of_date=date(2026, 12, 6),
+    )
+    fdb = report["runtime_db"]["finhub_db"]
+    assert fdb["status"] == "ok", fdb
+    assert fdb["latest_screen_run"] == {
+        "status": "success",
+        "finished_at": "2026-12-04T10:05:00",
+        "data_as_of": "2026-12-04",
+    }
+    assert len(fdb["unhealthy_sources"]) == 1
+    assert fdb["unhealthy_sources"][0]["source_id"] == "fuyao:dragon"
+
+    # tencent (2d <= 5d)、csi_weight (37d <= 40d)、legacy (忽略) 均不应误报；仅 sse_share (12d > 5d) 命中滞后告警
+    stale_ids = [item["source_id"] for item in fdb["stale_sources"]]
+    assert stale_ids == ["sse_share"]
+    assert fdb["stale_sources"][0]["lag_days"] == 12
+    assert fdb["stale_sources"][0]["threshold_days"] == 5
+
+
+def test_host_telemetry_parsers_meminfo_systemd_journal_nginx() -> None:
+    """主机/systemd/日志指纹/Nginx 纯解析器离线回归（确保零 IP/密钥泄漏与准确聚合）。"""
+    collector = _load_collector()
+
+    mem = collector._parse_meminfo(
+        "MemTotal:        1638400 kB\n"
+        "MemFree:           78848 kB\n"
+        "MemAvailable:     621568 kB\n"
+        "SwapTotal:       4194304 kB\n"
+        "SwapFree:        3040870 kB\n"
+    )
+    assert mem["mem_total_mb"] == 1600.0
+    assert mem["mem_available_mb"] == 607.0
+    assert mem["mem_used_pct"] == 62.1
+    assert mem["swap_total_mb"] == 4096.0
+    assert mem["swap_used_mb"] == 1126.4
+
+    svc = collector._parse_systemctl_show(
+        "ActiveState=active\n"
+        "SubState=running\n"
+        "Result=success\n"
+        "ExecMainStatus=0\n"
+        "MemoryCurrent=284913664\n"
+        "MemoryPeak=329609216\n"
+        "NRestarts=0\n"
+        "ExecMainExitTimestamp=Sat 2026-12-05 22:10:17 CST\n"
+    )
+    assert svc["active_state"] == "active"
+    assert svc["exit_status"] == 0
+    assert svc["memory_current_mb"] == 271.7
+    assert svc["memory_peak_mb"] == 314.3
+    assert svc["n_restarts"] == 0
+
+    alerts = collector._aggregate_journal_fingerprints(
+        [
+            "Dec 05 22:10:31 host python[920439]: 2026-12-05T22:10:31+0800 WARNING matplotlib.font_manager findfont: Font family 'Arial' not found.",
+            "Dec 05 22:10:32 host python[920440]: 2026-12-05T22:10:32+0800 WARNING matplotlib.font_manager findfont: Font family 'Arial' not found.",
+            "Dec 05 16:53:56 host python[853909]: AttributeError: module 'finhub.services.sync' has no attribute 'sync_legacy_bars'",
+            "Dec 05 22:10:32 host python[920439]: Trial 0 finished with value: 1.34",
+        ],
+        top_n=5,
+    )
+    assert len(alerts) == 2
+    assert alerts[0]["count"] == 2
+    assert "matplotlib.font_manager" in alerts[0]["fingerprint"]
+    assert alerts[1]["count"] == 1
+    assert "sync_legacy_bars" in alerts[1]["fingerprint"]
+
+    nginx = collector._parse_nginx_hub_statuses(
+        [
+            '203.0.113.10 - - [06/Dec/2026:01:00:01 +0800] "GET /hub/api/v1/health HTTP/1.1" 200 123 "-" "UA"',
+            '203.0.113.10 - - [06/Dec/2026:01:00:02 +0800] "POST /hub/api/v1/backtest5m/plateau HTTP/1.1" 409 88 "-" "UA"',
+            '203.0.113.10 - - [06/Dec/2026:01:00:03 +0800] "POST /hub/api/v1/backtest5m/run HTTP/1.1" 429 44 "-" "UA"',
+            '203.0.113.10 - - [06/Dec/2026:01:00:04 +0800] "GET /other/path HTTP/1.1" 502 0 "-" "UA"',
+        ]
+    )
+    assert nginx["total_hub_requests"] == 3
+    assert nginx["by_class"] == {"2xx": 1, "3xx": 0, "4xx": 2, "5xx": 0}
+    assert nginx["key_errors"]["409"] == 1
+    assert nginx["key_errors"]["429"] == 1
+    assert nginx["key_errors"]["502"] == 0
+    assert "203.0.113.10" not in json.dumps(nginx)
