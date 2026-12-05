@@ -109,6 +109,29 @@ _VALID_CATEGORIES = ("bug", "ux_gap", "capability_gap")
 _VALID_TIERS = ("L1", "L2", "L3", "L4")
 
 
+def resolve_scenario_tier(persona: str, raw_tier: str | None) -> str:
+    """把画像/显式入参归一为四级场景；非法显式值安全降级到 L1。"""
+    tier = str(raw_tier or "").strip() or _PERSONA_DEFAULT_TIER.get(persona, "L1")
+    return tier if tier in _VALID_TIERS else "L1"
+
+
+def normalize_category(raw_category: object) -> str:
+    """把模型输出的分类归一为三类；缺失或非法值按 ``bug`` 处理。"""
+    category = str(raw_category or "bug").strip()
+    return category if category in _VALID_CATEGORIES else "bug"
+
+
+def normalize_tier(raw_tier: object, fallback: str) -> str:
+    """校验模型回填的场景层级；非法值回退到本次真实执行的层级。"""
+    tier = str(raw_tier or fallback).strip()
+    return tier if tier in _VALID_TIERS else fallback
+
+
+def build_issue_body(*, tier: str, category: str, body: str) -> str:
+    """在反馈正文前写入机器可读的场景/分类元信息，便于 PM 分诊。"""
+    return f"> Meta: scenario_tier=`{tier}`, category=`{category}`\n\n{body}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--prompt-file", required=True)
@@ -121,9 +144,7 @@ def main() -> None:
     parser.add_argument("--out-file", required=True)
     args = parser.parse_args()
 
-    scenario_tier = args.scenario_tier.strip() or _PERSONA_DEFAULT_TIER.get(args.persona, "L1")
-    if scenario_tier not in _VALID_TIERS:
-        scenario_tier = "L1"
+    scenario_tier = resolve_scenario_tier(args.persona, args.scenario_tier)
 
     system_prompt = Path(args.prompt_file).read_text(encoding="utf-8")
     guide = Path(args.guide_file).read_text(encoding="utf-8")
@@ -162,13 +183,9 @@ def main() -> None:
         and verdict.get("title")
         and verdict.get("body")
     ):
-        category = str(verdict.get("category") or "bug").strip()
-        if category not in _VALID_CATEGORIES:
-            category = "bug"
-        tier = str(verdict.get("scenario_tier") or scenario_tier).strip()
-        if tier not in _VALID_TIERS:
-            tier = scenario_tier
-        body = f"> Meta: scenario_tier=`{tier}`, category=`{category}`\n\n{verdict['body']}"
+        category = normalize_category(verdict.get("category"))
+        tier = normalize_tier(verdict.get("scenario_tier"), scenario_tier)
+        body = build_issue_body(tier=tier, category=category, body=verdict["body"])
         sim_num = _find_similar_issue(verdict["title"], recent_issues)
         if sim_num is not None:
             print(f"[DEDUP] 本地相似度拦截：与近期 Issue #{sim_num} 高度相似，跳过建单。")

@@ -58,10 +58,20 @@ def _check_backtest5m_isolation(pkg_dir: Path) -> bool:
                     for forbidden in _FORBIDDEN_BACKTEST5M_IMPORTS:
                         if mod == f"finhub.{forbidden}" or mod.startswith(f"finhub.{forbidden}."):
                             return False
-                elif node.level >= 2:
+                    if mod == "finhub":
+                        for alias in node.names:
+                            if alias.name in _FORBIDDEN_BACKTEST5M_IMPORTS:
+                                return False
+                else:
                     head = mod.split(".", 1)[0]
                     if head in _FORBIDDEN_BACKTEST5M_IMPORTS:
                         return False
+                    # ``from .. import core`` / ``from ... import services`` 没有
+                    # module 名，但别名本身就会把主业务层拉进独立包。
+                    if node.level >= 2 and not mod:
+                        for alias in node.names:
+                            if alias.name in _FORBIDDEN_BACKTEST5M_IMPORTS:
+                                return False
     return True
 
 
@@ -268,12 +278,65 @@ def collect_north_star_stats(repo_root: Path) -> dict[str, Any]:
     }
 
 
+def evaluate_strategic_shift(
+    *,
+    consecutive_sleeps: int,
+    stage_b_completed: int,
+    stage_b_remaining: int,
+    stage_b_open_work: int,
+    high_blockers: int,
+) -> dict[str, Any]:
+    """判定是否满足战略换挡的三条件，避免只靠提示词口头约束。
+
+    条件（三者同时满足）：
+    1. 架构师连续 ``>= 2`` 次主动巡检输出 ``NO_HIGH_IMPACT_PROPOSAL``；
+    2. Stage B 已全部完成（``remaining == 0``），或剩余条目均已有 OPEN
+       Issue/PR 在推进（``open_work >= remaining``）；
+    3. 不存在未解决的 High 级反馈或 ``needs-arch`` 阻塞单。
+    """
+    values = {
+        "consecutive_sleeps": consecutive_sleeps,
+        "stage_b_completed": stage_b_completed,
+        "stage_b_remaining": stage_b_remaining,
+        "stage_b_open_work": stage_b_open_work,
+        "high_blockers": high_blockers,
+    }
+    negative = [name for name, value in values.items() if value < 0]
+    if negative:
+        raise ValueError(f"战略换挡计数不得为负：{', '.join(negative)}")
+
+    stage_b_saturated = stage_b_remaining == 0 or (
+        stage_b_remaining > 0 and stage_b_open_work >= stage_b_remaining
+    )
+    reasons: list[str] = []
+    if consecutive_sleeps < 2:
+        reasons.append("sleep-streak<2")
+    if not stage_b_saturated:
+        reasons.append("stage-b-not-saturated")
+    if high_blockers > 0:
+        reasons.append("high-blockers-open")
+
+    return {
+        "eligible": not reasons,
+        "consecutive_sleeps": consecutive_sleeps,
+        "stage_b_completed": stage_b_completed,
+        "stage_b_remaining": stage_b_remaining,
+        "stage_b_open_work": stage_b_open_work,
+        "stage_b_saturated": stage_b_saturated,
+        "high_blockers": high_blockers,
+        "reasons": reasons,
+    }
+
+
 def collect_all(
     repo_root: Path,
     *,
     data_dir: Path | None = None,
     intraday_cache: Path | None = None,
     skip_bench: bool = False,
+    sleep_streak: int | None = None,
+    stage_b_open_work: int = 0,
+    high_blockers: int = 0,
 ) -> dict[str, Any]:
     resolved_root = repo_root.resolve()
     resolved_data_dir = (
@@ -289,6 +352,25 @@ def collect_all(
             or (resolved_data_dir / "intraday.sqlite3")
         )
     )
+    north_star = collect_north_star_stats(resolved_root)
+    if sleep_streak is None:
+        strategic_shift: dict[str, Any] = {"status": "not_requested"}
+    elif north_star.get("status") != "ok":
+        strategic_shift = {
+            "status": "unavailable",
+            "error": f"north-star:{north_star.get('status')}",
+        }
+    else:
+        strategic_shift = {
+            "status": "ok",
+            **evaluate_strategic_shift(
+                consecutive_sleeps=sleep_streak,
+                stage_b_completed=int(north_star["completed"]),
+                stage_b_remaining=int(north_star["remaining"]),
+                stage_b_open_work=stage_b_open_work,
+                high_blockers=high_blockers,
+            ),
+        }
     return {
         "codebase": collect_codebase_stats(resolved_root),
         "engine_benchmark": (
@@ -298,7 +380,8 @@ def collect_all(
             "finhub_db": _read_finhub_db(resolved_data_dir / "finhub.db"),
             "intraday_cache": _read_intraday_db(resolved_intraday),
         },
-        "north_star": collect_north_star_stats(resolved_root),
+        "north_star": north_star,
+        "strategic_shift": strategic_shift,
     }
 
 
@@ -360,6 +443,21 @@ def render_markdown(report: dict[str, Any]) -> str:
     else:
         lines.append(f"- Status: `{ns.get('status')}`")
 
+    shift = report.get("strategic_shift") or {}
+    if shift.get("status") == "ok":
+        lines.extend(
+            [
+                "",
+                "### 5. Strategic Shift Gate",
+                f"- Consecutive sleeps: `{shift['consecutive_sleeps']}` (need `>=2`)",
+                f"- Stage B saturated: `{shift['stage_b_saturated']}` "
+                f"(remaining `{shift['stage_b_remaining']}`, open work `{shift['stage_b_open_work']}`)",
+                f"- High blockers: `{shift['high_blockers']}`",
+                f"- Eligible: `{shift['eligible']}`"
+                + (f" (reasons: `{', '.join(shift['reasons'])}`)" if shift["reasons"] else ""),
+            ]
+        )
+
     return "\n".join(lines) + "\n"
 
 
@@ -370,6 +468,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--intraday-cache", type=Path, default=None)
     parser.add_argument("--skip-bench", action="store_true")
     parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument(
+        "--sleep-streak",
+        type=int,
+        default=None,
+        help="架构师连续输出 NO_HIGH_IMPACT_PROPOSAL 的次数；提供后启用战略换挡判定",
+    )
+    parser.add_argument(
+        "--stage-b-open-work",
+        type=int,
+        default=0,
+        help="Stage B 剩余条目中已有 OPEN Issue/PR 推进的数量",
+    )
+    parser.add_argument(
+        "--high-blockers",
+        type=int,
+        default=0,
+        help="未解决的 High 级 user-feedback / needs-arch 阻塞单数量",
+    )
     args = parser.parse_args(argv)
 
     report = collect_all(
@@ -377,6 +493,9 @@ def main(argv: list[str] | None = None) -> int:
         data_dir=args.data_dir,
         intraday_cache=args.intraday_cache,
         skip_bench=args.skip_bench,
+        sleep_streak=args.sleep_streak,
+        stage_b_open_work=args.stage_b_open_work,
+        high_blockers=args.high_blockers,
     )
     if args.as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

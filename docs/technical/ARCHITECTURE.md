@@ -1151,9 +1151,26 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 
 1. **阶段能力矩阵与战略换挡（`docs/product/NORTH_STAR.md`）**：
    - PM 与架构师围绕 `NORTH_STAR.md` 当前活跃阶段（`Stage B`）协同推进，严禁未经批准擅自开启下一阶段（`Stage C`）。
-   - 当架构师连续 2 次主动扫描输出 `NO_HIGH_IMPACT_PROPOSAL` 且当前阶段已全部完成或推进中时，联合输出 `[STRATEGIC-PROPOSAL]`（`rfc` + `needs-human-decision`）请维护者拍板下一阶段方向。
+   - 当架构师连续 2 次主动扫描输出 `NO_HIGH_IMPACT_PROPOSAL`、`Stage B` 已全部完成或均有 OPEN Issue/PR 推进、且不存在 High 级阻塞单时，联合输出 `[STRATEGIC-PROPOSAL]`（`rfc` + `needs-human-decision`）请维护者拍板下一阶段方向；三条件由 §15.2 的确定性函数判定，提示词只负责描述行为。
+   - 契约锚点：`tests/test_pm_docs_contract.py::test_self_evolving_loop_contracts`、`tests/test_pm_docs_contract.py::test_architecture_lists_existing_self_evolving_test_anchors`。
 2. **只读运行态遥测采样器（`scripts/collect_telemetry.py`）**：
    - `agent-architect.yml`（`rfc` 模式）及本地每周巡检前先运行 `scripts/collect_telemetry.py`（纯只读 `mode=ro` SQLite 核查 + 离线 5m 引擎微基准 + `backtest5m` 隔离验证 + `Stage B` 进度统计），确保架构提案锚定真实运行压力与内存预算（`MemoryMax=700M`）。
-   - 离线测试锚点：`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_offline_no_db_returns_clean_json`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_reads_sqlite_health_and_jobs`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_benchmark_and_markdown_output`。
+   - 只读性由 SQLite 只读 URI 保证：库文件不存在时返回 `offline_no_db` 且不创建目录/空库；采样前后数据库字节与 mtime 必须不变，且不产生 `-wal`/`-shm` 附属文件。`backtest5m` 隔离检查覆盖绝对导入、`from finhub import core` 与 `from .. import services` 等相对导入形态。
+   - 锚点：`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_offline_no_db_returns_clean_json`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_never_mutates_existing_sqlite_files`、`tests/scripts/test_collect_telemetry.py::test_open_ro_connection_rejects_writes`、`tests/scripts/test_collect_telemetry.py::test_backtest5m_isolation_detector_catches_all_forbidden_forms`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_benchmark_and_markdown_output`。
 3. **四级渐进式虚拟用户（`L1~L4`）**：
    - `.github/workflows/virtual-user-loop.yml` 每日轮换 `新手用户(L1)` / `边界探索者(L2)` / `高并发重度用户(L3)` / `量化组合实战员(L4)`，正确解包 `data = d.get("data")` 与传递 `slippage_pct`，并将反馈细分为 `bug`、`ux_gap` 与 `capability_gap` 回流 PM 与北极星队列。
+   - 画像/层级与分类的归一化抽成 `resolve_scenario_tier` / `normalize_category` / `normalize_tier` 纯函数：非法显式层级降级 `L1`，非法分类降级 `bug`，模型回填的非法层级回退到本次真实执行层级，避免自由文本污染 Issue 元信息。
+   - 锚点：`tests/scripts/test_virtual_user_contracts.py::test_invalid_scenario_tier_degrades_to_l1`、`tests/scripts/test_virtual_user_contracts.py::test_category_normalization_never_leaks_unknown_values`、`tests/test_pm_docs_contract.py::test_self_evolving_loop_contracts`。
+
+### 15.2 战略换挡的确定性判定
+
+`scripts/collect_telemetry.py` 除遥测外，还提供与提示词解耦的三条件判定函数 `evaluate_strategic_shift()`：输入连续休眠次数、`Stage B` 完成/剩余/已推进数量与 High 阻塞数，输出 `eligible`、`stage_b_saturated` 与未满足原因。CLI 通过 `--sleep-streak`、`--stage-b-open-work`、`--high-blockers` 传入运行态计数；未传 `--sleep-streak` 时报告 `strategic_shift.status=not_requested`，不干扰常规遥测。
+
+判定规则：
+
+- `stage_b_saturated = remaining == 0 or open_work >= remaining`；
+- `eligible = consecutive_sleeps >= 2 and stage_b_saturated and high_blockers == 0`；
+- 负数计数直接抛出 `ValueError`，禁止用非法状态绕过门禁。
+
+锚点：`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_requires_all_three_conditions`、`tests/scripts/test_collect_telemetry.py::test_strategic_shift_gate_rejects_negative_counters`、`tests/scripts/test_collect_telemetry.py::test_collector_markdown_exposes_strategic_shift_decision`。
+

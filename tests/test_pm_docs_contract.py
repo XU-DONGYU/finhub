@@ -1216,27 +1216,95 @@ def test_architect_prompt_contract_and_sleep_guard():
 def test_self_evolving_loop_contracts():
     """自进化闭环契约：北极星战略换挡、运行态遥测接入与四级渐进式虚拟用户。"""
     north_star = _read(ROOT / "docs" / "product" / "NORTH_STAR.md")
-    for token in ("Stage B", "STRATEGIC-PROPOSAL", "needs-human-decision"):
+    for token in (
+        "Stage A",
+        "Stage B",
+        "Stage C",
+        "STRATEGIC-PROPOSAL",
+        "needs-human-decision",
+        "连续 **2 次**",
+        "High",
+    ):
         assert token in north_star, f"NORTH_STAR.md 缺少关键项：{token}"
 
     arch = _read(ROOT / ".agents" / "prompts" / "architect.md")
-    for token in ("collect_telemetry.py", "NORTH_STAR.md", "[STRATEGIC-PROPOSAL]"):
+    for token in (
+        "连续 2 次",
+        "Stage B",
+        "NO_HIGH_IMPACT_PROPOSAL",
+        "collect_telemetry.py",
+        "NORTH_STAR.md",
+        "[STRATEGIC-PROPOSAL]",
+        "needs-human-decision",
+    ):
         assert token in arch, f"architect.md 缺少自进化契约项：{token}"
 
     pm = _read(ROOT / ".agents" / "prompts" / "pm.md")
-    for token in ("NORTH_STAR.md", "capability_gap"):
+    for token in ("NORTH_STAR.md", "Stage B", "Stage C", "capability_gap"):
         assert token in pm, f"pm.md 缺少北极星/能力缺口承接契约：{token}"
 
     vu_prompt = _read(ROOT / ".agents" / "prompts" / "virtual-user.md")
-    for token in ("新手用户", "边界探索者", "高并发重度用户", "量化组合实战员", "capability_gap"):
+    for token in (
+        "新手用户",
+        "边界探索者",
+        "高并发重度用户",
+        "量化组合实战员",
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "bug",
+        "ux_gap",
+        "capability_gap",
+    ):
         assert token in vu_prompt, f"virtual-user.md 缺少四级画像或分类：{token}"
 
     vu_wf = _read(ROOT / ".github" / "workflows" / "virtual-user-loop.yml")
-    assert 'd.get("data")' in vu_wf
-    assert '"slippage_pct"' in vu_wf
-    assert "量化组合实战员" in vu_wf
+    assert 'd.get("data")' in vu_wf, "虚拟用户必须解包 API 的 data 信封"
+    assert '"slippage_pct"' in vu_wf, "回测必须传 slippage_pct 而不是 slippage"
+    assert '"slippage":' not in vu_wf, "不得再传旧参数名 slippage"
+    for token in ("新手用户", "边界探索者", "高并发重度用户", "量化组合实战员"):
+        assert token in vu_wf, f"virtual-user-loop.yml 缺少画像：{token}"
+    for tier in ("L1", "L2", "L3", "L4"):
+        assert f'TIER="{tier}"' in vu_wf, f"virtual-user-loop.yml 缺少层级映射：{tier}"
+    assert "--scenario-tier" in vu_wf, "runner 必须显式接收场景层级"
+    assert "Capability Gap" in vu_wf, "L4 必须包含能力缺口探针"
 
     arch_wf = _read(ROOT / ".github" / "workflows" / "agent-architect.yml")
     assert "scripts/collect_telemetry.py" in arch_wf
+    assert "NORTH_STAR.md" in arch_wf
     assert "[STRATEGIC-PROPOSAL]" in arch_wf
+
+    telemetry = _read(ROOT / "scripts" / "collect_telemetry.py")
+    for token in ("mode=ro", "offline_no_db", "backtest5m_isolated", "evaluate_strategic_shift"):
+        assert token in telemetry, f"collect_telemetry.py 缺少只读/隔离/换挡契约：{token}"
+
+    runner = _read(ROOT / ".agents" / "scripts" / "virtual_user_runner.py")
+    for token in (
+        "def resolve_scenario_tier",
+        "def normalize_category",
+        "def normalize_tier",
+        "def build_issue_body",
+    ):
+        assert token in runner, f"virtual_user_runner.py 缺少可测归一化函数：{token}"
+
+
+def test_architecture_lists_existing_self_evolving_test_anchors():
+    """ARCHITECTURE §15.1 引用的每个测试锚点都必须真实存在。"""
+    doc = _read(TECHNICAL / "ARCHITECTURE.md")
+    assert "### 15.1" in doc
+    tail = doc.split("### 15.1", 1)[1]
+    section = re.split(r"\n#{2,3} ", tail, maxsplit=1)[0]
+    refs = re.findall(r"(tests/[A-Za-z0-9_./-]+\.py)::(test_[A-Za-z0-9_]+)", section)
+    assert refs, "§15.1 未引用任何测试锚点"
+
+    missing: list[str] = []
+    for filename, name in refs:
+        path = ROOT / filename
+        if not path.is_file():
+            missing.append(f"{filename}（文件不存在）")
+            continue
+        if f"def {name}(" not in _read(path):
+            missing.append(f"{filename}::{name}")
+    assert not missing, f"§15.1 引用了不存在的测试：{missing}"
 
