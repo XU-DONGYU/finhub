@@ -1,6 +1,7 @@
 """主力追踪用例：ETF 申赎物化 + 指数重叠物化 + 龙虎榜。"""
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from typing import Any
 
@@ -8,8 +9,12 @@ from ..api.deps import get_registry
 from ..core import etf_flow, main_force, overlap
 from ..db.repositories import Repos, now_iso
 from ..errors import DataUnavailableError, NotFoundError
+from ..parsing.symbols import infer_exchange
+from ..sources import track_feeds
 
 log = logging.getLogger(__name__)
+
+TZ8 = dt.timezone(dt.timedelta(hours=8))
 
 GROUP_NAMES = {
     "000016": "上证50", "000300": "沪深300", "000510": "中证A500",
@@ -41,6 +46,257 @@ MATRIX_CODES = (
     "399006", "000922", "000932", "000933",
     "H30184", "930997", "399986", "399975",
 )
+
+
+def _ensure_tracked_etfs(repos: Repos) -> list[dict]:
+    """返回已配置指数组的追踪池 ETF；空库时自动写入默认 26 只宽基 ETF 元数据。"""
+    tracked = [row for row in repos.track.etf_universe() if row.get("group_id")]
+    if tracked:
+        return tracked
+    from ..migration import ETF_META
+
+    for code, (name, manager, group, exchange) in ETF_META.items():
+        iid = repos.track.ensure_instrument("etf", code, name, exchange)
+        repos.track.upsert_etf_profile(
+            iid,
+            {
+                "manager": manager,
+                "group_id": group,
+                "exchange": exchange,
+                "cross_market": False,
+                "cross_market_source": "proxy",
+            },
+        )
+    return [row for row in repos.track.etf_universe() if row.get("group_id")]
+
+
+def _share_status(day: dt.date, now_cn: dt.datetime) -> str:
+    """交易所口径：T+1 日 08:30（北京时间）后视同定稿份额，此前为初值。"""
+    cutoff = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(8, 30), tzinfo=TZ8)
+    return "final" if now_cn >= cutoff else "prelim"
+
+
+def sync_index_closes_and_calendar(
+    repos: Repos,
+    *,
+    days: int = 60,
+    registry: Any | None = None,
+) -> dict:
+    """同步 7 大核心宽基指数日线收盘与 A 股交易日历（基于行情适配器）。"""
+    reg = registry or get_registry()
+    close_rows: list[tuple[str, str, float]] = []
+    cal_000300: set[str] = set()
+    cal_union: set[str] = set()
+    errors: list[str] = []
+
+    for idx_code in GROUP_NAMES:
+        try:
+            bars = reg.bars(idx_code, days, asset="index", adjust="none")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"index:{idx_code}: {exc}")
+            log.debug("sync_index_closes skipped %s", idx_code, exc_info=True)
+            continue
+        for b in bars or []:
+            if not getattr(b, "date", None) or getattr(b, "close", None) is None:
+                continue
+            d_str = str(b.date)[:10]
+            close_rows.append((idx_code, d_str, float(b.close)))
+            cal_union.add(d_str)
+            if idx_code == "000300":
+                cal_000300.add(d_str)
+
+    saved = repos.track.upsert_index_closes(close_rows)
+    cal_days = sorted(cal_000300 or cal_union)
+    if cal_days:
+        repos.track.set_calendar(cal_days, "tencent:index")
+    latest_day = max((r[1] for r in close_rows), default=None)
+    if saved and latest_day:
+        repos.ops.set_source(
+            "track:index_close",
+            "核心指数日线与交易日历",
+            kind="market",
+            data_date=latest_day,
+            ok=True,
+        )
+    return {
+        "rows": saved,
+        "calendar_days": len(cal_days),
+        "latest": latest_day,
+        "errors": errors,
+    }
+
+
+def sync_track_data(
+    repos: Repos,
+    *,
+    lookback_days: int = 20,
+    max_backfill_days: int = 35,
+    now: dt.datetime | None = None,
+    session: Any | None = None,
+    registry: Any | None = None,
+) -> dict:
+    """在线同步 ETF 份额、单位净值/收盘价、核心指数日线与交易日历。"""
+    now_cn = (
+        now.astimezone(TZ8)
+        if now and now.tzinfo
+        else (now.replace(tzinfo=TZ8) if now else dt.datetime.now(TZ8))
+    )
+    today_str = now_cn.date().isoformat()
+
+    tracked = _ensure_tracked_etfs(repos)
+    reg = registry or get_registry()
+    idx_res = sync_index_closes_and_calendar(
+        repos,
+        days=max(60, max_backfill_days + 10),
+        registry=reg,
+    )
+
+    cal = [d for d in repos.track.calendar() if d <= today_str]
+    recent_window = cal[-max_backfill_days:] if cal else []
+    latest_final = repos.track.latest_final_share_days()
+    prelim_map = repos.track.prelim_days()
+
+    etf_missing: dict[int, list[str]] = {}
+    sh_etfs: dict[str, int] = {}
+    sz_etfs: dict[str, int] = {}
+    for row in tracked:
+        iid = int(row["id"])
+        code = str(row["code"])
+        ex = (row.get("exchange") or "").upper()
+        if not ex:
+            try:
+                ex = infer_exchange(code, "etf")
+            except Exception:  # noqa: BLE001
+                ex = "SH" if code.startswith(("51", "56", "58")) else "SZ"
+        if ex == "SH":
+            sh_etfs[code] = iid
+        else:
+            sz_etfs[code] = iid
+
+        last_fin = latest_final.get(iid)
+        prelim_set = {d for d in prelim_map.get(iid, set()) if d <= today_str}
+        if recent_window:
+            if last_fin:
+                missing = sorted(
+                    {d for d in recent_window if d > last_fin}
+                    | (prelim_set & set(recent_window))
+                )
+            else:
+                missing = recent_window[-lookback_days:]
+        elif last_fin is None:
+            missing = [today_str]
+        else:
+            missing = []
+        etf_missing[iid] = missing
+
+    share_rows: list[tuple[int, str, int, str]] = []
+    errors: list[str] = list(idx_res.get("errors") or [])
+
+    sse_days = sorted(
+        {d for iid in sh_etfs.values() for d in etf_missing.get(iid, ())}
+    )
+    sh_code_set = set(sh_etfs)
+    for day in sse_days:
+        try:
+            fetched = track_feeds.fetch_sse_etf_shares(
+                day, codes=sh_code_set, session=session
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"sse:{day}: {exc}")
+            log.debug("fetch_sse_etf_shares failed day=%s", day, exc_info=True)
+            continue
+        for code, (stat_d, shares, _etf_type) in fetched.items():
+            iid = sh_etfs.get(code)
+            if iid is not None:
+                share_rows.append(
+                    (iid, stat_d.isoformat(), shares, _share_status(stat_d, now_cn))
+                )
+
+    for code, iid in sorted(sz_etfs.items()):
+        days_needed = etf_missing.get(iid, [])
+        if not days_needed:
+            continue
+        try:
+            fetched_sz = track_feeds.fetch_szse_etf_shares(
+                code, days_needed[0], days_needed[-1], session=session
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"szse:{code}: {exc}")
+            log.debug("fetch_szse_etf_shares failed code=%s", code, exc_info=True)
+            continue
+        for stat_d, shares in fetched_sz.items():
+            share_rows.append(
+                (iid, stat_d.isoformat(), shares, _share_status(stat_d, now_cn))
+            )
+
+    shares_saved = repos.track.upsert_shares(share_rows)
+
+    max_missing = max((len(v) for v in etf_missing.values()), default=0)
+    nav_fetch_days = min(max(max_missing + 10, lookback_days + 5, 25), 60)
+    nav_rows: list[tuple[int, str, float | None, float | None, str]] = []
+    close_rows: list[tuple[int, str, float | None, float | None, str]] = []
+
+    for row in tracked:
+        iid = int(row["id"])
+        code = str(row["code"])
+        try:
+            nav_map = track_feeds.fetch_em_etf_navs(
+                code, page_size=nav_fetch_days, session=session
+            )
+            for nav_d, nav_val in nav_map.items():
+                if nav_d.isoformat() <= today_str:
+                    nav_rows.append(
+                        (iid, nav_d.isoformat(), nav_val, None, "eastmoney:lsjz")
+                    )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"nav:{code}: {exc}")
+            log.debug("fetch_em_etf_navs failed code=%s", code, exc_info=True)
+
+        try:
+            bars = reg.bars(code, nav_fetch_days, asset="etf", adjust="none")
+            for b in bars or []:
+                if getattr(b, "date", None) and getattr(b, "close", None) is not None:
+                    d_str = str(b.date)[:10]
+                    if d_str <= today_str:
+                        close_rows.append(
+                            (iid, d_str, None, float(b.close), "tencent:close")
+                        )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"close:{code}: {exc}")
+            log.debug("etf bars fallback failed code=%s", code, exc_info=True)
+
+    navs_saved = repos.track.upsert_navs(nav_rows)
+    closes_saved = repos.track.upsert_navs(close_rows)
+
+    share_latest = max((r[1] for r in share_rows), default=None)
+    nav_latest = max([r[1] for r in nav_rows] + [r[1] for r in close_rows], default=None)
+
+    if shares_saved and share_latest:
+        repos.ops.set_source(
+            "track:etf_share",
+            "交易所 ETF 份额 (上交所/深交所)",
+            kind="market",
+            data_date=share_latest,
+            ok=True,
+        )
+    if (navs_saved or closes_saved) and nav_latest:
+        repos.ops.set_source(
+            "track:etf_nav",
+            "ETF 单位净值 (天天基金/腾讯)",
+            kind="market",
+            data_date=nav_latest,
+            ok=True,
+        )
+
+    return {
+        "index_close": idx_res,
+        "shares": shares_saved,
+        "navs": navs_saved,
+        "closes": closes_saved,
+        "share_latest": share_latest,
+        "nav_latest": nav_latest,
+        "errors": errors,
+    }
 
 
 def _etf_inputs(repos: Repos) -> tuple[list[etf_flow.EtfInput], dict[str, str]]:
@@ -102,20 +358,43 @@ def rebuild_flow(repos: Repos, *, max_days: int = 250) -> dict:
     return {"days": len(final_days), "rows": len(flow_rows), "signals": len(signals)}
 
 
-def sync_overlap_weights(repos: Repos, codes: tuple[str, ...] = MATRIX_CODES) -> dict:
-    """从公开中证权重接口补齐新指数成分权重（单只失败跳过）。"""
+def sync_overlap_weights(
+    repos: Repos,
+    codes: tuple[str, ...] = MATRIX_CODES,
+    *,
+    session: Any | None = None,
+) -> dict:
+    """从公开中证/国证接口补齐最新指数成分权重（单只失败跳过）。"""
     from ..sources.csindex import fetch_csi_index_weights
 
     updated: list[str] = []
+    latest_date: str | None = None
     for code in codes:
         try:
-            wdate, rows = fetch_csi_index_weights(code)
+            wdate: str | None = None
+            rows: list = []
+            if code == "399006":
+                wdate, rows = track_feeds.fetch_cnindex_weights(code, session=session)
+            else:
+                wdate, rows = fetch_csi_index_weights(code, session=session)
+                if (not wdate or not rows) and code.startswith("399"):
+                    wdate, rows = track_feeds.fetch_cnindex_weights(code, session=session)
             if wdate and rows:
                 repos.track.replace_index_weights(code, wdate, rows)
                 updated.append(code)
+                if latest_date is None or wdate > latest_date:
+                    latest_date = wdate
         except Exception:  # noqa: BLE001
-            log.debug("fetch_csi_index_weights skipped %s", code, exc_info=True)
-    return {"updated": updated, "count": len(updated)}
+            log.debug("sync_overlap_weights skipped %s", code, exc_info=True)
+    if updated and latest_date:
+        repos.ops.set_source(
+            "track:overlap_weight",
+            "指数成分权重 (中证/国证)",
+            kind="market",
+            data_date=latest_date,
+            ok=True,
+        )
+    return {"updated": updated, "count": len(updated), "latest_date": latest_date}
 
 
 def rebuild_overlap(repos: Repos) -> dict:
@@ -123,7 +402,7 @@ def rebuild_overlap(repos: Repos) -> dict:
     if not months:
         raise DataUnavailableError("没有指数权重数据")
     weight_date = months[-1]
-    raw = repos.track.load_weights(weight_date)
+    raw = repos.track.load_weights_as_of(weight_date)
     snaps: dict[str, overlap.Snap] = {}
     for code, node in raw.items():
         if not node["weights"]:
@@ -271,7 +550,7 @@ def _board_of(code: str) -> str:
 
 
 def _board_dist(repos: Repos, weight_date: str, a: str, b: str) -> list[dict]:
-    raw = repos.track.load_weights(weight_date)
+    raw = repos.track.load_weights_as_of(weight_date)
     sa, sb = raw.get(a), raw.get(b)
     if not sa or not sb:
         return []
@@ -326,7 +605,7 @@ def overlap_members(repos: Repos, a: str, b: str, belong: str = "both",
     target = weight_date or (dates[0] if dates else None)
     if not target:
         raise DataUnavailableError("暂无指数重叠数据")
-    raw = repos.track.load_weights(target)
+    raw = repos.track.load_weights_as_of(target)
     sa, sb = raw.get(a), raw.get(b)
     if not sa or not sb:
         raise NotFoundError("指数权重不存在")
@@ -376,6 +655,13 @@ def dragon_tiger_sync(repos: Repos, trade_date: str | None = None,
                     "stock_count": data.get("stock_count"), "count": data.get("count")})
     if not out:
         raise DataUnavailableError("龙虎榜返回为空")
+    repos.ops.set_source(
+        "fuyao",
+        "浮摇数据 (fuyao)",
+        kind="market",
+        data_date=out[0]["trade_date"],
+        ok=True,
+    )
     return {"items": out, **out[0]}
 
 
@@ -456,6 +742,102 @@ def _empty_main_force_payload() -> dict[str, Any]:
     }
 
 
+def _dt_item_code(item: dict[str, Any]) -> str:
+    raw = item.get("code") or item.get("ticker") or ""
+    if not raw and item.get("thscode"):
+        raw = str(item["thscode"]).split(".")[0]
+    return str(raw).strip()
+
+
+def _dt_item_net_buy(item: dict[str, Any]) -> float | None:
+    for key in ("net_buy", "net_value"):
+        val = item.get(key)
+        if val is not None and val != "":
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def _dt_item_change_pct(item: dict[str, Any]) -> float | None:
+    if item.get("change_pct") is not None:
+        try:
+            return float(item["change_pct"])
+        except (TypeError, ValueError):
+            return None
+    if item.get("change") is not None:
+        try:
+            val = float(item["change"])
+            return round(val * 100.0 if abs(val) <= 1.0 else val, 2)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _normalize_dt_item(item: dict[str, Any], code: str) -> dict[str, Any]:
+    net_buy = _dt_item_net_buy(item)
+    return {
+        **item,
+        "code": code,
+        "name": str(item.get("name") or "").strip(),
+        "change_pct": _dt_item_change_pct(item),
+        "net_buy": net_buy if net_buy is not None else 0.0,
+        "org_net_buy": item.get("org_net_buy"),
+        "hot_money_net_buy": item.get("hot_money_net_buy"),
+        "reason": item.get("reason") or item.get("limit_reason") or "",
+    }
+
+
+def _merge_dragon_tiger_day(repos: Repos, day: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """合并单日龙虎榜 all / org / hot_money 榜单，补全机构席位与游资席位净买字段。"""
+    raw_all = repos.track.dragon_tiger(day, "all") or {}
+    raw_org = repos.track.dragon_tiger(day, "org") or {}
+    raw_hm = repos.track.dragon_tiger(day, "hot_money") or {}
+
+    by_code: dict[str, dict[str, Any]] = {}
+    for item in raw_all.get("stock_items") or raw_all.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        code = _dt_item_code(item)
+        if not code:
+            continue
+        by_code[code] = _normalize_dt_item(item, code)
+
+    for board_raw, field_name in ((raw_org, "org_net_buy"), (raw_hm, "hot_money_net_buy")):
+        for item in board_raw.get("stock_items") or board_raw.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            code = _dt_item_code(item)
+            val = _dt_item_net_buy(item)
+            if not code or val is None:
+                continue
+            existing = by_code.get(code)
+            if existing is None:
+                norm = _normalize_dt_item(item, code)
+                norm[field_name] = val
+                by_code[code] = norm
+            elif existing.get(field_name) is None or (existing.get(field_name) == 0 and val != 0):
+                existing[field_name] = val
+
+    merged: list[dict[str, Any]] = []
+    for entry in by_code.values():
+        if entry.get("org_net_buy") is None:
+            entry["org_net_buy"] = 0.0
+        if entry.get("hot_money_net_buy") is None:
+            entry["hot_money_net_buy"] = 0.0
+        merged.append(entry)
+
+    hm_items = (
+        raw_hm.get("hot_money_items")
+        or raw_hm.get("hot_money")
+        or raw_all.get("hot_money_items")
+        or raw_all.get("hot_money")
+        or []
+    )
+    return merged, list(hm_items)
+
+
 def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> dict:
     flow_dates = repos.track.flow_dates(260)
     dt_dates = repos.track.dragon_tiger_dates()
@@ -496,8 +878,7 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
 
     for d in series_dates:
         etf_rows = repos.track.flow_day(d)
-        dt_raw = repos.track.dragon_tiger(d, "all") or {}
-        dt_items = dt_raw.get("stock_items") or dt_raw.get("items") or []
+        dt_items, day_hm_items = _merge_dragon_tiger_day(repos, d)
         buckets, tagged_etfs, tagged_dt = main_force.summarize_day(
             etf_rows, dt_items, rets_by_date.get(d),
         )
@@ -514,16 +895,14 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
             target_buckets = buckets
             target_etfs = tagged_etfs
             target_dt = tagged_dt
-            target_hm_items = dt_raw.get("hot_money_items") or dt_raw.get("hot_money") or []
+            target_hm_items = day_hm_items
 
     if target_buckets is None:
         etf_rows = repos.track.flow_day(target)
-        dt_raw = repos.track.dragon_tiger(target, "all") or {}
-        dt_items = dt_raw.get("stock_items") or dt_raw.get("items") or []
+        dt_items, target_hm_items = _merge_dragon_tiger_day(repos, target)
         target_buckets, target_etfs, target_dt = main_force.summarize_day(
             etf_rows, dt_items, rets_by_date.get(target),
         )
-        target_hm_items = dt_raw.get("hot_money_items") or dt_raw.get("hot_money") or []
 
     forces_summary: list[dict[str, Any]] = []
     for defn in definitions:

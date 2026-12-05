@@ -101,6 +101,8 @@ finhub/
 │  │  ├─ tencent.py
 │  │  ├─ fuyao.py
 │  │  ├─ ifind.py
+│  │  ├─ csindex.py        # 中证指数月末 closeweight 抓取解析
+│  │  ├─ track_feeds.py    # 两所 ETF 份额、天天基金单位净值、国证样本权重在线抓取
 │  │  ├─ intraday.py       # 5 分钟缓存：BaoStock → 东方财富 → 腾讯 provider 链
 │  │  └─ registry.py       # 能力链、熔断、源状态上报
 │  ├─ core/
@@ -210,10 +212,10 @@ finhub/
 | 实时快照 | 腾讯 `qt.gtimg.cn` | fuyao `prices/snapshot` | 腾讯批量、低延迟；fuyao 约 0.3–5s |
 | 日 K（单票分析） | 腾讯前复权 | fuyao `prices/historical` | 本地 DB 有则先用，缺失才拉 |
 | 全市场日 K（筛选） | 本地 DB（迁移自旧 screener） | fuyao `historical-batch` / iFinD `cmd_history_quotation` | 批量限速、失败隔离 |
-| ETF 快照/净值 | 腾讯/天天基金 | fuyao `fund/market/snapshot` | 份额以交易所为准 |
-| ETF 份额 | 上交所/深交所公开文件 | — | 一级市场权威口径 |
-| 指数成分/权重 | 中证/国证官网月末文件 | — | 重叠计算权威口径 |
-| 龙虎榜 | fuyao `special-data/dragon-tiger-list` | — | 主力追踪（游资/机构） |
+| ETF 份额 | 上交所 `COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L` / 深交所 `scsj_fund_jjgm` | — | T+1 08:30 后定稿，自动补齐缺失交易日 |
+| ETF 净值与指数收盘 | 天天基金 `lsjz` / 腾讯日 K | 腾讯不复权收盘兜底 | `upsert_navs` 用 `COALESCE` 合并，避免收盘覆盖单位净值；`index_close` 同步 7 大宽基与 `trade_calendar` |
+| 指数成分/权重 | 中证 `closeweight.xls` / 国证 `sample-detail/detail`（`399006` 等） | — | `load_weights_as_of` 兼容不同指数最新权重日期错期 |
+| 龙虎榜 | fuyao `special-data/dragon-tiger-list`（`all`/`org`/`hot_money`） | — | `main_force_payload` 合并三榜补全 `org_net_buy` 与 `hot_money_net_buy` |
 | 基本面/估值 | iFinD quantapi（可选） | fuyao 估值快照 | 默认不用于批量，节省额度 |
 | 5 分钟 K（长历史） | BaoStock `frequency=5` | 东方财富 `klt=5`（近 31 个交易日）→ 腾讯 `mkline`（近 320 根） | 东财/腾讯只补尾部；成交量单位分别为股/手 |
 
@@ -336,7 +338,7 @@ finhub/
   别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
-- 所有页面共享 `AppShell`：可折叠左侧边栏（默认紧凑 `172px`）、顶部数据日期状态条与代码快速跳转、日/夜主题切换、
+- 所有页面共享 `AppShell`：桌面端为可折叠左侧边栏（默认紧凑 `172px`，无顶部状态栏与跳转栏），移动端保留仅含汉堡抽屉按钮与品牌标题的精简顶栏；底部保留日/夜主题切换与服务健康状态、
   `Inter` + `tabular-nums` 等宽数字排版（`@fontsource/inter` 离线打包）、健康检查版本与 `finhub.__version__` 同步、
   加载骨架、错误提示与空状态引导。空态引导与错误态严格分离：筛选页用 `has_run`、
   主力追踪页与 ETF 重叠页用 `has_sync`；空库提示「尚未执行/同步」并给出入口（`#/ops` 或重新加载），
@@ -377,8 +379,8 @@ finhub/
 
 | `what` | 调用链 |
 |---|---|
-| `screen` | `sync.sync_live_bars(db, repos)` → `screening.run_screen(repos, trigger="cli")`，结果附 `live_bars` |
-| `track` | `tracking.sync_overlap_weights(repos)` → `tracking.rebuild_all(repos)`，结果附 `overlap_weights` |
+| `screen` | `sync.sync_live_bars(db, repos)`（含核心指数日线与交易日历） → `screening.run_screen(repos, trigger="cli")`，结果附 `live_bars` |
+| `track` | `tracking.sync_track_data(repos)` → `tracking.sync_overlap_weights(repos)` → `tracking.rebuild_all(repos)`，结果附 `track_data` 与 `overlap_weights` |
 | `overlap` | `tracking.sync_overlap_weights(repos)` → `tracking.rebuild_overlap(repos)`，结果附 `overlap_weights` |
 | `dragon` | `tracking.dragon_tiger_sync(repos)` |
 | `all` | `sync.sync_all(db, repos)`；内部按 screen / track / dragon 分阶段隔离异常 |

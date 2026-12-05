@@ -80,6 +80,10 @@ def sync_live_bars(db: Database, repos: Repos, *,
                                      kind="market", data_date=newest, ok=True)
             except Exception:  # noqa: BLE001
                 pass
+    try:
+        out["index_close"] = tracking.sync_index_closes_and_calendar(repos, days=30)
+    except Exception as exc:  # noqa: BLE001
+        out["index_close"] = {"error": str(exc)}
     return out
 
 
@@ -94,6 +98,7 @@ def sync_all(db: Database, repos: Repos, *, do_screen: bool = True, do_track: bo
             out["screen"] = {"error": str(exc)}
     if do_track:
         try:
+            out["track_data"] = tracking.sync_track_data(repos)
             out["overlap_weights"] = tracking.sync_overlap_weights(repos)
             out["track"] = tracking.rebuild_all(repos)
         except Exception as exc:  # noqa: BLE001

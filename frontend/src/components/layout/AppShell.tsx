@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutGrid,
   Filter,
@@ -12,14 +12,11 @@ import {
   PanelLeftOpen,
   Sun,
   Moon,
-  Search,
   Menu,
   X,
-  AlertTriangle,
 } from 'lucide-react';
 import { useTheme } from '@/hooks/useTheme';
 import { useGlobalState } from '@/hooks/useGlobalState';
-import { dateFull } from '@/lib/format';
 
 export interface NavRouteItem {
   readonly key: string;
@@ -54,13 +51,11 @@ function readCollapsed(): boolean {
 
 export function AppShell({ children }: Readonly<AppShellProps>) {
   const location = useLocation();
-  const navigate = useNavigate();
   const { resolvedDark, toggleTheme } = useTheme();
-  const { dates, stale, service } = useGlobalState();
+  const { service } = useGlobalState();
 
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [quickCode, setQuickCode] = useState('');
 
   const activeRoute = (() => {
     const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'overview';
@@ -81,14 +76,6 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
       }
       return next;
     });
-  };
-
-  const handleQuickJump = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = quickCode.trim();
-    if (!/^[A-Za-z0-9._-]{2,12}$/.test(cleaned)) return;
-    setQuickCode('');
-    navigate(`/grid?code=${encodeURIComponent(cleaned)}&autorun=1`);
   };
 
   const dotCls =
@@ -246,61 +233,17 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
 
       {/* Main content column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top compact freshness bar */}
-        <header
-          id="datebar"
-          role="status"
-          aria-live="polite"
-          className="sticky top-0 z-30 flex min-h-[44px] flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/95 px-4 py-1.5 backdrop-blur-sm"
-        >
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-            <button
-              type="button"
-              onClick={() => setMobileOpen(true)}
-              aria-label="打开导航菜单"
-              className="lg:hidden rounded-control border border-border p-1 text-ink-2 hover:bg-surface-2"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-
-            <span className="text-ink-3" data-date="market">
-              行情 <b className="font-mono text-ink font-semibold">{dates.market ? dateFull(dates.market) : '—'}</b>
-            </span>
-            <span className="text-ink-3" data-date="screen">
-              筛选 <b className="font-mono text-ink font-semibold">{dates.screen ? dateFull(dates.screen) : '—'}</b>
-            </span>
-            <span className="text-ink-3" data-date="track">
-              追踪 <b className="font-mono text-ink font-semibold">{dates.track ? dateFull(dates.track) : '—'}</b>
-            </span>
-            <span className="text-ink-3" data-date="overlap">
-              重叠 <b className="font-mono text-ink font-semibold">{dates.overlap ? dateFull(dates.overlap) : '—'}</b>
-            </span>
-
-            {stale && (
-              <span
-                id="stale-badge"
-                className="inline-flex items-center gap-1 rounded-[5px] border border-warn/30 bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn"
-              >
-                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                存在过期数据
-              </span>
-            )}
-          </div>
-
-          <form onSubmit={handleQuickJump} className="flex items-center gap-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" aria-hidden="true" />
-              <input
-                type="search"
-                value={quickCode}
-                onChange={(e) => setQuickCode(e.target.value)}
-                maxLength={12}
-                placeholder="代码跳转 (如 600000)"
-                aria-label="输入标的代码快速跳转网格分析"
-                className="h-7 w-44 sm:w-56 rounded-control border border-border bg-surface-2/70 pl-8 pr-2.5 font-mono text-xs text-ink placeholder:font-sans placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none focus:ring-1 focus:ring-accent"
-              />
-            </div>
-          </form>
+        {/* Mobile-only compact drawer trigger */}
+        <header className="sticky top-0 z-30 flex h-11 items-center gap-2.5 border-b border-border bg-surface/95 px-3.5 backdrop-blur-sm lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            aria-label="打开导航菜单"
+            className="rounded-control border border-border p-1 text-ink-2 hover:bg-surface-2"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+          <span className="text-sm font-bold tracking-tight text-ink">FinHub</span>
         </header>
 
         <main id="view" tabIndex={-1} className="flex-1 w-full max-w-[1520px] mx-auto px-4 sm:px-6 py-5 space-y-5 outline-none">

@@ -373,3 +373,10 @@ def test_screener_table_numeric_alignment():
     screener_tsx = _read(FE_PAGES / "ScreenerPage.tsx")
     assert "font-mono" in table_tsx or "tabular-nums" in _read(CSS), "表格数值列应使用等宽对齐"
     assert "align: 'right'" not in screener_tsx and "align: 'center'" not in screener_tsx, "筛选表格全列应左对齐"
+
+
+def test_desktop_topbar_removed_mobile_menu_kept():
+    shell_tsx = _read(APP_SHELL_TSX)
+    assert 'id="datebar"' not in shell_tsx, "桌面端顶部日期与跳转栏应已移除"
+    assert "代码跳转" not in shell_tsx, "顶部代码跳转框应已移除"
+    assert "打开导航菜单" in shell_tsx and "lg:hidden" in shell_tsx, "移动端侧边栏抽屉触发按钮应保留"

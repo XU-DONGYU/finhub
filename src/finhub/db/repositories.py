@@ -549,7 +549,25 @@ class TrackRepository:
                 """INSERT INTO etf_nav(instrument_id, day, nav, close, source)
                    VALUES(?,?,?,?,?)
                    ON CONFLICT(instrument_id, day) DO UPDATE SET
-                       nav=excluded.nav, close=excluded.close, source=excluded.source""", rows)
+                       nav=COALESCE(excluded.nav, etf_nav.nav),
+                       close=COALESCE(excluded.close, etf_nav.close),
+                       source=CASE
+                           WHEN excluded.nav IS NOT NULL THEN excluded.source
+                           WHEN etf_nav.nav IS NULL THEN excluded.source
+                           ELSE etf_nav.source
+                       END""", rows)
+        return len(rows)
+
+    def upsert_index_closes(self, rows: Sequence[tuple[str, str, float]]) -> int:
+        if not rows:
+            return 0
+        with self.db.write() as conn:
+            conn.executemany(
+                """INSERT INTO index_close(index_code, day, close)
+                   VALUES(?,?,?)
+                   ON CONFLICT(index_code, day) DO UPDATE SET close=excluded.close""",
+                [(str(code), str(day), float(close)) for code, day, close in rows],
+            )
         return len(rows)
 
     def set_calendar(self, days: Sequence[str], ver: str) -> None:
@@ -589,21 +607,48 @@ class TrackRepository:
             return [r["weight_date"] for r in conn.execute(
                 "SELECT DISTINCT weight_date FROM index_weight ORDER BY weight_date")]
 
+    @staticmethod
+    def _collect_weight_rows(rows) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for r in rows:
+            out.setdefault(r["index_code"], {"weights": {}, "names": {}, "ind": {}, "mv": {}})
+            node = out[r["index_code"]]
+            node["weights"][r["stock_code"]] = float(r["weight"])
+            node["names"][r["stock_code"]] = r["name"] or ""
+            node["ind"][r["stock_code"]] = r["industry"]
+            if r["mv"] is not None:
+                node["mv"][r["stock_code"]] = float(r["mv"])
+        return out
+
     def load_weights(self, weight_date: str) -> dict[str, dict]:
         with self.db.read() as conn:
-            out: dict[str, dict] = {}
-            for r in conn.execute(
+            return self._collect_weight_rows(
+                conn.execute(
                     """SELECT index_code, stock_code, name, industry, weight, mv
                        FROM index_weight WHERE weight_date=? ORDER BY index_code, stock_code""",
-                    (weight_date,)):
-                out.setdefault(r["index_code"], {"weights": {}, "names": {}, "ind": {}, "mv": {}})
-                node = out[r["index_code"]]
-                node["weights"][r["stock_code"]] = float(r["weight"])
-                node["names"][r["stock_code"]] = r["name"] or ""
-                node["ind"][r["stock_code"]] = r["industry"]
-                if r["mv"] is not None:
-                    node["mv"][r["stock_code"]] = float(r["mv"])
-            return out
+                    (weight_date,),
+                )
+            )
+
+    def load_weights_as_of(self, weight_date: str) -> dict[str, dict]:
+        """按每只指数 ``<= weight_date`` 的最新权重快照加载，兼容不同指数更新日错期。"""
+        with self.db.read() as conn:
+            return self._collect_weight_rows(
+                conn.execute(
+                    """SELECT w.index_code, w.stock_code, w.name, w.industry, w.weight, w.mv
+                       FROM index_weight w
+                       JOIN (
+                           SELECT index_code, MAX(weight_date) AS max_d
+                           FROM index_weight
+                           WHERE weight_date <= ?
+                           GROUP BY index_code
+                       ) latest
+                         ON w.index_code = latest.index_code
+                        AND w.weight_date = latest.max_d
+                       ORDER BY w.index_code, w.stock_code""",
+                    (weight_date,),
+                )
+            )
 
     def etf_universe(self) -> list[dict]:
         with self.db.read() as conn:
@@ -612,6 +657,16 @@ class TrackRepository:
                           p.cross_market, p.cross_market_source
                    FROM instrument i LEFT JOIN etf_profile p ON p.instrument_id=i.id
                    WHERE i.asset='etf' ORDER BY i.code""")]
+
+    def latest_final_share_days(self) -> dict[int, str]:
+        with self.db.read() as conn:
+            return {
+                int(r["instrument_id"]): r["d"]
+                for r in conn.execute(
+                    "SELECT instrument_id, MAX(day) AS d FROM etf_share WHERE status='final' GROUP BY instrument_id"
+                )
+                if r["d"]
+            }
 
     def shares_by_instrument(self) -> dict[int, dict[str, int]]:
         out: dict[int, dict[str, int]] = {}

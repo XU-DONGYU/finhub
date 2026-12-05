@@ -30,10 +30,12 @@ def _sync_screen(db, repos) -> dict:
 
 
 def _sync_track(repos) -> dict:
-    """CLI track：补齐指数权重后重建 ETF 申赎与重叠物化结果。"""
+    """CLI track：拉取交易所 ETF 份额、净值、指数日线与权重后重建 ETF 申赎与重叠物化结果。"""
+    track_data = tracking.sync_track_data(repos)
     weights = tracking.sync_overlap_weights(repos)
     result = tracking.rebuild_all(repos)
     if isinstance(result, dict):
+        result["track_data"] = track_data
         result["overlap_weights"] = weights
     return result
 
