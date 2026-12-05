@@ -38,6 +38,49 @@ BUCKET_DEFS: tuple[dict[str, Any], ...] = (
 )
 
 
+def empty_market_compare(
+    *,
+    min_date: str | None = None,
+    max_date: str | None = None,
+    requested_start: str | None = None,
+    requested_end: str | None = None,
+    warnings: list[str] | None = None,
+) -> dict[str, Any]:
+    """空库或行情不足时的稳定空态结构。
+
+    即使 ``has_data=False`` 也返回完整的 ``summary`` / ``buckets`` / ``items``，
+    让 API 消费方无需为冷启动单独分支即可渲染 11 档直方图与计数骨架。
+    """
+    return {
+        "has_data": False,
+        "adjust": "qfq",
+        "requested_start": requested_start,
+        "requested_end": requested_end,
+        "effective_from": None,
+        "effective_to": None,
+        "min_date": min_date,
+        "max_date": max_date,
+        "default_group_by": "board",
+        "sector_coverage_pct": 0.0,
+        "presets": [],
+        "summary": {
+            "total_active": 0,
+            "matched_count": 0,
+            "newly_listed_count": 0,
+            "missing_bar_count": 0,
+            "fallback_count": 0,
+            "up_count": 0,
+            "flat_count": 0,
+            "down_count": 0,
+            "median_return_pct": None,
+            "mean_return_pct": None,
+        },
+        "buckets": [{**bdef, "count": 0} for bdef in BUCKET_DEFS],
+        "warnings": list(warnings or []),
+        "items": [],
+    }
+
+
 def infer_board(code: str, exchange: str | None = None, market: str | None = None) -> str:
     """根据证券代码、交易所与 market 元数据推断 A 股板块标识。"""
     mk = (market or "").strip()

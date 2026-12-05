@@ -8,7 +8,11 @@ import datetime as dt
 import logging
 
 from ..api.deps import Repos, get_cache, get_registry
-from ..core.market_compare import compute_market_compare, resolve_date_window
+from ..core.market_compare import (
+    compute_market_compare,
+    empty_market_compare,
+    resolve_date_window,
+)
 from ..errors import DataUnavailableError, NotFoundError
 from ..parsing.symbols import normalize_code
 from ..sources.base import Bar, Quote
@@ -190,13 +194,13 @@ def compare_market(
     """对比两个交易日之间本地全市场 A 股（qfq）的涨跌幅分布与结构。"""
     trading_dates = repos.bar.stock_trading_dates(adjust="qfq")
     if not trading_dates or (len(trading_dates) < 2 and not start and not end):
-        return {
-            "has_data": False,
-            "adjust": "qfq",
-            "min_date": trading_dates[0] if trading_dates else None,
-            "max_date": trading_dates[-1] if trading_dates else None,
-            "warnings": ["本地暂无足够全市场股票日线数据，请先前往数据维护同步股票日线"],
-        }
+        return empty_market_compare(
+            min_date=trading_dates[0] if trading_dates else None,
+            max_date=trading_dates[-1] if trading_dates else None,
+            requested_start=start,
+            requested_end=end,
+            warnings=["本地暂无足够全市场股票日线数据，请先前往数据维护同步股票日线"],
+        )
 
     window = resolve_date_window(trading_dates, start=start, end=end)
     db_obj = repos.bar.db

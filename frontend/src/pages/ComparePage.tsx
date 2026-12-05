@@ -9,11 +9,11 @@ import { KpiGrid, KpiItem, SectionCard, SourceFoot } from '@/components/ui/Card'
 import { Drawer } from '@/components/ui/Drawer';
 import { InlineNotice, StateEmpty, StateError, StateLoading } from '@/components/ui/StatePanel';
 import { BaseEChart, ChartPalette } from '@/components/charts/BaseEChart';
+import { MarketTreemapChart } from '@/components/charts/MarketTreemapChart';
 import {
   buildTreemapGroups,
   CompareStockItem,
-  MarketTreemapChart,
-} from '@/components/charts/MarketTreemapChart';
+} from '@/components/charts/treemapGroups';
 
 interface CompareBucket {
   readonly label: string;

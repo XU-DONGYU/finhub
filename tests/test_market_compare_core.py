@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 
 from finhub.core.market_compare import (
     BUCKET_DEFS,
+    LOOKBACK_TRADING_DAYS,
     build_presets,
     compute_market_compare,
+    empty_market_compare,
     infer_board,
     resolve_date_window,
     slice_group_drilldown,
@@ -111,6 +115,146 @@ def test_compute_market_compare_basic_and_exclusions():
     assert by_code["000002"]["is_st"] is True
     assert len(res["buckets"]) == len(BUCKET_DEFS) == 11
     assert sum(b["count"] for b in res["buckets"]) == summary["matched_count"]
+
+
+def test_compute_market_compare_price_limit_boundaries():
+    """主板 ±10% 与创业板/科创板 ±20% 涨跌停边界必须落在正确的对称档位。
+
+    分桶规则是「下界开、上界闭」：+10.00% 归入 `5%~10%`，+10.01% 才进入
+    `10%~20%`；+20.00% 归入 `10%~20%`，超过 +20% 才进入 `>20%`，跌停侧同理。
+    """
+    cases = [
+        ("600001", 10.00, "5%~10%", 8),       # 主板涨停
+        ("600002", -10.00, "-10%~-5%", 2),    # 主板跌停
+        ("300001", 20.00, "10%~20%", 9),      # 创业板涨停
+        ("300002", -20.00, "-20%~-10%", 1),   # 创业板跌停
+        ("688001", 10.00, "5%~10%", 8),       # 科创板 +10%（非涨停，仍按边界归档）
+        ("688002", -20.00, "-20%~-10%", 1),   # 科创板跌停
+        ("600003", 10.01, "10%~20%", 9),      # 越过主板涨停价一丝
+        ("600004", -10.01, "-20%~-10%", 1),   # 越过主板跌停价一丝
+        ("600005", 20.01, ">20%", 10),        # 越过 20% 上界
+        ("600006", -20.01, "<-20%", 0),       # 越过 -20% 下界
+        ("600007", 0.00, "0%", 5),            # 平盘
+        ("600008", 20.00, "10%~20%", 9),      # 恰好 +20%
+        ("600009", -20.00, "-20%~-10%", 1),   # 恰好 -20%
+    ]
+    instruments = [
+        {
+            "id": idx + 1,
+            "code": code,
+            "name": code,
+            "exchange": "SH" if code.startswith(("6", "688")) else "SZ",
+            "sector": "测试",
+            "is_st": 0,
+            "listing_date": "2010-01-01",
+        }
+        for idx, (code, _pct, _label, _bucket_idx) in enumerate(cases)
+    ]
+    start_bars = {
+        idx + 1: {"date": "2026-01-05", "close": 100.0, "volume": 100, "amount": 10000}
+        for idx in range(len(cases))
+    }
+    end_bars = {
+        idx + 1: {
+            "date": "2026-01-15",
+            "close": round(100.0 * (1.0 + pct / 100.0), 4),
+            "volume": 100,
+            "amount": 10000,
+        }
+        for idx, (_code, pct, _label, _bucket_idx) in enumerate(cases)
+    }
+
+    res = compute_market_compare(
+        instruments,
+        start_bars,
+        end_bars,
+        effective_from="2026-01-05",
+        effective_to="2026-01-15",
+    )
+    by_code = {it["code"]: it for it in res["items"]}
+    labels = [b["label"] for b in res["buckets"]]
+    counts = {b["label"]: b["count"] for b in res["buckets"]}
+
+    for code, pct, label, bucket_idx in cases:
+        item = by_code[code]
+        assert item["return_pct"] == pct
+        assert labels[bucket_idx] == label
+        assert counts[label] >= 1, f"{code} 的 {pct:+.2f}% 未归入 {label}"
+
+    expected_counts = {
+        "<-20%": 1,
+        "-20%~-10%": 4,
+        "-10%~-5%": 1,
+        "-5%~-2%": 0,
+        "-2%~0%": 0,
+        "0%": 1,
+        "0%~2%": 0,
+        "2%~5%": 0,
+        "5%~10%": 2,
+        "10%~20%": 3,
+        ">20%": 1,
+    }
+    assert counts == expected_counts
+    assert res["summary"]["matched_count"] == len(cases)
+    assert res["summary"]["up_count"] == 6
+    assert res["summary"]["flat_count"] == 1
+    assert res["summary"]["down_count"] == 6
+    assert by_code["600001"]["board_label"] == "主板"
+    assert by_code["300001"]["board_label"] == "创业板"
+    assert by_code["688001"]["board_label"] == "科创板"
+
+
+def test_resolve_date_window_lookback_is_capped_at_15_trading_days():
+    """停牌回溯最多 15 个交易日；更早的行情不得进入候选序列。"""
+    dates: list[str] = []
+    day = dt.date(2026, 1, 1)
+    while len(dates) < 45:
+        if day.weekday() < 5:
+            dates.append(day.isoformat())
+        day += dt.timedelta(days=1)
+
+    win = resolve_date_window(dates, start=dates[30], end=dates[35])
+    assert len(win["from_candidates"]) == LOOKBACK_TRADING_DAYS == 15
+    assert len(win["to_candidates"]) == 15
+    assert win["from_candidates"][0] == dates[30]
+    assert win["from_candidates"][-1] == dates[16]
+    assert dates[15] not in win["from_candidates"]
+    assert win["to_candidates"][0] == dates[35]
+    assert win["to_candidates"][-1] == dates[21]
+
+    short = resolve_date_window(dates, start=dates[30], end=dates[35], lookback_days=3)
+    assert short["from_candidates"] == [dates[30], dates[29], dates[28]]
+
+
+def test_empty_market_compare_keeps_stable_schema():
+    empty = empty_market_compare(
+        min_date="2026-01-02",
+        max_date="2026-01-09",
+        requested_start="2026-01-02",
+        requested_end="2026-01-09",
+        warnings=["暂无数据"],
+    )
+    assert empty["has_data"] is False
+    assert empty["adjust"] == "qfq"
+    assert empty["default_group_by"] == "board"
+    assert empty["sector_coverage_pct"] == 0.0
+    assert empty["presets"] == []
+    assert empty["items"] == []
+    assert len(empty["buckets"]) == len(BUCKET_DEFS) == 11
+    assert sum(b["count"] for b in empty["buckets"]) == 0
+    assert empty["summary"] == {
+        "total_active": 0,
+        "matched_count": 0,
+        "newly_listed_count": 0,
+        "missing_bar_count": 0,
+        "fallback_count": 0,
+        "up_count": 0,
+        "flat_count": 0,
+        "down_count": 0,
+        "median_return_pct": None,
+        "mean_return_pct": None,
+    }
+    assert empty["warnings"] == ["暂无数据"]
 
 
 def test_slice_group_drilldown_30_70_and_small_groups():
