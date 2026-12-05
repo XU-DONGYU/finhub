@@ -42,12 +42,13 @@ Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
 它不操作数据库、不读取业务配置。GitHub Actions 的 YAML 仍由维护者维护，开发 Agent
 按仓库宪法不得修改 `.github/workflows/`。
 
-`pm/` 是 **PM 工作流辅助包**（当前为 Issue 拆单判据的机械校验），与 `ci/` 同类：
-只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services`
-引用。它只解析 Issue 正文（纯字符串），不读写数据库、不访问网络。PM 提示词
-`.agents/prompts/pm.md` 是判据的文字来源，`finhub/pm/issue_lint.py` 是可执行的
-契约；两者由 `tests/test_pm_docs_contract.py` 同时锁定，避免“提示词写了、实际
-Issue 仍可超限”的漂移。详见 §13。
+`pm/` 是 **PM 工作流辅助包**（Issue 拆单判据的机械校验 + 反馈裁决关闭门禁），
+与 `ci/` 同类：只依赖 Python 标准库，不在上述运行时依赖链上，也不被
+`web` / `api` / `services` 引用。它只处理 Issue 正文与事件标签（纯字符串/元组），
+不读写数据库、不访问网络。PM 提示词 `.agents/prompts/pm.md` 是规则文字来源，
+`finhub/pm/issue_lint.py` 与 `finhub/pm/triage.py` 是可执行契约；两者由
+`tests/test_pm_docs_contract.py` 同时锁定，避免“提示词写了、实际 Issue 仍可
+超限 / 无证据关闭”的漂移。详见 §13、§14。
 
 ## 2. 设计模式
 
@@ -77,7 +78,8 @@ finhub/
 │  │  ├─ conflict_resolution.py # Dev 冲突解决：标记/保护路径/熔断/lease/输入校验
 │  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
 │  ├─ pm/
-│  │  └─ issue_lint.py     # PM Issue 拆单判据：AC≤5/映射/跨层测试清单/回归影响面（标准库）
+│  │  ├─ issue_lint.py     # PM Issue 拆单判据：AC≤5/映射/跨层测试清单/回归影响面（标准库）
+│  │  └─ triage.py         # 反馈裁决关闭门禁 + Dev 派单门禁（标准库）
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
 │  ├─ utils/
@@ -1004,3 +1006,81 @@ Issue 已被强制拦截。
 | `test_subheading_regression_not_counted_as_ac` | `### 回归影响面` 子标题内容不误算进 AC |
 | `test_pm_prompt_issue_sizing_criteria_are_mechanically_checkable` | 提示词仍保留判据；旧「1-2 个核心文件」用正则防回退 |
 
+
+## 14. 工程辅助：PM 反馈裁决与 Dev 派单门禁
+
+实现：`src/finhub/pm/triage.py`；测试：`tests/test_pm_docs_contract.py`。
+本模块把 `.agents/prompts/pm.md` 第 1 条落成可执行契约，承接 PR #116 的 QA
+返工：原改动在引入「情况 A/B 立即关闭」时删除了「每条 AC 须有测试证据」的
+关闭门槛。现在把两类关闭显式区分，并用行为测试锁定：
+
+- **验收性关闭**（`ClosureKind.RESOLVED` / `ClosureKind.ALREADY_IMPLEMENTED`）：
+  必须满足关联子单与 PR 均已 `CLOSED` / `MERGED`，且每条 AC 都有
+  `tests/...::test_...` 或 `人工：...` 证据；缺证据时返回 `allowed=False`、
+  `needs_test_gap_issue=True`，对应「保留 `OPEN` 并补开测试缺口子单」。
+- **裁决性关闭**（`ClosureKind.NOT_AN_ISSUE` / `ClosureKind.DUPLICATE` /
+  `ClosureKind.ROUTED`）：分别要求源码或文档依据、被重复 Issue 编号、转交
+  去向；这类关闭的 `counts_as_resolution=False`，不得当作验收通过。
+
+### 14.1 API
+
+```python
+from finhub.pm.triage import (
+    AcceptanceEvidence,
+    ClosureKind,
+    can_close_feedback,
+    dev_dispatch_allowed,
+    doc_pr_closes_feedback,
+)
+
+can_close_feedback(
+    ClosureKind.RESOLVED,
+    evidence=[AcceptanceEvidence("AC1", test_ref="tests/...::test_...")],
+    children_closed=True,
+)
+dev_dispatch_allowed(
+    actor="XU-DONGYU",
+    event_name="issues",
+    action="labeled",
+    labels=("user-feedback", "ready-for-dev"),
+    label_name="ready-for-dev",
+)  # False
+```
+
+`can_close_feedback` 返回
+`ClosureDecision(allowed, reason, counts_as_resolution, needs_test_gap_issue)`。
+验收性关闭可选传入 `ac_count`，要求证据条数不少于 AC 数，防止只给一条测试
+就关闭多条 AC 的反馈单。`AcceptanceEvidence` 要求 AC 非空，`test_ref` 必须
+匹配 `tests/...::test_...`，或提供非空 `manual_record`。仅改产品文档的路径
+用 `doc_pr_closes_feedback(pr_body, feedback_id)` 校验 PR 正文行首的
+`Closes #<id>`；未写或编号不符时 PM 不得关闭原反馈单。`dev_dispatch_allowed`
+与 `agent-dev.yml` 的 job-level `if` 保持同一真值表：仅 `XU-DONGYU`，
+`workflow_dispatch` / `opened` / `labeled(ready-for-dev)` 可触发，且任意
+事件、任意分支都全局排除 `user-feedback`。
+
+### 14.2 与 workflow 的关系
+
+`.github/workflows/agent-dev.yml` 仍由人类维护者维护，开发 Agent 只读不写。
+测试通过 `_workflow_if_condition()` 提取真实 `if` 条件并做受限表达式求值，
+对 `opened` / `labeled` 两分支同时验证「PM 开发单可触发、`user-feedback`
+即使误打 `ready-for-dev` 也不触发」，避免 YAML 与策略函数漂移。
+
+### 14.3 测试锚点
+
+| 用例 | 断言要点 |
+|---|---|
+| `test_pm_prompt_requires_coverage_gap_and_test_evidence_before_auto_close` | 新流程仍保留逐 AC 测试/人工证据门槛、缺证据保留 `OPEN` |
+| `test_feedback_close_requires_test_evidence_for_every_ac` | 无证据拒绝关闭并标记测试缺口；有测试证据才允许验收关闭 |
+| `test_feedback_close_requires_one_evidence_per_ac_when_count_given` | 传入 `ac_count` 时证据不足拒绝关闭 |
+| `test_acceptance_evidence_validates_ac_and_test_reference` | 空 AC、非 `tests/...::test_...` 引用与空人工记录均判无效 |
+| `test_feedback_close_rejects_non_enum_kind_and_bad_ac_count` | 非法关闭类型/`ac_count` 直接报错 |
+| `test_feedback_close_accepts_manual_acceptance_record` | `人工：...` 可作为合法验收证据 |
+| `test_feedback_close_rejects_unclosed_child_issue_or_pr` | 子单/PR 未全部关闭或合并时拒绝关闭 |
+| `test_already_implemented_without_test_evidence_must_not_close` | 已实现但无测试证据不得关闭；补证据后放行 |
+| `test_already_implemented_requires_source_location` | 「已实现」必须给出源码定位 |
+| `test_duplicate_feedback_requires_original_issue_number` | 重复反馈必须写明被重复 Issue 编号 |
+| `test_not_an_issue_requires_source_or_doc_evidence` | 非问题/无需改动必须有源码或文档依据 |
+| `test_routed_feedback_requires_destination_and_is_not_acceptance` | 转交关闭必须有去向，且不计为验收通过 |
+| `test_doc_pr_must_write_closes_before_closing_feedback` | 文档 PR 未写 `Closes #<id>` 或编号不符时不得关闭原反馈单 |
+| `test_dev_dispatch_gate_excludes_user_feedback_for_opened_and_labeled` | 策略函数与 YAML 真值表同时覆盖 opened/labeled 及全局排除 |
+| `test_workflow_condition_keeps_user_feedback_exclusion_global` | YAML 排除条件位于事件分支之前，防止只保护 opened |

@@ -11,6 +11,13 @@ from pathlib import Path
 import pytest
 
 from finhub.pm.issue_lint import lint_issue_body
+from finhub.pm.triage import (
+    AcceptanceEvidence,
+    ClosureKind,
+    can_close_feedback,
+    dev_dispatch_allowed,
+    doc_pr_closes_feedback,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = ROOT / "docs" / "product"
@@ -52,6 +59,368 @@ def test_pm_prompt_requires_coverage_gap_and_test_evidence_before_auto_close():
     assert "自己新建独立的开发 Issue" in text
     assert "立即关闭该虚拟用户 Issue" in text
     assert "严禁直接给 `user-feedback` Issue 打 `ready-for-dev` 转开发" in text
+
+    # 新流程不得为「立即关闭」放宽验收证据：关闭门槛必须逐 AC 留证。
+    assert "关闭门槛（硬约束）" in text
+    assert "每条 AC 须指向自动化测试" in text
+    assert "tests/...::test_..." in text
+    assert "人工：" in text
+    assert "缺测试证据时保留 `OPEN`" in text
+    assert "禁止仅凭文档或口头结论关闭" in text
+    assert "无测试证据不得以「已实现」关闭" in text
+    assert "必须写明被重复的 `#<issue_id>`" in text
+    assert "未写 `Closes` 的文档 PR 不得作为关闭原反馈单的依据" in text
+    assert "该关闭仅为「已裁决转交」" in text
+
+
+def _workflow_if_condition() -> str:
+    """读取 agent-dev.yml 的 job-level ``if`` 条件（只读，不修改受保护文件）。"""
+    lines = _read(ROOT / ".github" / "workflows" / "agent-dev.yml").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == "if: >-")
+    parts: list[str] = []
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("      "):
+            break
+        parts.append(line.strip())
+    condition = " ".join(part for part in parts if part)
+    assert condition, "agent-dev.yml 缺少 dev-implement 的 if 条件"
+    return condition
+
+
+def _eval_workflow_condition(condition: str, **event: object) -> bool:
+    """把 GitHub Actions 的 ``if`` 子集翻译成 Python，验证 YAML 的真实分支。"""
+    expression = condition
+    for source, target in (
+        ("github.event.issue.labels.*.name", "labels"),
+        ("github.event.label.name", "label_name"),
+        ("github.event.action", "action"),
+        ("github.event_name", "event_name"),
+        ("github.actor", "actor"),
+        ("contains(", "_contains("),
+        ("&&", " and "),
+        ("||", " or "),
+    ):
+        expression = expression.replace(source, target)
+    expression = re.sub(r"!(?!=)", " not ", expression)
+
+    namespace = {
+        "_contains": lambda values, item: item in (values or ()),
+        "actor": event.get("actor", ""),
+        "event_name": event.get("event_name", ""),
+        "action": event.get("action", ""),
+        "labels": tuple(event.get("labels", ())),
+        "label_name": event.get("label_name", ""),
+    }
+    return bool(eval(expression, {"__builtins__": {}}, namespace))
+
+
+_DEV_DISPATCH_CASES = [
+    # opened 分支：PM 新建的开发单可触发，虚拟用户反馈单绝不可触发。
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "opened",
+            "labels": ("ready-for-dev",),
+        },
+        True,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "opened",
+            "labels": ("user-feedback",),
+        },
+        False,
+    ),
+    # 误给 user-feedback 打 ready-for-dev：opened / labeled 两个分支都必须拦截。
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "opened",
+            "labels": ("user-feedback", "ready-for-dev"),
+        },
+        False,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "labeled",
+            "labels": ("ready-for-dev",),
+            "label_name": "ready-for-dev",
+        },
+        True,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "labeled",
+            "labels": ("user-feedback", "ready-for-dev"),
+            "label_name": "ready-for-dev",
+        },
+        False,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "issues",
+            "action": "labeled",
+            "labels": ("bug",),
+            "label_name": "bug",
+        },
+        False,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "workflow_dispatch",
+        },
+        True,
+    ),
+    (
+        {
+            "actor": "XU-DONGYU",
+            "event_name": "workflow_dispatch",
+            "labels": ("user-feedback",),
+        },
+        False,
+    ),
+    (
+        {
+            "actor": "someone-else",
+            "event_name": "issues",
+            "action": "opened",
+            "labels": ("ready-for-dev",),
+        },
+        False,
+    ),
+]
+
+
+@pytest.mark.parametrize(("event", "expected"), _DEV_DISPATCH_CASES)
+def test_dev_dispatch_gate_excludes_user_feedback_for_opened_and_labeled(
+    event, expected
+):
+    """策略函数与 YAML 真实条件必须同时覆盖 opened / labeled 两分支。"""
+    condition = _workflow_if_condition()
+
+    assert dev_dispatch_allowed(**event) is expected
+    assert _eval_workflow_condition(condition, **event) is expected
+
+
+def test_workflow_condition_keeps_user_feedback_exclusion_global():
+    condition = _workflow_if_condition()
+    exclusion = "!contains(github.event.issue.labels.*.name, 'user-feedback')"
+
+    assert exclusion in condition
+    # 排除条件必须在事件分支之前，不能只在 opened 分支内生效。
+    assert condition.index(exclusion) < condition.index(
+        "github.event_name == 'workflow_dispatch'"
+    )
+    assert "github.event.action == 'opened'" in condition
+    assert (
+        "github.event.action == 'labeled' && github.event.label.name == 'ready-for-dev'"
+        in condition
+    )
+
+
+def _test_ref(name: str, path: str = "tests/test_pm_docs_contract.py") -> str:
+    return f"{path}::{name}"
+
+
+def test_feedback_close_requires_test_evidence_for_every_ac():
+    denied = can_close_feedback(
+        ClosureKind.RESOLVED,
+        evidence=[AcceptanceEvidence("AC1")],
+    )
+    assert denied.allowed is False
+    assert "缺测试证据" in denied.reason
+    assert denied.needs_test_gap_issue is True
+
+    allowed = can_close_feedback(
+        ClosureKind.RESOLVED,
+        evidence=[
+            AcceptanceEvidence(
+                "AC1",
+                test_ref=_test_ref(
+                    "test_feedback_close_requires_test_evidence_for_every_ac"
+                ),
+            )
+        ],
+    )
+    assert allowed.allowed is True
+    assert allowed.counts_as_resolution is True
+
+
+def test_feedback_close_requires_one_evidence_per_ac_when_count_given():
+    evidence = [
+        AcceptanceEvidence(
+            "AC1",
+            test_ref=_test_ref(
+                "test_feedback_close_requires_one_evidence_per_ac_when_count_given"
+            ),
+        )
+    ]
+
+    denied = can_close_feedback(
+        ClosureKind.RESOLVED,
+        evidence=evidence,
+        ac_count=2,
+    )
+    assert denied.allowed is False
+    assert "2 条 AC" in denied.reason
+    assert "仅提供 1 条证据" in denied.reason
+    assert denied.needs_test_gap_issue is True
+
+    allowed = can_close_feedback(
+        ClosureKind.RESOLVED,
+        evidence=evidence,
+        ac_count=1,
+    )
+    assert allowed.allowed is True
+
+
+def test_acceptance_evidence_validates_ac_and_test_reference():
+    with pytest.raises(ValueError):
+        AcceptanceEvidence("   ")
+
+    assert AcceptanceEvidence("AC1", test_ref="tests/test_a.py").is_valid is False
+    assert (
+        AcceptanceEvidence(
+            "AC1", test_ref="tests/test_a.py::test_ok[param-1]"
+        ).is_valid
+        is True
+    )
+    assert AcceptanceEvidence("AC1", manual_record="人工：复核通过").is_valid is True
+    assert AcceptanceEvidence("AC1", manual_record="   ").is_valid is False
+
+
+def test_feedback_close_rejects_non_enum_kind_and_bad_ac_count():
+    with pytest.raises(TypeError):
+        can_close_feedback("resolved")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        can_close_feedback(ClosureKind.RESOLVED, ac_count=0)
+
+
+def test_feedback_close_accepts_manual_acceptance_record():
+    decision = can_close_feedback(
+        ClosureKind.RESOLVED,
+        evidence=[AcceptanceEvidence("AC1", manual_record="人工：PM 在 #/grid 复跑通过")],
+    )
+
+    assert decision.allowed is True
+    assert decision.counts_as_resolution is True
+
+
+def test_feedback_close_rejects_unclosed_child_issue_or_pr():
+    decision = can_close_feedback(
+        ClosureKind.RESOLVED,
+        children_closed=False,
+        evidence=[
+            AcceptanceEvidence(
+                "AC1",
+                test_ref=_test_ref(
+                    "test_feedback_close_rejects_unclosed_child_issue_or_pr"
+                ),
+            )
+        ],
+    )
+
+    assert decision.allowed is False
+    assert "CLOSED / MERGED" in decision.reason
+
+
+def test_already_implemented_without_test_evidence_must_not_close():
+    denied = can_close_feedback(
+        ClosureKind.ALREADY_IMPLEMENTED,
+        source_evidence=("src/finhub/pm/triage.py::can_close_feedback",),
+        evidence=[AcceptanceEvidence("AC1")],
+    )
+    assert denied.allowed is False
+    assert "缺测试证据" in denied.reason
+    assert denied.needs_test_gap_issue is True
+
+    allowed = can_close_feedback(
+        ClosureKind.ALREADY_IMPLEMENTED,
+        source_evidence=("src/finhub/pm/triage.py::can_close_feedback",),
+        evidence=[
+            AcceptanceEvidence(
+                "AC1",
+                test_ref=_test_ref(
+                    "test_already_implemented_without_test_evidence_must_not_close"
+                ),
+            )
+        ],
+    )
+    assert allowed.allowed is True
+
+
+def test_already_implemented_requires_source_location():
+    decision = can_close_feedback(
+        ClosureKind.ALREADY_IMPLEMENTED,
+        evidence=[
+            AcceptanceEvidence(
+                "AC1",
+                test_ref=_test_ref("test_already_implemented_requires_source_location"),
+            )
+        ],
+    )
+
+    assert decision.allowed is False
+    assert "源码定位" in decision.reason
+
+
+def test_duplicate_feedback_requires_original_issue_number():
+    denied = can_close_feedback(ClosureKind.DUPLICATE)
+    assert denied.allowed is False
+    assert "被重复的 Issue 编号" in denied.reason
+
+    allowed = can_close_feedback(ClosureKind.DUPLICATE, duplicate_of=98)
+    assert allowed.allowed is True
+    assert allowed.counts_as_resolution is False
+
+
+def test_not_an_issue_requires_source_or_doc_evidence():
+    denied = can_close_feedback(ClosureKind.NOT_AN_ISSUE)
+    assert denied.allowed is False
+    assert "源码或文档依据" in denied.reason
+
+    source_ok = can_close_feedback(
+        ClosureKind.NOT_AN_ISSUE,
+        source_evidence=("src/finhub/backtest5m/service.py::_effective_trade_rules",),
+    )
+    doc_ok = can_close_feedback(
+        ClosureKind.NOT_AN_ISSUE,
+        doc_evidence=("docs/product/USER_GUIDE.md#费用口径",),
+    )
+    assert source_ok.allowed is True
+    assert doc_ok.allowed is True
+
+
+def test_routed_feedback_requires_destination_and_is_not_acceptance():
+    denied = can_close_feedback(ClosureKind.ROUTED)
+    assert denied.allowed is False
+    assert "转交关闭必须写明去向" in denied.reason
+
+    allowed = can_close_feedback(ClosureKind.ROUTED, destination="#123")
+    assert allowed.allowed is True
+    assert allowed.counts_as_resolution is False
+    assert "而非验收通过" in allowed.reason
+
+
+def test_doc_pr_must_write_closes_before_closing_feedback():
+    assert doc_pr_closes_feedback("说明\n\nCloses #98\n", 98) is True
+    assert doc_pr_closes_feedback("closes #98", 98) is True
+    assert doc_pr_closes_feedback("说明\n\nCloses #980\n", 98) is False
+    assert doc_pr_closes_feedback("说明\n\nFixes #98\n", 98) is False
+    assert doc_pr_closes_feedback("说明\n\nCloses #98\n", 99) is False
+
+    with pytest.raises(ValueError):
+        doc_pr_closes_feedback("Closes #98", 0)
 
 
 def test_user_guide_transfer_fee_uses_per_side_wording():
