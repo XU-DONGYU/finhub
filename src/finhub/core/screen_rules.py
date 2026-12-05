@@ -82,6 +82,23 @@ def _name_is_st(name: str) -> bool:
     return "ST" in upper or "退" in (name or "")
 
 
+def _listing_threshold_detail(min_days: int) -> str:
+    """把上市天数阈值渲染成用户可读文案（365 天 = 1 年，730 天 = 2 年）。
+
+    阈值来自 ``screen_config.THRESHOLDS``，不能把「2 年」硬编码在文案里；
+    非整年阈值展示近似年数，不足 1 年只展示天数，避免出现 365 天却写 2 年。
+    """
+    if min_days <= 0:
+        return f"要求 ≥ {min_days} 天"
+    years, remainder = divmod(min_days, 365)
+    if remainder == 0:
+        return f"要求 ≥ {min_days} 天（{years} 年）"
+    if years >= 1:
+        approx = f"{min_days / 365:.1f}".rstrip("0").rstrip(".")
+        return f"要求 ≥ {min_days} 天（约 {approx} 年）"
+    return f"要求 ≥ {min_days} 天"
+
+
 def checks_for(asset: str, row: dict[str, Any], cb: dict[str, Any] | None,
                stock_metrics: dict[str, Any] | None) -> list[dict[str, Any]]:
     """返回硬过滤逐条结果 [{name, pass, value, detail}]。"""
@@ -106,7 +123,7 @@ def checks_for(asset: str, row: dict[str, Any], cb: dict[str, Any] | None,
             try:
                 days = (_dt.date.today() - _dt.date.fromisoformat(listing[:10])).days
                 add("上市满期", days >= th["min_listing_days"], f"上市 {days} 天",
-                    f"要求 ≥ {th['min_listing_days']} 天（2 年）")
+                    _listing_threshold_detail(th["min_listing_days"]))
             except ValueError:
                 pass
         if asset == "stock":

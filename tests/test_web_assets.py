@@ -245,6 +245,25 @@ def test_backtest_plateau_sampler_and_report_auto_defaults():
     assert "已自动回退内置自包含引擎" in page
 
 
+def test_screener_column_tips_match_metric_units():
+    """表头提示必须与后端公式 / 表格百分数展示同口径。"""
+    page = _read(PAGES / "screener.js")
+    slope_tip = re.search(r"slope_ann:\s*'([^']*)'", page)
+    assert slope_tip, "screener.js 缺少 slope_ann 表头提示"
+    assert "× 242" in slope_tip.group(1), "趋势斜率应按 A_SHARE_YEAR_DAYS=242 年化"
+    assert "× 250" not in slope_tip.group(1), "趋势斜率提示不得再写 × 250"
+
+    ch_tip = re.search(r"ch_width:\s*'([^']*)'", page)
+    assert ch_tip, "screener.js 缺少 ch_width 表头提示"
+    assert "15%–50%" in ch_tip.group(1), "通道宽度提示应使用百分数区间 15%–50%"
+    assert "0.15–0.50" not in ch_tip.group(1), "通道宽度提示不得混用小数区间"
+    assert "pctField(row, 'ch_width', 2)" in page, "通道宽度列按百分数渲染，提示需保持同单位"
+
+    config_src = _read(Path(__file__).resolve().parents[1] / "src" / "finhub"
+                       / "core" / "screen_config.py")
+    assert "A_SHARE_YEAR_DAYS = 242" in config_src, "screener.js 的 242 需与后端常量一致"
+
+
 def test_screener_has_full_columns_and_header_info():
     page = _read(PAGES / "screener.js")
     assert "SORT_KEYS" in page and "suspend_ratio" in page, "筛选页缺少 sort 白名单字段"
