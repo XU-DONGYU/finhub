@@ -216,3 +216,76 @@ def test_compare_endpoint_caps_suspension_lookback_at_15_trading_days(empty_clie
     assert by_code["600002"]["start_date"] == dates[10]
     assert by_code["600002"]["is_fallback"] is True
     assert by_code["600002"]["return_pct"] == 10.0
+
+
+def test_compare_covering_index_preserialized_json_and_cache_invalidation(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINHUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FINHUB_HOME", str(tmp_path))
+    from finhub.config import get_settings
+    from finhub.api.deps import reset_state
+    get_settings.cache_clear()
+    reset_state()
+    from finhub.api.app import create_app
+    from finhub.api.deps import get_db, get_repos
+    from finhub.services import market as market_service
+
+    db = get_db()
+    db.init()
+    with db.read() as conn:
+        indexes = [r["name"] for r in conn.execute("PRAGMA index_list('bar_daily')")]
+        assert "idx_bar_date_adj_cov" in indexes
+
+    repos = get_repos()
+    repos.instrument.upsert_many([
+        {"asset": "stock", "code": "600000", "name": "浦发银行", "exchange": "SH", "sector": "银行", "listing_date": "1999-11-10"},
+        {"asset": "stock", "code": "000001", "name": "平安银行", "exchange": "SZ", "sector": "银行", "listing_date": "1991-04-03"},
+        {"asset": "etf", "code": "510300", "name": "沪深300ETF", "exchange": "SH", "listing_date": "2012-05-04"},
+    ])
+    id_a = repos.instrument.get_id("stock", "600000")
+    id_b = repos.instrument.get_id("stock", "000001")
+    etf_id = repos.instrument.get_id("etf", "510300")
+
+    repos.bar.upsert_many(id_a, [
+        {"date": "2026-01-05", "open": 10, "high": 10, "low": 10, "close": 10.0, "volume": 100, "amount": 1000},
+        {"date": "2026-01-09", "open": 11, "high": 11, "low": 11, "close": 11.0, "volume": 100, "amount": 1100},
+    ], adjust="qfq", source="test")
+    repos.bar.upsert_many(id_b, [
+        {"date": "2026-01-05", "open": 20, "high": 20, "low": 20, "close": 20.0, "volume": 100, "amount": 2000},
+        {"date": "2026-01-06", "open": 21, "high": 21, "low": 21, "close": 21.0, "volume": 100, "amount": 2100},
+    ], adjust="qfq", source="test")
+    # 非股票或 hfq 日期不可混入 stock_trading_dates
+    repos.bar.upsert_many(etf_id, [
+        {"date": "2026-01-12", "open": 4, "high": 4, "low": 4, "close": 4.0, "volume": 100, "amount": 400},
+    ], adjust="qfq", source="test")
+    repos.bar.upsert_many(id_a, [
+        {"date": "2026-01-15", "open": 12, "high": 12, "low": 12, "close": 12.0, "volume": 100, "amount": 1200},
+    ], adjust="hfq", source="test")
+
+    assert repos.bar.stock_trading_dates(adjust="qfq") == ["2026-01-05", "2026-01-06", "2026-01-09"]
+
+    # active_ids + Phase 2 BETWEEN 回溯验证
+    snap = repos.bar.snapshot_at_date(
+        ["2026-01-09", "2026-01-06", "2026-01-05"],
+        adjust="qfq",
+        active_ids={id_a, id_b},
+    )
+    assert snap[id_a]["date"] == "2026-01-09"
+    assert snap[id_b]["date"] == "2026-01-06"
+
+    market_service.invalidate_compare_cache()
+    client = TestClient(create_app())
+    r1 = client.get("/api/v1/compare")
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["ok"] is True
+    assert b1["meta"]["source"] == "local_db"
+    assert b1["data"]["max_date"] == "2026-01-09"
+
+    # 新增交易日后调用 invalidate_compare_cache 应立即刷新
+    repos.bar.upsert_many(id_a, [
+        {"date": "2026-01-13", "open": 12, "high": 12, "low": 12, "close": 12.0, "volume": 100, "amount": 1200},
+    ], adjust="qfq", source="test")
+    market_service.invalidate_compare_cache()
+    r2 = client.get("/api/v1/compare")
+    assert r2.status_code == 200
+    assert r2.json()["data"]["max_date"] == "2026-01-13"

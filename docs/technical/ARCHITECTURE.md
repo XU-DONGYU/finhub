@@ -414,7 +414,7 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
   （需 `pip install rqalpha` + `rqalpha download-bundle --confirm`）；
   对齐清单见 [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)。
 - 旧 screener 5,324 只股票可迁移并复现四类资产通过数；单票分析在固定夹具上复现旧指标。
-- 页面可打开 8 个主导航页（含新增 `#/compare` 区间复盘与 `#/wiki` 网格百科；连同 `#/backtest` 兼容入口共 9 条 Hash 路由）；筛选分页/排序/搜索/详情可用；区间复盘 Treemap 与 11 档分布直方图可用；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据；百科六章、3 幅 SVG 与术语搜索/定位可用。
+- 页面可打开 8 个主导航页（含新增 `#/compare` 区间复盘与 `#/wiki` 网格百科；连同 `#/backtest` 兼容入口共 9 条 Hash 路由）；筛选分页/排序/搜索/详情可用；区间复盘依托 `bar_daily(date, adjust, instrument_id, close, volume, amount)` 覆盖索引、跳跃扫描交易日、预序列化 JSON 缓存及单屏上限 120 块下钻裁剪；网格分析返回回测曲线；ETF 申赎与重叠矩阵有数据；百科六章、3 幅 SVG 与术语搜索/定位可用。
 - 断网/上游失败时页面仍能读已发布数据，并显示 stale 标记。
 - 安全：无密钥入库/入前端；写接口需登录 + CSRF；SQL 注入与路径穿越测试通过。
 - 打包：`tests/test_packaging.py` 覆盖 wheel/sdist 内容完整性与源码一致性、隔离安装、

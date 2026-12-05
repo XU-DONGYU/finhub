@@ -641,12 +641,14 @@ export function ComparePage() {
             }
             subtitle={
               selectedGroup
-                ? `共 ${selectedGroup.count} 只：已展示末日成交额前 30%（${selectedGroup.visibleItems.length} 只）${
+                ? `共 ${selectedGroup.count} 只：已展示末日成交额前 30%${
+                    selectedGroup.otherNode ? '（单屏上限 120 只）' : ''
+                  }（${selectedGroup.visibleItems.length} 只）${
                     selectedGroup.otherNode
                       ? `，其余 ${selectedGroup.otherNode.count} 只折叠为「其他」`
                       : ''
                   }`
-                : `点击任意${activeGroupBy === 'sector' ? '行业' : '板块'}矩形下钻；下钻后展示成交额前 30% 个股，其余 70% 折叠为「其他」汇总块`
+                : `点击任意${activeGroupBy === 'sector' ? '行业' : '板块'}矩形下钻；下钻后展示成交额前 30% 个股（单屏上限 120 只），其余折叠为「其他」汇总块`
             }
             actions={
               selectedGroup ? (

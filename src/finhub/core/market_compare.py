@@ -14,6 +14,7 @@ from ..errors import ValidationError
 from .screen_rules import _name_is_st
 
 LOOKBACK_TRADING_DAYS = 15
+MAX_DRILLDOWN_VISIBLE = 120
 
 BOARD_LABELS: dict[str, str] = {
     "main": "主板",
@@ -455,7 +456,7 @@ def slice_group_drilldown(
         if n <= 2:
             top_count = n
         else:
-            candidate = max(1, math.ceil(n * 0.30))
+            candidate = min(MAX_DRILLDOWN_VISIBLE, max(1, math.ceil(n * 0.30)))
             top_count = n if (n - candidate) <= 1 else candidate
 
         visible_items = g_items[:top_count]

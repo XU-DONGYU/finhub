@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from ..api.deps import get_registry
 from ..db.connection import Database
 from ..db.repositories import Repos
-from . import screening, tracking
+from . import market as market_service, screening, tracking
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +84,8 @@ def sync_live_bars(db: Database, repos: Repos, *,
         out["index_close"] = tracking.sync_index_closes_and_calendar(repos, days=30)
     except Exception as exc:  # noqa: BLE001
         out["index_close"] = {"error": str(exc)}
+    if out.get("stock", {}).get("rows", 0) > 0:
+        market_service.invalidate_compare_cache()
     return out
 
 
@@ -108,4 +110,9 @@ def sync_all(db: Database, repos: Repos, *, do_screen: bool = True, do_track: bo
             out["dragon"] = tracking.dragon_tiger_sync(repos)
         except Exception as exc:  # noqa: BLE001
             out["dragon"] = {"error": str(exc)}
+    try:
+        market_service.invalidate_compare_cache()
+        market_service.compare_market_json_bytes(repos)
+    except Exception:  # noqa: BLE001
+        log.debug("warm compare cache skipped", exc_info=True)
     return out

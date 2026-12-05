@@ -4,7 +4,7 @@ import type { CompareStockItem, TreemapGroup } from './treemapGroups';
 import { signedPct, yi } from '@/lib/format';
 
 export type { CompareStockItem, TreemapGroup, TreemapOtherNode } from './treemapGroups';
-export { buildTreemapGroups } from './treemapGroups';
+export { buildTreemapGroups, MAX_DRILLDOWN_VISIBLE } from './treemapGroups';
 
 function escHtml(raw: unknown): string {
   return String(raw ?? '').replace(/[&<>"']/g, (ch) => {

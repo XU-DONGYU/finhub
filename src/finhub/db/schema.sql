@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS bar_daily (
     PRIMARY KEY (instrument_id, date, adjust)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_bar_date ON bar_daily(date);
+CREATE INDEX IF NOT EXISTS idx_bar_date_adj_cov
+    ON bar_daily(date, adjust, instrument_id, close, volume, amount);
 
 -- ---------------------------------------------------------------- 指标快照
 CREATE TABLE IF NOT EXISTS metric (
