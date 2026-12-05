@@ -9,7 +9,6 @@ import { useGlobalState } from '@/hooks/useGlobalState';
 import { Badge, StaleTag, StatusBadge } from '@/components/ui/Badge';
 import { KpiGrid, KpiItem, SectionCard, SourceFoot } from '@/components/ui/Card';
 import { StateEmpty, StateError, StateLoading } from '@/components/ui/StatePanel';
-import { ReversionKeyVisual } from '@/components/home/ReversionKeyVisual';
 
 export interface OverviewPageProps {
   readonly title?: string;
@@ -167,10 +166,8 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
   const avgOverlap = pickNestedNum(overlap, ['avg_sigma_min', 'avg_overlap', 'mean']);
 
   return (
-    <>
-      <ReversionKeyVisual />
-      <div id="market-overview" className="max-w-[1520px] mx-auto px-4 sm:px-6 py-6 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-bold tracking-tight text-ink">市场与网格研究总览</h1>
           <p className="text-xs text-ink-3">A 股、场内 ETF、可转债及美股 ETF 网格策略核心指标与数据源监控</p>
@@ -493,7 +490,6 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
           )}
         </SectionCard>
       </div>
-      </div>
-    </>
+    </div>
   );
 }

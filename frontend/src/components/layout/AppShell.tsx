@@ -45,7 +45,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const activeRoute = (() => {
-    const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'overview';
+    const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'home';
     return seg === 'backtest' ? 'grid' : seg;
   })();
 
@@ -85,8 +85,8 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
               <Menu className="h-4 w-4" />
             </button>
             <Link
-              to="/overview"
-              aria-label="reversion 首页"
+              to="/"
+              aria-label="reversion 主页"
               className="inline-flex items-center gap-2 text-[17px] font-bold tracking-tight text-ink hover:opacity-80 hover:no-underline transition-opacity"
             >
               <span>reversion</span>
@@ -166,7 +166,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             <div>
               <div className="flex items-center justify-between h-14 px-4 border-b border-border">
                 <Link
-                  to="/overview"
+                  to="/"
                   onClick={() => setMobileOpen(false)}
                   className="text-base font-bold tracking-tight text-ink hover:no-underline"
                 >
@@ -211,7 +211,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
 
       {/* Main content area */}
       <main id="view" tabIndex={-1} className="flex-1 w-full pt-14 outline-none">
-        {activeRoute === 'overview' ? (
+        {activeRoute === 'home' ? (
           children
         ) : (
           <div className="max-w-[1520px] mx-auto px-4 sm:px-6 py-5 space-y-5">
