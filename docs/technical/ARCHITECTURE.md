@@ -1056,7 +1056,8 @@ dev_dispatch_allowed(
 `Closes #<id>`；未写或编号不符时 PM 不得关闭原反馈单。`dev_dispatch_allowed`
 与 `agent-dev.yml` 的 job-level `if` 保持同一真值表：仅 `XU-DONGYU`，
 `workflow_dispatch` / `opened` / `labeled(ready-for-dev)` 可触发，且任意
-事件、任意分支都全局排除 `user-feedback`。
+事件、任意分支都全局排除 `user-feedback`。`labels` 允许为 `None`（事件未携带
+标签列表），按「无标签」处理；`labeled` 事件的 `label_name` 为空时不派单。
 
 ### 14.2 与 workflow 的关系
 
@@ -1064,6 +1065,11 @@ dev_dispatch_allowed(
 测试通过 `_workflow_if_condition()` 提取真实 `if` 条件并做受限表达式求值，
 对 `opened` / `labeled` 两分支同时验证「PM 开发单可触发、`user-feedback`
 即使误打 `ready-for-dev` 也不触发」，避免 YAML 与策略函数漂移。
+
+翻译后的表达式还会经过 `_assert_condition_translation_is_whitelisted()`：
+字符集、标识符与字面量均限定在白名单内（`actor` / `event_name` / `action` /
+`labels` / `label_name` / `_contains` / `and` / `or` / `not` 与已知字面量），
+YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求值成错误真值。
 
 ### 14.3 测试锚点
 
@@ -1082,5 +1088,9 @@ dev_dispatch_allowed(
 | `test_not_an_issue_requires_source_or_doc_evidence` | 非问题/无需改动必须有源码或文档依据 |
 | `test_routed_feedback_requires_destination_and_is_not_acceptance` | 转交关闭必须有去向，且不计为验收通过 |
 | `test_doc_pr_must_write_closes_before_closing_feedback` | 文档 PR 未写 `Closes #<id>` 或编号不符时不得关闭原反馈单 |
+| `test_doc_pr_closes_feedback_matches_exact_issue_number` | `#98` 不被 `#980` 前缀误匹配；多行/大小写/制表符混排与行首约束 |
 | `test_dev_dispatch_gate_excludes_user_feedback_for_opened_and_labeled` | 策略函数与 YAML 真值表同时覆盖 opened/labeled 及全局排除 |
+| `test_dev_dispatch_gate_handles_missing_labels_and_empty_label_name` | `labels=None`、空标签列表、`labeled` 但 `label_name` 为空均不误派单 |
 | `test_workflow_condition_keeps_user_feedback_exclusion_global` | YAML 排除条件位于事件分支之前，防止只保护 opened |
+| `test_workflow_condition_evaluator_rejects_unmapped_syntax` | 受限求值只接受白名单 token，未映射标识符/字面量显式失败 |
+| `test_architecture_lists_only_existing_triage_test_anchors` | §14.3 每个测试锚点都能在测试文件中找到真实函数体 |

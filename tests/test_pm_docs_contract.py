@@ -87,6 +87,52 @@ def _workflow_if_condition() -> str:
     return condition
 
 
+_ALLOWED_CONDITION_NAMES = frozenset(
+    {
+        "_contains",
+        "actor",
+        "event_name",
+        "action",
+        "labels",
+        "label_name",
+        "and",
+        "or",
+        "not",
+    }
+)
+_ALLOWED_CONDITION_LITERALS = frozenset(
+    {
+        "XU-DONGYU",
+        "user-feedback",
+        "workflow_dispatch",
+        "opened",
+        "labeled",
+        "ready-for-dev",
+    }
+)
+_ALLOWED_CONDITION_CHARS = re.compile(r"[A-Za-z0-9_\s.,()!=<>&|'\-]+")
+
+
+def _assert_condition_translation_is_whitelisted(expression: str) -> None:
+    """拒绝翻译后仍含未映射语法，避免 ``eval`` 静默失真或执行任意表达式。"""
+    if not _ALLOWED_CONDITION_CHARS.fullmatch(expression):
+        raise AssertionError(f"workflow 条件含未映射字符：{expression!r}")
+
+    without_literals = re.sub(r"'[^'\n]*'", "''", expression)
+    unexpected_names = (
+        set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", without_literals))
+        - _ALLOWED_CONDITION_NAMES
+    )
+    if unexpected_names:
+        raise AssertionError(f"workflow 条件含未映射标识符：{sorted(unexpected_names)}")
+
+    unexpected_literals = (
+        set(re.findall(r"'([^'\n]*)'", expression)) - _ALLOWED_CONDITION_LITERALS
+    )
+    if unexpected_literals:
+        raise AssertionError(f"workflow 条件含未映射字面量：{sorted(unexpected_literals)}")
+
+
 def _eval_workflow_condition(condition: str, **event: object) -> bool:
     """把 GitHub Actions 的 ``if`` 子集翻译成 Python，验证 YAML 的真实分支。"""
     expression = condition
@@ -102,13 +148,14 @@ def _eval_workflow_condition(condition: str, **event: object) -> bool:
     ):
         expression = expression.replace(source, target)
     expression = re.sub(r"!(?!=)", " not ", expression)
+    _assert_condition_translation_is_whitelisted(expression)
 
     namespace = {
         "_contains": lambda values, item: item in (values or ()),
         "actor": event.get("actor", ""),
         "event_name": event.get("event_name", ""),
         "action": event.get("action", ""),
-        "labels": tuple(event.get("labels", ())),
+        "labels": tuple(event.get("labels") or ()),
         "label_name": event.get("label_name", ""),
     }
     return bool(eval(expression, {"__builtins__": {}}, namespace))
@@ -225,6 +272,67 @@ def test_workflow_condition_keeps_user_feedback_exclusion_global():
     assert (
         "github.event.action == 'labeled' && github.event.label.name == 'ready-for-dev'"
         in condition
+    )
+
+
+def test_workflow_condition_evaluator_rejects_unmapped_syntax():
+    """翻译后只允许白名单 token，未映射语法必须显式失败而不是静默失真。"""
+    with pytest.raises(AssertionError, match="未映射"):
+        _eval_workflow_condition(
+            "github.actor == 'XU-DONGYU' && __import__('os').system('id')"
+        )
+    with pytest.raises(AssertionError, match="未映射"):
+        _eval_workflow_condition("github.actor == 'someone-else'")
+
+
+def test_dev_dispatch_gate_handles_missing_labels_and_empty_label_name():
+    """``labels`` 缺失/null、``labeled`` 但 label 名为空都不得误派单。"""
+    assert (
+        dev_dispatch_allowed(
+            actor="XU-DONGYU",
+            event_name="issues",
+            action="labeled",
+            labels=None,
+            label_name="ready-for-dev",
+        )
+        is True
+    )
+    assert (
+        dev_dispatch_allowed(
+            actor="XU-DONGYU",
+            event_name="issues",
+            action="labeled",
+            labels=None,
+            label_name="",
+        )
+        is False
+    )
+    assert (
+        dev_dispatch_allowed(
+            actor="XU-DONGYU",
+            event_name="issues",
+            action="labeled",
+            labels=(),
+            label_name="ready-for-dev",
+        )
+        is True
+    )
+    assert (
+        dev_dispatch_allowed(
+            actor="XU-DONGYU",
+            event_name="issues",
+            action="opened",
+            labels=None,
+        )
+        is True
+    )
+    assert (
+        dev_dispatch_allowed(
+            actor="XU-DONGYU",
+            event_name="workflow_dispatch",
+            labels=None,
+        )
+        is True
     )
 
 
@@ -421,6 +529,31 @@ def test_doc_pr_must_write_closes_before_closing_feedback():
 
     with pytest.raises(ValueError):
         doc_pr_closes_feedback("Closes #98", 0)
+
+
+def test_doc_pr_closes_feedback_matches_exact_issue_number():
+    """``Closes #98`` 不得被 ``#980`` 前缀误匹配；大小写/多行混排仍可识别。"""
+    assert doc_pr_closes_feedback("说明\n\nCloses #980\ncloses #98\n", 98) is True
+    assert doc_pr_closes_feedback("说明\n\nCloses #980\n", 98) is False
+    assert doc_pr_closes_feedback("说明\n\nCloses #9\n", 98) is False
+    assert doc_pr_closes_feedback("Closes #98", 980) is False
+    assert doc_pr_closes_feedback("说明\r\nCLOSES\t#98\r\n", 98) is True
+    # 必须位于行首：正文中的普通提及不算关闭声明。
+    assert doc_pr_closes_feedback("说明 Closes #98", 98) is False
+    assert doc_pr_closes_feedback("Closes #98\nCloses #99\n", 99) is True
+
+
+def test_architecture_lists_only_existing_triage_test_anchors():
+    """ARCHITECTURE §14.3 的每个测试锚点都必须能在测试文件中找到函数体。"""
+    doc = _read(TECHNICAL / "ARCHITECTURE.md")
+    assert "### 14.3 测试锚点" in doc
+    section = doc.split("### 14.3 测试锚点", 1)[1].split("\n## ", 1)[0]
+    anchors = re.findall(r"^\| `(test_[A-Za-z0-9_]+)` \|", section, re.MULTILINE)
+    source = _read(ROOT / "tests" / "test_pm_docs_contract.py")
+
+    assert len(anchors) >= 15, f"§14.3 锚点数量异常：{len(anchors)}"
+    missing = [name for name in anchors if f"def {name}(" not in source]
+    assert not missing, f"文档锚点没有对应测试函数：{missing}"
 
 
 def test_user_guide_transfer_fee_uses_per_side_wording():

@@ -261,7 +261,7 @@ def dev_dispatch_allowed(
     actor: str,
     event_name: str,
     action: str = "",
-    labels: Sequence[str] = (),
+    labels: Sequence[str] | None = None,
     label_name: str = "",
 ) -> bool:
     """Dev workflow 是否应接单。
@@ -272,6 +272,9 @@ def dev_dispatch_allowed(
     * 任意事件、任意分支都排除 ``user-feedback`` 标签；
     * ``workflow_dispatch`` 或 ``opened`` 触发；
     * ``labeled`` 仅接受 ``ready-for-dev``。
+
+    ``labels`` 允许为 ``None``（事件未携带标签列表），此时按「无标签」处理；
+    ``labeled`` 事件的 ``label_name`` 为空时不派单。
     """
     if actor != "XU-DONGYU":
         return False
