@@ -35,18 +35,26 @@ def _use(monkeypatch, path):
 
 
 def _capture_rule_kwargs(monkeypatch):
-    """记录 service → 网格/引擎的规则参数，用于验证跨阶段透传。"""
+    """记录 service → 网格/引擎的规则参数，并按调用阶段打标签。
+
+    阶段名取直接调用方函数名：``grid_for`` / ``evaluate_candidate`` /
+    ``metrics_for`` / ``run_optimize`` / ``run_plateau`` / ``_blind_test``。
+    这样盲测、样本内与样本外调用可分别断言，避免空列表或 ``all([])`` 假通过。
+    """
     grid_calls: list[dict] = []
     engine_calls: list[dict] = []
     real_build = service._build_grid_for
     real_run = service.engine.run_backtest
 
+    def _caller() -> str:
+        return sys._getframe(2).f_code.co_name
+
     def build(*args, **kwargs):
-        grid_calls.append(dict(kwargs))
+        grid_calls.append({**kwargs, "_stage": _caller()})
         return real_build(*args, **kwargs)
 
     def run(*args, **kwargs):
-        engine_calls.append(dict(kwargs))
+        engine_calls.append({**kwargs, "_stage": _caller()})
         return real_run(*args, **kwargs)
 
     monkeypatch.setattr(service, "_build_grid_for", build)
@@ -290,6 +298,17 @@ def test_plateau_propagates_cb_lot_size_and_t_plus(tmp_path, monkeypatch, sample
     assert all(call.get("t_plus") == 0 for call in engine_calls), engine_calls
     # 样本内扫描、样本外验证、最终盲测都经过同一套交易规则。
     assert len(engine_calls) >= 3
+    # 按阶段单独锁定盲测，而非依赖 all() 稀释断言。
+    blind_engine_calls = [
+        call for call in engine_calls if call["_stage"] == "_blind_test"
+    ]
+    blind_grid_calls = [
+        call for call in grid_calls if call["_stage"] == "_blind_test"
+    ]
+    assert blind_engine_calls, engine_calls
+    assert blind_grid_calls, grid_calls
+    assert all(call.get("t_plus") == 0 for call in blind_engine_calls)
+    assert all(call.get("lot_size") == 10 for call in blind_grid_calls)
 
 
 @pytest.mark.parametrize("sampler", ["grid", "tpe"])
@@ -315,7 +334,10 @@ def test_plateau_grid_and_tpe_respect_auto_base_position(
     assert result["folds"]
     assert result["locked"]["blind"] is not None
     assert engine_calls
+    blind_calls = [call for call in engine_calls if call["_stage"] == "_blind_test"]
+    assert blind_calls, engine_calls
     assert {call.get("auto_base_from_price") for call in engine_calls} == {True}
+    assert all(call.get("auto_base_from_price") is True for call in blind_calls)
 
 
 def test_optimize_propagates_cb_lot_size_and_t_plus(tmp_path, monkeypatch):
@@ -335,6 +357,18 @@ def test_optimize_propagates_cb_lot_size_and_t_plus(tmp_path, monkeypatch):
     assert engine_calls
     assert all(call.get("t_plus") == 0 for call in engine_calls), engine_calls
     assert len(engine_calls) >= 2
+    # 样本内指标与样本外验证分别打标签，避免「IS 调两次」冒充 OOS。
+    is_calls = [call for call in engine_calls if call["_stage"] == "metrics_for"]
+    oos_calls = [call for call in engine_calls if call["_stage"] == "run_optimize"]
+    oos_grid_calls = [
+        call for call in grid_calls if call["_stage"] == "run_optimize"
+    ]
+    assert is_calls, engine_calls
+    assert oos_calls, engine_calls
+    assert oos_grid_calls, grid_calls
+    assert all(call.get("t_plus") == 0 for call in is_calls)
+    assert all(call.get("t_plus") == 0 for call in oos_calls)
+    assert all(call.get("lot_size") == 10 for call in oos_grid_calls)
 
 
 def test_plateau_rejects_short_history(tmp_path, monkeypatch):

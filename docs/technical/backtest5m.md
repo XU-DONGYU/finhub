@@ -76,7 +76,9 @@ CREATE TABLE bars (
 支持 `600000`、`sh600000`、`SH.600000`、`600000.SH`、`sz000001` 等写法，
 统一为 `sh.600000` / `sz.000001`。裸代码号段与 `service._canonical_trade_rule_code`
 共用同一套规则：`11xxxx` 归沪市可转债（`sh.113050`）、`12xxxx` 归深市可转债
-（`sz.128001`）、`92xxxx` 归北交所（`bj.920001`）。当前 5 分钟缓存只覆盖沪深，
+（`sz.128001`）、`7xxxxx`（新股配售/配股）与 `9xxxxx`（B 股）归沪市
+（`sh.700001` / `sh.900001`）、`92xxxx` 归北交所（`bj.920001`）。号段判断先匹配
+`4/8/92` 再匹配 `9`，因此 `92xxxx` 不会被误判为沪市。当前 5 分钟缓存只覆盖沪深，
 `bj` 代码会明确抛 `CodeFormatError`，不会悄悄落到其他市场。
 
 ### 2.4 当前缓存覆盖（重要限制）
@@ -207,7 +209,14 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
 `stamp_tax_rate`、`transfer_fee_pct`、`tick_size`，以及
 `auto_base_from_price=config["auto_base_position"]`。因此可转债在样本内、样本外与
 盲测均按 10 张/手、T+0 建格与撮合，不会出现 IS 按 100 股/T+1、OOS 按 10 张/T+0
-的口径分裂；股票/ETF 仍保持 100 股/手与 T+1。
+的口径分裂；股票/ETF 仍保持 100 股/手与 T+1。`_blind_test` 在未显式传入
+`trade_rules` 时也按 `code` 调用 `_instrument_trade_rules` 推导，不保留股票
+100 股/T+1 的硬编码兜底。服务层测试按调用阶段（样本内/样本外/盲测）分别打标签
+断言，避免空列表或混合阶段让 `all()` 假通过。
+
+可转债 `lot_size=10` / `t_plus=0` 沿用既有 `_instrument_trade_rules` 与
+`TECHNICAL-MANUAL.md` 口径；PRD 目前只明确其印花税/过户费为 `0`，尚未单列手数与
+T+0。该口径需 PM 在 PRD 中确认后固化为正式验收标准。
 
 流程（`sampler=grid`，穷举；非默认）：
 

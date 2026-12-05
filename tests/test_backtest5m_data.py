@@ -72,6 +72,32 @@ def test_normalize_code_cb_sh_and_bj_92():
     assert service._canonical_trade_rule_code("920001") == "bj.920001"
 
 
+@pytest.mark.parametrize(
+    ("digits", "expected"),
+    [
+        ("113050", "sh"),
+        ("110059", "sh"),
+        ("128001", "sz"),
+        ("123001", "sz"),
+        ("700001", "sh"),
+        ("900001", "sh"),
+        ("920001", "bj"),
+        ("830799", "bj"),
+        ("430047", "bj"),
+    ],
+)
+def test_infer_bare_prefix_boundaries(digits, expected):
+    """裸代码号段边界：7/9 沪市兜底，92 必须先于 9 判为北交所。"""
+    assert data.infer_bare_prefix(digits) == expected
+
+
+def test_infer_bare_prefix_92_before_9():
+    # 92 同时匹配 9；短路顺序错误会把北交所误判为沪市。
+    assert data.infer_bare_prefix("920001") == "bj"
+    assert data.infer_bare_prefix("900001") == "sh"
+    assert data.infer_bare_prefix("700001") == "sh"
+
+
 def test_normalize_code_rejects_invalid_and_bj():
     with pytest.raises(data.CodeFormatError):
         data.normalize_code("abc")

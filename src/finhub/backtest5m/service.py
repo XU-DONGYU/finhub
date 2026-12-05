@@ -1037,6 +1037,7 @@ def _blind_test(
     grouped: dict[str, list[dict]],
     blind_days: list[str],
     *,
+    code: str,
     locked_k: float,
     locked_stop: float,
     config: dict,
@@ -1044,13 +1045,9 @@ def _blind_test(
 ) -> dict | None:
     if not blind_days:
         return None
-    trade_rules = trade_rules or {
-        "stamp_tax_rate": engine.STAMP_TAX,
-        "transfer_fee_pct": 0.0,
-        "tick_size": 0.001,
-        "lot_size": grid.LOT_SIZE,
-        "t_plus": 1,
-    }
+    # 盲测与样本内/样本外使用同一份标的规则；缺省时仍按 code 推导，
+    # 绝不回落到股票 100 股/T+1 的硬编码，避免可转债盲测口径分裂。
+    trade_rules = trade_rules or _instrument_trade_rules(code)
     daily_context = _daily_before(daily, blind_days[0])
     if len(daily_context) < DAILY_CONTEXT_MIN:
         return None
@@ -1460,6 +1457,7 @@ def run_plateau(
         daily,
         grouped,
         blind_days,
+        code=normalized,
         locked_k=locked_k,
         locked_stop=locked_stop,
         config=config,
