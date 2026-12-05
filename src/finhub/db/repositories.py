@@ -230,6 +230,96 @@ class BarRepository:
             return {"start": row["start"], "end": row["end"], "rows": int(row["n"]),
                     "symbols": int(row["symbols"])}
 
+    def stock_trading_dates(self, *, adjust: str = "qfq") -> list[str]:
+        """返回本地全市场股票（active stock）已有日线日期，升序排列。"""
+        with self.db.read() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT b.date
+                FROM bar_daily b
+                JOIN instrument i ON i.id = b.instrument_id
+                WHERE i.asset = 'stock' AND i.is_active = 1 AND b.adjust = ?
+                ORDER BY b.date ASC
+                """,
+                (adjust,),
+            ).fetchall()
+            return [str(r["date"]) for r in rows]
+
+    def snapshot_at_date(
+        self,
+        candidate_dates: list[str],
+        *,
+        adjust: str = "qfq",
+    ) -> dict[int, dict[str, Any]]:
+        """两阶段查询给定候选交易日序列中每只活跃股票最近一条日线。
+
+        ``candidate_dates`` 应按日期降序排列（目标日排在最前）。
+        先查目标日以覆盖绝大多数个股，再仅为缺口个股向前回溯候选日期，
+        避免在 WITHOUT ROWID 大表上一次性扫描过多历史行。
+        """
+        ordered_dates = [d for d in dict.fromkeys(candidate_dates) if d]
+        if not ordered_dates:
+            return {}
+
+        target_date = ordered_dates[0]
+        result: dict[int, dict[str, Any]] = {}
+        with self.db.read() as conn:
+            active_rows = conn.execute(
+                "SELECT id FROM instrument WHERE asset='stock' AND is_active=1"
+            ).fetchall()
+            active_ids = {int(r["id"]) for r in active_rows}
+            if not active_ids:
+                return {}
+
+            primary_rows = conn.execute(
+                """
+                SELECT b.instrument_id, b.date, b.close, b.volume, b.amount
+                FROM bar_daily b
+                JOIN instrument i ON i.id = b.instrument_id
+                WHERE i.asset = 'stock' AND i.is_active = 1
+                  AND b.adjust = ? AND b.date = ?
+                """,
+                (adjust, target_date),
+            ).fetchall()
+            for r in primary_rows:
+                iid = int(r["instrument_id"])
+                result[iid] = {
+                    "date": r["date"],
+                    "close": r["close"],
+                    "volume": r["volume"],
+                    "amount": r["amount"],
+                }
+
+            fallback_dates = ordered_dates[1:]
+            missing_ids = sorted(active_ids - set(result.keys()))
+            if missing_ids and fallback_dates:
+                date_placeholders = ",".join("?" for _ in fallback_dates)
+                chunk_size = max(1, 900 - len(fallback_dates) - 1)
+                for offset in range(0, len(missing_ids), chunk_size):
+                    chunk = missing_ids[offset : offset + chunk_size]
+                    id_placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"""
+                        SELECT instrument_id, date, close, volume, amount
+                        FROM bar_daily
+                        WHERE adjust = ?
+                          AND date IN ({date_placeholders})
+                          AND instrument_id IN ({id_placeholders})
+                        ORDER BY date DESC
+                        """,
+                        [adjust, *fallback_dates, *chunk],
+                    ).fetchall()
+                    for r in rows:
+                        iid = int(r["instrument_id"])
+                        if iid not in result:
+                            result[iid] = {
+                                "date": r["date"],
+                                "close": r["close"],
+                                "volume": r["volume"],
+                                "amount": r["amount"],
+                            }
+        return result
+
 
 class MetricRepository:
     def __init__(self, db: Database):

@@ -7,6 +7,7 @@ import { ToastProvider } from '@/components/ToastProvider';
 import { AppShell } from '@/components/layout/AppShell';
 import { HomePage } from '@/pages/HomePage';
 import { OverviewPage } from '@/pages/OverviewPage';
+import { ComparePage } from '@/pages/ComparePage';
 import { ScreenerPage } from '@/pages/ScreenerPage';
 import { GridPage } from '@/pages/GridPage';
 import { TrackPage } from '@/pages/TrackPage';
@@ -27,6 +28,7 @@ const queryClient = new QueryClient({
 const ROUTE_TITLES: Record<string, string> = {
   home: '主页',
   overview: '市场总览',
+  compare: '区间复盘',
   screener: '网格筛选',
   grid: '网格分析',
   backtest: '网格分析 · 5 分钟回测',
@@ -60,6 +62,7 @@ export function App() {
                 <Routes>
                   <Route path="/" element={<HomePage />} />
                   <Route path="/overview" element={<OverviewPage />} />
+                  <Route path="/compare" element={<ComparePage />} />
                   <Route path="/screener" element={<ScreenerPage />} />
                   <Route path="/grid" element={<GridPage />} />
                   <Route path="/backtest" element={<GridPage defaultMode="5m" />} />

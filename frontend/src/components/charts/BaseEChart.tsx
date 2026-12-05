@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import * as echarts from 'echarts/core';
-import { LineChart, BarChart, HeatmapChart, CustomChart } from 'echarts/charts';
+import { LineChart, BarChart, HeatmapChart, CustomChart, TreemapChart } from 'echarts/charts';
 import {
   GridComponent,
   TooltipComponent,
@@ -19,6 +19,7 @@ echarts.use([
   BarChart,
   HeatmapChart,
   CustomChart,
+  TreemapChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,

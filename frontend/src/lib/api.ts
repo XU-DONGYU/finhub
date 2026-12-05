@@ -218,6 +218,10 @@ export const api = {
     return get('overview', null, options);
   },
 
+  compare(params?: { start?: string; end?: string } | null, options?: RequestOptions) {
+    return get('compare', params || null, { timeoutMs: 30000, ...options });
+  },
+
   screenerAssets(options?: RequestOptions) {
     return get('screener/assets', null, options);
   },
