@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 
 from ..api.deps import Repos, get_cache, get_registry
@@ -182,7 +183,74 @@ def market_overview() -> dict:
     return {"as_of": _today(), "indices": indices}
 
 
+_COMPARE_DATES_CACHE = TTLCache(maxsize=8)
 _COMPARE_CACHE = TTLCache(maxsize=16)
+_COMPARE_JSON_CACHE = TTLCache(maxsize=16)
+
+
+def invalidate_compare_cache() -> None:
+    """日线同步或测试变更数据后失效区间复盘三级缓存。"""
+    _COMPARE_DATES_CACHE.clear()
+    _COMPARE_CACHE.clear()
+    _COMPARE_JSON_CACHE.clear()
+
+
+def _db_identity(repos: Repos) -> tuple[int, str]:
+    db_obj = repos.bar.db
+    return id(db_obj), str(getattr(db_obj, "path", ""))
+
+
+def _cached_stock_trading_dates(repos: Repos, *, adjust: str = "qfq") -> list[str]:
+    db_id, db_path = _db_identity(repos)
+    key = (db_id, db_path, adjust)
+    return _COMPARE_DATES_CACHE.get_or_set(
+        key,
+        60,
+        lambda: repos.bar.stock_trading_dates(adjust=adjust),
+    )
+
+
+def _compare_window_and_key(
+    repos: Repos,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+) -> tuple[list[str], dict | None, tuple | None]:
+    trading_dates = _cached_stock_trading_dates(repos, adjust="qfq")
+    if not trading_dates or (len(trading_dates) < 2 and not start and not end):
+        return trading_dates, None, None
+    window = resolve_date_window(trading_dates, start=start, end=end)
+    db_id, db_path = _db_identity(repos)
+    cache_key = (
+        db_id,
+        db_path,
+        window["requested_start"],
+        window["requested_end"],
+        window["effective_from"],
+        window["effective_to"],
+        len(trading_dates),
+    )
+    return trading_dates, window, cache_key
+
+
+def _empty_compare_payload(
+    trading_dates: list[str],
+    *,
+    start: str | None = None,
+    end: str | None = None,
+) -> dict:
+    return empty_market_compare(
+        min_date=trading_dates[0] if trading_dates else None,
+        max_date=trading_dates[-1] if trading_dates else None,
+        requested_start=start,
+        requested_end=end,
+        warnings=["本地暂无足够全市场股票日线数据，请先前往数据维护同步股票日线"],
+    )
+
+
+def _is_newly_listed(inst: dict, effective_from: str) -> bool:
+    listing_raw = str(inst.get("listing_date") or "").strip()[:10]
+    return len(listing_raw) == 10 and listing_raw > effective_from
 
 
 def compare_market(
@@ -192,37 +260,33 @@ def compare_market(
     end: str | None = None,
 ) -> dict:
     """对比两个交易日之间本地全市场 A 股（qfq）的涨跌幅分布与结构。"""
-    trading_dates = repos.bar.stock_trading_dates(adjust="qfq")
-    if not trading_dates or (len(trading_dates) < 2 and not start and not end):
-        return empty_market_compare(
-            min_date=trading_dates[0] if trading_dates else None,
-            max_date=trading_dates[-1] if trading_dates else None,
-            requested_start=start,
-            requested_end=end,
-            warnings=["本地暂无足够全市场股票日线数据，请先前往数据维护同步股票日线"],
-        )
-
-    window = resolve_date_window(trading_dates, start=start, end=end)
-    db_obj = repos.bar.db
-    cache_key = (
-        id(db_obj),
-        str(getattr(db_obj, "path", "")),
-        window["requested_start"],
-        window["requested_end"],
-        window["effective_from"],
-        window["effective_to"],
-        len(trading_dates),
-    )
+    trading_dates, window, cache_key = _compare_window_and_key(repos, start=start, end=end)
+    if window is None or cache_key is None:
+        return _empty_compare_payload(trading_dates, start=start, end=end)
 
     def _build() -> dict:
-        instruments = repos.instrument.list_by_asset("stock", active_only=True)
-        start_bars = repos.bar.snapshot_at_date(window["from_candidates"], adjust="qfq")
-        end_bars = repos.bar.snapshot_at_date(window["to_candidates"], adjust="qfq")
+        instruments = repos.instrument.list_stocks_for_compare()
+        eff_from = window["effective_from"]
+        eligible_ids = {
+            int(inst["id"])
+            for inst in instruments
+            if not _is_newly_listed(inst, eff_from)
+        }
+        start_bars = repos.bar.snapshot_at_date(
+            window["from_candidates"],
+            adjust="qfq",
+            active_ids=eligible_ids,
+        )
+        end_bars = repos.bar.snapshot_at_date(
+            window["to_candidates"],
+            adjust="qfq",
+            active_ids=eligible_ids,
+        )
         return compute_market_compare(
             instruments,
             start_bars,
             end_bars,
-            effective_from=window["effective_from"],
+            effective_from=eff_from,
             effective_to=window["effective_to"],
             requested_start=window["requested_start"],
             requested_end=window["requested_end"],
@@ -232,3 +296,34 @@ def compare_market(
         )
 
     return _COMPARE_CACHE.get_or_set(cache_key, 300, _build)
+
+
+def _encode_compare_envelope(data: dict) -> bytes:
+    payload = {
+        "ok": True,
+        "data": data,
+        "meta": {
+            "schema_version": 1,
+            "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "as_of": data.get("effective_to"),
+            "source": "local_db",
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def compare_market_json_bytes(
+    repos: Repos,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+) -> bytes:
+    """返回已序列化的 /api/v1/compare 响应 JSON 字节流，命中缓存时跳过 jsonable_encoder。"""
+    trading_dates, window, cache_key = _compare_window_and_key(repos, start=start, end=end)
+    if window is None or cache_key is None:
+        return _encode_compare_envelope(_empty_compare_payload(trading_dates, start=start, end=end))
+    return _COMPARE_JSON_CACHE.get_or_set(
+        cache_key,
+        300,
+        lambda: _encode_compare_envelope(compare_market(repos, start=start, end=end)),
+    )

@@ -7,6 +7,8 @@
  * - 小组保护：折叠后剩余不超过 1 只时全部直接展示。
  */
 
+export const MAX_DRILLDOWN_VISIBLE = 120;
+
 export interface CompareStockItem {
   readonly code: string;
   readonly name: string;
@@ -77,7 +79,7 @@ export function buildTreemapGroups(
     const n = sorted.length;
     let topCount = n;
     if (n > 2) {
-      const cand = Math.max(1, Math.ceil(n * 0.3));
+      const cand = Math.min(MAX_DRILLDOWN_VISIBLE, Math.max(1, Math.ceil(n * 0.3)));
       topCount = n - cand <= 1 ? n : cand;
     }
     const visibleItems = sorted.slice(0, topCount);

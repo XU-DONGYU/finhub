@@ -290,3 +290,26 @@ def test_slice_group_drilldown_30_70_and_small_groups():
     small = slice_group_drilldown(items[:2], group_by="board")
     assert len(small[0]["visible_items"]) == 2
     assert small[0]["other_node"] is None
+
+
+def test_slice_group_drilldown_caps_at_120_tiles():
+    large_items = [
+        {
+            "code": f"600{i:03d}",
+            "name": f"样本{i}",
+            "board": "main",
+            "board_label": "主板",
+            "sector": "大金融",
+            "is_st": False,
+            "return_pct": float((i % 21) - 10),
+            "end_amount": float((500 - i) * 1000),
+        }
+        for i in range(500)
+    ]
+    groups = slice_group_drilldown(large_items, group_by="board")
+    assert len(groups) == 1
+    g = groups[0]
+    assert len(g["visible_items"]) == 120
+    assert g["other_node"] is not None
+    assert g["other_node"]["count"] == 380
+    assert g["other_node"]["label"] == "其他（380 只）"
