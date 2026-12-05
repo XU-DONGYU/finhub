@@ -338,7 +338,7 @@ finhub/
   别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
-- 所有页面共享 `AppShell`：桌面端为顶部固定单行导航栏（`56px`，左上角 `reversion` 作为独立主页 `#/` 按钮，居中 7 个主导航带下划线指示，右侧服务健康状态、日/夜主题切换与「开始分析」入口），移动端保留含汉堡抽屉按钮与 `reversion` 标识的抽屉导航；独立主页 `#/`（`HomePage`）仅渲染全幅 3D 透视地形等高线 `ReversionKeyVisual`（HTML5 Canvas 44 层钴蓝—板岩灰回归波场与发光均衡脊，自适应浅/深色主题）与左下角定位简介，`#/overview` 保持独立的市场总览仪表盘；
+- 所有页面共享 `AppShell`：桌面端为顶部固定单行导航栏（`56px`，左上角 `reversion` 作为独立主页 `#/` 按钮，居中 7 个主导航带下划线指示，右侧服务健康状态、日/夜主题切换与「开始分析」入口），移动端保留含汉堡抽屉按钮与 `reversion` 标识的抽屉导航；独立主页 `#/`（`HomePage`）仅渲染全幅 3D 透视地形等高线 `ReversionKeyVisual`（HTML5 Canvas 44 层钴蓝—板岩灰回归波场与发光均衡脊，自适应浅/深色主题）与左下角定位简介，`#/overview` 保持独立的市场总览仪表盘；主视觉的回归曲面、浅/深色配色插值、DPR 画布尺寸与 `ResizeObserver`/`resize` 生命周期抽到 `frontend/src/components/home/reversionKeyVisualModel.js`（配 `.d.ts`），由 `frontend/tests/reversionKeyVisual.test.mjs` 在 Node 下做 `node --test` 行为回归，`tests/frontend/test_reversion_key_visual.py` 锁定组件接线与 44 层/无刻度验收点；
   `Inter` + `tabular-nums` 等宽数字排版（`@fontsource/inter` 离线打包）、健康检查版本与 `finhub.__version__` 同步、
   加载骨架、错误提示与空状态引导。空态引导与错误态严格分离：筛选页用 `has_run`、
   主力追踪页与 ETF 重叠页用 `has_sync`；空库提示「尚未执行/同步」并给出入口（`#/ops` 或重新加载），
