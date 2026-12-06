@@ -346,6 +346,22 @@ finhub/
   TanStack Query `enabled` 门控决定是否请求 matrix/pairs，避免空库冷启动的 503 红字。
 - 列表统一分页（默认 50/页）、排序、搜索防抖；详情用右侧抽屉；`SectionCard` 标题栏配置 `min-w-[180px]` 与可折行操作栏，防止窄屏移动端卡片标题被右侧工具条挤压为竖排单字。
 - 免责声明固定可见：研究工具，不构成投资建议。
+- `#/grid` 总结看板的未回测估算集中在纯计算模块 `frontend/src/lib/gridSummary.ts`
+  （无 React / ECharts / 浏览器依赖，Node 可直接执行）：
+  - `buildGeometricLevels()` 镜像 `backtest5m/grid.py::_make_levels` 的**精确等比档位**
+    `p_i = lower × (1 + gap)^i`，按 `tick_size` 取整、最高档只卖不买；
+  - `summarizeGrid()` 输出 `gridCount`（买档数）、`baseGrids`（`level >= 当前价`
+    的买档数）与 `estCapital`（逐买档累计「档位价 × 每手数量 + 佣金 + 过户费」，
+    佣金取 `max(金额 × fee_pct%, min_fee)`）；已运行 5 分钟单次回测 / 参数高原 /
+    TPE 搜索时优先复用响应的 `buy_levels` / `capital_required`，避免前后端口径漂移；
+  - `lotSizeForCode()` 对齐 `backtest5m` 交易规则：可转债 `11xxxx` / `12xxxx`
+    为 10 张/手，A 股与 ETF 为 100 股/手；`minFeeErosion()` 在
+    `lotCost × fee_pct% < min_fee` 时返回触发门槛金额、实际单边佣金率、
+    含印花税/过户费的双边总成本率与「增手数 / 调宽 k」建议，由
+    `GridPage.tsx` 在 `#grid-summary` 内渲染 `<InlineNotice tone="warn">`。
+  该模块只消费前端展示数据与回测响应，不复制后端建网/撮合逻辑，也不新增 API 或
+  `schema.sql` 变更；锚点见 `tests/frontend/test_grid_summary_math.py` 与
+  `tests/test_web_assets.py::test_grid_summary_geometric_and_min_fee_guard`。
 
 ## 8. 部署
 
