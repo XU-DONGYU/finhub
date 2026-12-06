@@ -33,6 +33,9 @@ EXTRA_KEYS: tuple[str, ...] = (
     "min_fee_surcharge_pct",
     "trade_count",
     "trading_days",
+    "reanchor_count",
+    "reanchor_fees",
+    "reanchor_turnover",
 )
 
 LOWER_IS_BETTER = frozenset({"max_drawdown_pct"})
@@ -158,6 +161,10 @@ def compute_metrics(backtest: dict, capital: float) -> dict:
         "min_fee_surcharge_pct": min_fee_surcharge_pct,
         "trade_count": realized_trades,
         "trading_days": trading_days,
+        # 移网诊断；静态模式为 0 / 0.0 / 0.0，向后兼容旧调用方。
+        "reanchor_count": int(backtest.get("reanchor_count") or 0),
+        "reanchor_fees": float(backtest.get("reanchor_fees") or 0.0),
+        "reanchor_turnover": float(backtest.get("reanchor_turnover") or 0.0),
     }
 
 

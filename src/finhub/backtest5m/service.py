@@ -46,6 +46,10 @@ DEFAULT_RUN_PARAMS: dict[str, Any] = {
     # None 表示按标的代码自动推导（主板 9.9% / 创业板与科创板 19.9% /
     # 北交所 29.9% / 可转债 19.9%）；显式传 0 表示关闭涨跌停判断。
     "price_limit_pct": None,
+    # 移网（滚动再锚定）默认关闭，静态模式结果与旧版本 100% 等价。
+    "reanchor_mode": "none",
+    "reanchor_days": 3,
+    "reanchor_cooldown_days": 5,
 }
 
 DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
@@ -68,6 +72,10 @@ DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
     "n_trials": 24,
     "seed": 42,
     "startup_trials": 8,
+    # 参数高原 / 参数搜索同样支持移网；默认关闭。
+    "reanchor_mode": "none",
+    "reanchor_days": 3,
+    "reanchor_cooldown_days": 5,
 }
 
 DEFAULT_OPTIMIZE_PARAMS: dict[str, Any] = {
@@ -209,6 +217,39 @@ def _optional_number(
     return _number(params, key, 0.0, minimum=minimum, maximum=maximum)
 
 
+_REANCHOR_MODES = frozenset({"none", "breakout"})
+
+
+def _reanchor_params(
+    params: Mapping[str, Any], *, lower: float | None, upper: float | None
+) -> dict[str, Any]:
+    """校验移网模式 / 触发天数 / 冷却天数，并执行与手动区间的互斥规则。"""
+    raw_mode = params.get("reanchor_mode", "none")
+    mode = str(raw_mode if raw_mode is not None else "none").strip().lower()
+    if mode not in _REANCHOR_MODES:
+        raise BacktestError(
+            "移网模式（reanchor_mode）只能是 none（静态单次建网）或 breakout"
+            f"（连续脱离区间滚动再锚定），收到：{raw_mode!r}"
+        )
+    days = _integer(
+        params, "reanchor_days", DEFAULT_RUN_PARAMS["reanchor_days"],
+        minimum=1, maximum=30,
+    )
+    cooldown = _integer(
+        params, "reanchor_cooldown_days", DEFAULT_RUN_PARAMS["reanchor_cooldown_days"],
+        minimum=0, maximum=60,
+    )
+    if mode == "breakout" and (lower is not None or upper is not None):
+        raise BacktestError(
+            "动态移网模式下请留空区间上下限，由 band_mode 滚动重算"
+        )
+    return {
+        "reanchor_mode": mode,
+        "reanchor_days": days,
+        "reanchor_cooldown_days": cooldown,
+    }
+
+
 def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
     lower = _optional_number(params, "lower", minimum=0.001)
     upper = _optional_number(params, "upper", minimum=0.001)
@@ -221,6 +262,7 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
     else:
         capital = _number(params, "capital", DEFAULT_RUN_PARAMS["capital"], minimum=1.0)
     default_max_pos = 0 if (single_lot and params.get("max_positions") is None) else DEFAULT_RUN_PARAMS["max_positions"]
+    reanchor = _reanchor_params(params, lower=lower, upper=upper)
     return {
         "capital": capital,
         "fee": _fee_from(params, DEFAULT_RUN_PARAMS["fee"]),
@@ -243,6 +285,7 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
         "band_mode": str(params.get("band_mode") or "60d_hl").strip().lower(),
         "single_lot": single_lot,
         "auto_base_position": _bool_param(params, "auto_base_position", False),
+        **reanchor,
     }
 
 
@@ -568,6 +611,47 @@ def _apply_resolved_trade_rules(
     config["price_limit_pct"] = float(trade_rules["price_limit_pct"])
 
 
+def _reanchor_grid_params(
+    config: Mapping[str, Any],
+    trade_rules: Mapping[str, Any],
+    *,
+    k: float,
+) -> dict[str, Any]:
+    """构造滚动再锚定时复用原 k / 费率 / 手数 / 区间算法的建网参数。"""
+    return {
+        "k": float(k),
+        "fee_pct": float(config["fee"]),
+        "min_fee": float(config["min_fee"]),
+        "slippage_pct": float(config["slippage_pct"]),
+        "stamp_tax_rate": float(trade_rules["stamp_tax_rate"]),
+        "transfer_fee_pct": float(trade_rules["transfer_fee_pct"]),
+        "tick_size": float(trade_rules["tick_size"]),
+        "lot_size": int(trade_rules["lot_size"]),
+        "single_lot": bool(config.get("single_lot", False)),
+        "auto_capital": False,
+        "band_mode": str(config.get("band_mode", "60d_hl")),
+    }
+
+
+def _reanchor_engine_kwargs(
+    config: Mapping[str, Any],
+    trade_rules: Mapping[str, Any],
+    daily: list[dict],
+    *,
+    k: float,
+) -> dict[str, Any]:
+    """静态模式零参数；``breakout`` 才把日线与建网参数传给引擎。"""
+    if str(config.get("reanchor_mode") or "none") != "breakout":
+        return {}
+    return {
+        "reanchor_mode": "breakout",
+        "reanchor_days": int(config["reanchor_days"]),
+        "reanchor_cooldown_days": int(config["reanchor_cooldown_days"]),
+        "daily_bars": daily,
+        "grid_builder_params": _reanchor_grid_params(config, trade_rules, k=k),
+    }
+
+
 def _resolved_trade_rules_payload(
     code: str,
     trade_rules: Mapping[str, Any],
@@ -870,6 +954,9 @@ def run_single(
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
         t_plus=trade_rules["t_plus"],
         auto_base_from_price=config.get("auto_base_position", False),
+        **_reanchor_engine_kwargs(
+            config, trade_rules, daily, k=float(config["k"])
+        ),
     )
     summary = metrics.compute_metrics(backtest, effective_capital)
     summary.update(
@@ -892,6 +979,11 @@ def run_single(
             "min_fee_surcharge": backtest["min_fee_surcharge"],
             "min_fee_trades": backtest["min_fee_trades"],
             "min_fee_surcharge_pct": backtest["min_fee_surcharge_pct"],
+            # 移网诊断：静态模式恒为 0 / 0.0 / 0.0 / []，向后兼容旧响应。
+            "reanchor_count": backtest["reanchor_count"],
+            "reanchor_fees": backtest["reanchor_fees"],
+            "reanchor_turnover": backtest["reanchor_turnover"],
+            "reanchor_events": backtest["reanchor_events"],
         }
     )
     qs_summary = _quantstats_summary(backtest["equity_curve"])
@@ -933,6 +1025,12 @@ def run_single(
         "price_limit_pct": config["price_limit_pct"],
         "limit_locked_bars": backtest["limit_locked_bars"],
         "limit_locked_days": backtest["limit_locked_days"],
+        "reanchor_mode": config["reanchor_mode"],
+        "reanchor_days": config["reanchor_days"],
+        "reanchor_cooldown_days": config["reanchor_cooldown_days"],
+        "reanchor_count": backtest["reanchor_count"],
+        "reanchor_fees": backtest["reanchor_fees"],
+        "reanchor_turnover": backtest["reanchor_turnover"],
         "lookahead_free": True,
     }
     output_config = {
@@ -1100,6 +1198,7 @@ def _blind_test(
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
         t_plus=trade_rules["t_plus"],
         auto_base_from_price=config.get("auto_base_position", False),
+        **_reanchor_engine_kwargs(config, trade_rules, daily, k=float(locked_k)),
     )
     return {
         "start": blind_days[0],
@@ -1240,6 +1339,9 @@ def run_plateau(
                     record_trades=False,
                     daily_equity_only=True,
                     auto_base_from_price=config.get("auto_base_position", False),
+                    **_reanchor_engine_kwargs(
+                        config, trade_rules, daily, k=float(key[0])
+                    ),
                 )
                 fold_metrics[key] = metrics.compute_metrics(
                     found, float(built["capital"])
@@ -1296,6 +1398,9 @@ def run_plateau(
                         record_trades=False,
                         daily_equity_only=True,
                         auto_base_from_price=config.get("auto_base_position", False),
+                        **_reanchor_engine_kwargs(
+                            config, trade_rules, daily, k=float(k)
+                        ),
                     )
                     fold_metric = metrics.compute_metrics(backtest, float(grid_dict["capital"]))
                     fold_metrics[(k, stop)] = fold_metric
@@ -1365,6 +1470,9 @@ def run_plateau(
             transfer_fee_pct=trade_rules["transfer_fee_pct"],
             t_plus=trade_rules["t_plus"],
             auto_base_from_price=config.get("auto_base_position", False),
+            **_reanchor_engine_kwargs(
+                config, trade_rules, daily, k=float(selected_k)
+            ),
         )
         oos_metric = metrics.compute_metrics(oos_backtest, float(oos_grid["capital"]))
         folds.append(
@@ -1543,6 +1651,19 @@ def run_plateau(
             if config["sampler"] == "tpe" and tpe_evaluated_total > 0
             else None
         ),
+        "reanchor_mode": config["reanchor_mode"],
+        "reanchor_days": config["reanchor_days"],
+        "reanchor_cooldown_days": config["reanchor_cooldown_days"],
+        "reanchor_count": sum(
+            int(fold["oos_metrics"].get("reanchor_count") or 0) for fold in folds
+        ),
+        "reanchor_fees": sum(
+            float(fold["oos_metrics"].get("reanchor_fees") or 0.0) for fold in folds
+        ),
+        "reanchor_turnover": sum(
+            float(fold["oos_metrics"].get("reanchor_turnover") or 0.0)
+            for fold in folds
+        ),
         "lookahead_free": True,
     }
     data_snapshot = {
@@ -1702,6 +1823,9 @@ def run_optimize(
             record_trades=False,
             daily_equity_only=True,
             auto_base_from_price=config.get("auto_base_position", False),
+            **_reanchor_engine_kwargs(
+                config, trade_rules, daily, k=float(k)
+            ),
         )
         found = metrics.compute_metrics(backtest, float(grid_dict["capital"]))
         metric_cache[key] = found
@@ -1764,6 +1888,9 @@ def run_optimize(
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
         t_plus=trade_rules["t_plus"],
         auto_base_from_price=config.get("auto_base_position", False),
+        **_reanchor_engine_kwargs(
+            config, trade_rules, daily, k=float(best_k)
+        ),
     )
     oos_metrics = metrics.compute_metrics(oos_backtest, float(oos_grid["capital"]))
 
@@ -1820,6 +1947,15 @@ def run_optimize(
         "best_is_oos_positive": _metric_number(
             oos_metrics.get(config["primary_metric"])
         ) > 0,
+        "reanchor_mode": config["reanchor_mode"],
+        "reanchor_days": config["reanchor_days"],
+        "reanchor_cooldown_days": config["reanchor_cooldown_days"],
+        "reanchor_count": int(in_metrics.get("reanchor_count") or 0)
+        + int(oos_metrics.get("reanchor_count") or 0),
+        "reanchor_fees": float(in_metrics.get("reanchor_fees") or 0.0)
+        + float(oos_metrics.get("reanchor_fees") or 0.0),
+        "reanchor_turnover": float(in_metrics.get("reanchor_turnover") or 0.0)
+        + float(oos_metrics.get("reanchor_turnover") or 0.0),
         "lookahead_free": True,
     }
     context = {

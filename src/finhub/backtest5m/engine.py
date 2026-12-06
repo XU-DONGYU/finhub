@@ -22,9 +22,14 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left, bisect_right
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 TRADING_DAYS = 243
 STAMP_TAX = 0.0005
+REANCHOR_DAILY_CONTEXT_MIN = 20
+REANCHOR_DAILY_CONTEXT_MAX = 250
+REANCHOR_MODES = frozenset({"none", "breakout"})
 
 
 def commission(amount: float, fee_pct: float, min_fee: float = 0.0) -> float:
@@ -197,6 +202,11 @@ def _empty_backtest() -> dict:
         "limit_locked_days": [],
         "equity_curve": [],
         "trades": [],
+        # 移网（滚动再锚定）诊断；静态模式恒为 0 / []，向后兼容旧调用方。
+        "reanchor_count": 0,
+        "reanchor_fees": 0.0,
+        "reanchor_turnover": 0.0,
+        "reanchor_events": [],
     }
 
 
@@ -233,6 +243,11 @@ def run_backtest(
     record_trades: bool = True,
     daily_equity_only: bool = False,
     auto_base_from_price: bool = False,
+    reanchor_mode: str = "none",
+    reanchor_days: int = 3,
+    reanchor_cooldown_days: int = 5,
+    daily_bars: Sequence[dict] | None = None,
+    grid_builder_params: Mapping[str, Any] | None = None,
 ) -> dict:
     """事件驱动回测。
 
@@ -246,7 +261,11 @@ def run_backtest(
     - ``klines`` 既接受 ``list[dict]``（内部调用 :func:`prepare_bars` 兼容旧调用方），
       也接受 :class:`PreparedBars`。参数高原 / 参数搜索应在窗口级别预编译一次，
       跨全部试验复用，避免重复解包与换日推导；
-    - 返回字段与 ``finhub/core/backtest.py`` 保持一致，并新增 ``trades`` 明细。
+    - 返回字段与 ``finhub/core/backtest.py`` 保持一致，并新增 ``trades`` 明细；
+    - ``reanchor_mode="breakout"`` 时启用滚动再锚定：仅在交易日日末确认价格连续
+      ``reanchor_days`` 个交易日脱离当前网格后，于下一交易日首根可撮合 bar 的
+      开盘前清旧仓、按 ``trigger_day`` 及之前的日线重算新网并重建底仓。
+      默认 ``"none"`` 完全走静态快路径，不执行日线查找或日末计数，保证旧结果等价。
 
     .. versionchanged:: 参数语义明确为「单边（每边）费率」。旧调用方若按
        「双边总费率」传参，需要将费率减半，否则会重复计费一倍。
@@ -268,6 +287,30 @@ def run_backtest(
     levels = tuple(grid.get("levels") or ())
     if capital <= 0 or shares <= 0 or len(levels) < 2:
         return out
+
+    mode = str(reanchor_mode or "none").strip().lower()
+    if mode not in REANCHOR_MODES:
+        raise ValueError(
+            f"移网模式只能是 none（静态单次建网）或 breakout（滚动再锚定），收到：{reanchor_mode!r}"
+        )
+    reanchor_enabled = mode == "breakout"
+    reanchor_days = max(int(reanchor_days), 1)
+    reanchor_cooldown_days = max(int(reanchor_cooldown_days), 0)
+    daily_rows: Sequence[dict] = ()
+    daily_days: list[str] = []
+    if reanchor_enabled:
+        if not daily_bars:
+            raise ValueError("滚动再锚定模式需要 daily_bars 日线序列")
+        if not grid_builder_params:
+            raise ValueError("滚动再锚定模式需要 grid_builder_params 建网参数")
+        # 调用方（service）保证日线按 trading_day 升序；有序时直接复用只读视图，
+        # 不做逐 bar 拷贝。仅对乱序输入做一次性排序兜底。
+        daily_rows = daily_bars
+        daily_days = [_bar_day(bar) for bar in daily_rows]
+        if any(left > right for left, right in zip(daily_days, daily_days[1:])):
+            order = sorted(range(len(daily_rows)), key=lambda index: daily_days[index])
+            daily_rows = [daily_rows[index] for index in order]
+            daily_days = [daily_days[index] for index in order]
 
     slip = max(float(slippage_pct or 0.0), 0.0) / 100.0
     max_positions = int(max_positions or 0)
@@ -312,6 +355,25 @@ def run_backtest(
         if stop_loss_pct and stop_loss_pct > 0
         else None
     )
+
+    # ------------------------------------------------------------------
+    # 滚动再锚定状态机（仅在 reanchor_mode="breakout" 时参与循环）
+    # ------------------------------------------------------------------
+    current_lower = float(grid.get("lower") or levels[0])
+    current_upper = float(grid.get("upper") or levels[-1])
+    reanchor_count = 0
+    reanchor_fees = 0.0
+    reanchor_turnover = 0.0
+    reanchor_events: list[dict] = []
+    pending_reanchor: dict | None = None
+    streak = 0
+    streak_direction: str | None = None
+    last_attempt_day: str | None = None
+    last_reanchor_seq = -(10**9)
+    tracked_day: str | None = None
+    day_seq = -1
+    day_last_valid_close: float | None = None
+    day_has_valid = False
 
     def holding_count() -> int:
         return len(positions) + (1 if base_lot else 0)
@@ -680,6 +742,206 @@ def run_backtest(
                 }
             )
 
+    def finalize_reanchor_day(day_close: float | None, trigger_seq: int) -> None:
+        """日末确认：只用当日最后一根有效 bar 的收盘价累计连续脱离天数。"""
+        nonlocal streak, streak_direction, pending_reanchor
+        if day_close is None or pending_reanchor is not None:
+            return
+        if day_close > current_upper:
+            direction = "up"
+        elif day_close < current_lower:
+            direction = "down"
+        else:
+            streak = 0
+            streak_direction = None
+            return
+        if streak_direction == direction:
+            streak += 1
+        else:
+            streak = 1
+            streak_direction = direction
+        if streak >= reanchor_days and (
+            trigger_seq - last_reanchor_seq
+        ) >= reanchor_cooldown_days:
+            pending_reanchor = {
+                "trigger_day": tracked_day,
+                "direction": direction,
+                "trigger_seq": trigger_seq,
+            }
+
+    def attempt_reanchor(
+        exec_open: float, current_day: str, stamp: str, limit_down_px: float | None
+    ) -> None:
+        """在首根可撮合 bar 开盘前执行一次移网；阻塞时保留 pending 顺延。"""
+        nonlocal pending_reanchor, streak, streak_direction
+        nonlocal last_reanchor_seq, reanchor_count, reanchor_fees, reanchor_turnover
+        nonlocal levels, buyable, shares, gap_frac, stop_price
+        nonlocal current_lower, current_upper
+        nonlocal cash, skipped_buys, buy_count, total_fees, turnover
+        nonlocal rate_commission, min_fee_surcharge, min_fee_trades
+        nonlocal holding_shares, holding_cost, min_sell_level
+
+        info = pending_reanchor
+        if info is None:
+            return
+        # T+1：任一当日买入未解锁仓位都不得强制卖出，顺延到下一交易日。
+        if t_plus_days > 0 and (
+            any(pos["buy_day"] >= current_day for pos in positions.values())
+            or (base_lot is not None and base_lot["buy_day"] >= current_day)
+        ):
+            return
+        # 跌停封死：存在待卖持仓且开盘价已在跌停价，无法成交，顺延。
+        if (positions or base_lot) and limit_down_px is not None and (
+            exec_open <= limit_down_px + 1e-9
+        ):
+            return
+
+        old_lower, old_upper = current_lower, current_upper
+        fees_before = total_fees
+        turnover_before = turnover
+        for idx in sorted(list(positions.keys())):
+            do_sell(idx, exec_open, current_day, stamp, "reanchor_sell")
+        if base_lot is not None:
+            do_sell_base(exec_open, current_day, stamp, "reanchor_sell")
+        fees_delta = total_fees - fees_before
+        turnover_delta = turnover - turnover_before
+
+        trigger_day = str(info["trigger_day"])
+        end = bisect_right(daily_days, trigger_day)
+        context = daily_rows[max(0, end - REANCHOR_DAILY_CONTEXT_MAX):end]
+        skip_reason = ""
+        new_grid: dict | None = None
+        if len(context) < REANCHOR_DAILY_CONTEXT_MIN:
+            skip_reason = (
+                f"触发日 {trigger_day} 之前的日线仅 {len(context)} 根"
+                f"（至少 {REANCHOR_DAILY_CONTEXT_MIN} 根）"
+            )
+        else:
+            from . import grid as grid_module
+
+            params = dict(grid_builder_params or {})
+            params.pop("capital", None)
+            try:
+                new_grid = grid_module.build_grid(
+                    context, capital=cash, **params
+                )
+            except (TypeError, ValueError) as exc:
+                skip_reason = f"新网格构建失败：{exc}"
+            else:
+                if int(new_grid.get("shares_per_grid") or 0) <= 0:
+                    skip_reason = "新网格每格资金不足一手"
+                    new_grid = None
+
+        if new_grid is None:
+            reanchor_events.append(
+                {
+                    "trigger_day": trigger_day,
+                    "exec_day": current_day,
+                    "direction": info["direction"],
+                    "old_lower": old_lower,
+                    "old_upper": old_upper,
+                    "new_lower": None,
+                    "new_upper": None,
+                    "new_anchor": None,
+                    "new_gap_pct": None,
+                    "turnover": turnover_delta,
+                    "fees": fees_delta,
+                    "status": "skipped",
+                    "reason": skip_reason,
+                }
+            )
+            reanchor_fees += fees_delta
+            reanchor_turnover += turnover_delta
+            pending_reanchor = None
+            streak = 0
+            streak_direction = None
+            # 避免同一触发日反复尝试；冷却从本次执行窗口起重新计算。
+            last_reanchor_seq = day_seq
+            return
+
+        levels = tuple(float(level) for level in new_grid["levels"])
+        buyable = levels[:-1]
+        shares = int(new_grid["shares_per_grid"])
+        gap_frac = float(new_grid.get("gap_pct") or 0.0) / 100.0
+        current_lower = float(new_grid.get("lower") or levels[0])
+        current_upper = float(new_grid.get("upper") or levels[-1])
+        stop_price = (
+            levels[0] * (1 - stop_loss_pct / 100.0)
+            if stop_loss_pct and stop_loss_pct > 0
+            else None
+        )
+        base_bought = False
+        if auto_base_from_price and exec_open > 0:
+            for idx, level in enumerate(buyable):
+                if level < exec_open:
+                    continue
+                if max_positions > 0 and holding_count() >= max_positions:
+                    break
+                fill = exec_open * (1 + slip)
+                amount = fill * shares
+                fee, rate_fee, surcharge = _commission_parts(amount, fee_pct, min_fee)
+                xfer = amount * transfer_rate
+                cost = amount + fee + xfer
+                if cost > cash + 1e-9:
+                    skipped_buys += 1
+                    break
+                cash -= cost
+                rate_commission += rate_fee
+                min_fee_surcharge += surcharge
+                if surcharge > 0:
+                    min_fee_trades += 1
+                total_fees += fee + xfer
+                turnover += amount
+                buy_count += 1
+                positions[idx] = {
+                    "price": fill,
+                    "buy_day": current_day,
+                    "shares": shares,
+                    "buy_fee": fee + xfer,
+                }
+                holding_shares += shares
+                holding_cost += fill * shares
+                base_bought = True
+                _record_buy(
+                    idx,
+                    fill,
+                    amount,
+                    fee,
+                    xfer,
+                    current_day,
+                    stamp,
+                    "reanchor_buy",
+                    level,
+                    shares,
+                )
+        refresh_min_sell_level()
+        update_high_water()
+        reanchor_count += 1
+        reanchor_fees += fees_delta
+        reanchor_turnover += turnover_delta
+        last_reanchor_seq = day_seq
+        pending_reanchor = None
+        streak = 0
+        streak_direction = None
+        reanchor_events.append(
+            {
+                "trigger_day": trigger_day,
+                "exec_day": current_day,
+                "direction": info["direction"],
+                "old_lower": old_lower,
+                "old_upper": old_upper,
+                "new_lower": current_lower,
+                "new_upper": current_upper,
+                "new_anchor": float(new_grid.get("anchor_price") or 0.0),
+                "new_gap_pct": float(new_grid.get("gap_pct") or 0.0),
+                "turnover": turnover_delta,
+                "fees": fees_delta,
+                "status": "executed",
+                "reason": "",
+                "base_rebuilt": base_bought,
+            }
+        )
+
     limit_locked_bars = 0
     limit_locked_days: list[str] = []
     final_row = rows[-1]
@@ -687,11 +949,34 @@ def run_backtest(
     for bar_index, (o, c, h, low, volume, current_day, stamp) in enumerate(rows):
         day_prev_close = prepared.prev_day_close[bar_index]
 
+        if reanchor_enabled and current_day != tracked_day:
+            # 在下一交易日首根 bar 前结算上一交易日：严格使用日末已落定的收盘价，
+            # 不使用当日盘中/未来信息；静态模式不进入该分支。
+            if tracked_day is not None:
+                finalize_reanchor_day(
+                    day_last_valid_close if day_has_valid else None, day_seq
+                )
+            tracked_day = current_day
+            day_seq += 1
+            day_last_valid_close = None
+            day_has_valid = False
+
         # 停牌/无成交 bar：只记录权益，不撮合。volume 缺失（历史调用方）保持兼容。
         if volume is not None and float(volume) <= 0:
+            if (
+                reanchor_enabled
+                and pending_reanchor is not None
+                and last_attempt_day != current_day
+            ):
+                # 当日首根 bar 即停牌：不在这根 bar 上撮合移网，顺延到下一交易日。
+                last_attempt_day = current_day
             record_bar(c, current_day, stamp)
             prev_close = c
             continue
+
+        if reanchor_enabled:
+            day_last_valid_close = c
+            day_has_valid = True
 
         # 涨跌停一字板：相对前一交易日收盘已到阈值且整根 bar 无振幅 → 无法撮合
         if limit_pct > 0 and day_prev_close and day_prev_close > 0:
@@ -701,6 +986,13 @@ def run_backtest(
                 limit_locked_bars += 1
                 if current_day not in limit_locked_days:
                     limit_locked_days.append(current_day)
+                if (
+                    reanchor_enabled
+                    and pending_reanchor is not None
+                    and last_attempt_day != current_day
+                ):
+                    # 一字板锁死无法按开盘价清旧建新，顺延到下一交易日。
+                    last_attempt_day = current_day
                 record_bar(c, current_day, stamp)
                 prev_close = c
                 continue
@@ -713,6 +1005,7 @@ def run_backtest(
         )
 
         if trading_stopped:
+            pending_reanchor = None
             if (positions or base_lot) and (limit_down_px is None or o > limit_down_px + 1e-9):
                 liquidate(o, current_day, stamp, "stop_liquidation")
             record_bar(c, current_day, stamp)
@@ -721,6 +1014,8 @@ def run_backtest(
 
         # 开盘即跌破止损线：若未封死跌停则按开盘价清仓；封死跌停则标记停牌/止损待后续开板清仓
         if stop_price is not None and o <= stop_price:
+            # 破网止损优先级高于移网：止损触发后不再重锚定。
+            pending_reanchor = None
             if limit_down_px is None or o > limit_down_px + 1e-9:
                 liquidate(o, current_day, stamp, "stop")
             trading_stopped = True
@@ -730,6 +1025,15 @@ def run_backtest(
             record_bar(c, current_day, stamp)
             prev_close = c
             continue
+
+        if (
+            reanchor_enabled
+            and pending_reanchor is not None
+            and last_attempt_day != current_day
+        ):
+            # 次一交易日首根可撮合 bar 的开盘前执行；阻塞时保留 pending 顺延。
+            last_attempt_day = current_day
+            attempt_reanchor(o, current_day, stamp, limit_down_px)
 
         # 开盘时，已持有仓位的卖价若已低于开盘价（含 T+1 解锁与跳空），立即按开盘价卖出。
         # min_sell_level 剪枝：开盘价未达到任一在持格的目标价时，无需遍历持仓字典。
@@ -879,6 +1183,10 @@ def run_backtest(
             "limit_locked_days": limit_locked_days,
             "equity_curve": equity_curve,
             "trades": trades,
+            "reanchor_count": reanchor_count,
+            "reanchor_fees": reanchor_fees,
+            "reanchor_turnover": reanchor_turnover,
+            "reanchor_events": reanchor_events,
         }
     )
     return out

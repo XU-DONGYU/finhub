@@ -192,6 +192,9 @@ curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
 | `stamp_tax_pct` / `transfer_fee_pct` | `0 ~ 1` | 卖出印花税 / **每边**过户费百分比（买入、卖出各计一次）；`null` 用标的默认（沪深股票过户费**每边** `0.001%`，ETF/可转债 `0`） |
 | `lower` / `upper` | `>= 0.001` | 可选网格上下限；覆盖股票 0.01、ETF/可转债 0.001 的最小变动单位，`0.0005` 会被拒绝 |
 | `start` / `end` | `YYYY-MM-DD` | 可选，`start <= end` 由 service 再校验 |
+| `reanchor_mode` | `none` / `breakout` | 可选，默认 `none`（静态单次建网）；`breakout` 开启滚动再锚定。非法值返回中文 400 |
+| `reanchor_days` | `1 ~ 30` | 连续脱离当前区间多少个交易日触发移网，默认 `3` |
+| `reanchor_cooldown_days` | `0 ~ 60` | 两次移网之间的最小冷却交易日，默认 `5`；`0` 表示不设冷却 |
 
 响应中的 `context.price_limit_pct` 与 `config.price_limit_pct` 始终是解析后的有效阈值
 （显式值原样保留，未指定时为按标的推导的板块默认值），便于前端与审计确认本次回测口径。
@@ -207,6 +210,26 @@ curl 'http://127.0.0.1:8200/api/v1/backtest5m/trade-rules?code=300750'
 `resolved.price_limit_pct`、`config.price_limit_pct`、`context.price_limit_pct`
 三者必须同值；显式 `price_limit_pct=5.0` 时 `price_limit_source="explicit"`。
 该字段不改变已有 `context` / `config` 契约，新增字段按向后兼容处理。
+
+动态移网（`reanchor_mode="breakout"`）与手动 `lower` / `upper` **互斥**：同时传入时
+service 直接返回 400「动态移网模式下请留空区间上下限，由 band_mode 滚动重算」。
+触发与执行口径：仅在交易日日末用最后有效 bar 收盘价累计连续脱离天数，达到
+`reanchor_days` 且满足 `reanchor_cooldown_days` 后，在**次一交易日首根可撮合 bar
+开盘前**执行；日线上下文严格为 `trading_day <= trigger_day`。停牌、一字板、
+跌停封死或 T+1 未解锁时保留 pending 顺延。`/run`、`/plateau`、`/optimize`
+与 `/report` 共用同一参数契约与同一引擎实现。
+
+`/run` 的 `summary` 与 `context` 新增向后兼容诊断字段：
+`reanchor_count`（移网次数）、`reanchor_fees`（移网买卖总费用）、
+`reanchor_turnover`（移网换手成交额）、`reanchor_events`（事件列表，含
+`trigger_day` / `exec_day` / `direction` / `old_lower` / `old_upper` /
+`new_lower` / `new_upper` / `new_anchor` / `new_gap_pct` / `turnover` /
+`fees` / `status`）。静态模式分别为 `0 / 0.0 / 0.0 / []`。
+`/plateau` 与 `/optimize` 的 `config` 回显同一组参数，窗口指标中的
+`reanchor_count` / `reanchor_fees` / `reanchor_turnover` 由
+`metrics.compute_metrics` 透传；两者的 `summary` 还分别聚合样本外 /
+样本内外移网次数与换手成本，便于横向比较。HTML 绩效报告新增「移网模式」与
+「移网次数」摘要。
 
 `/backtest5m/plateau` 与 `/backtest5m/optimize` 额外约束：`k_start`/`k_end >= 0.05`、
 `k_step >= 0.001`、`stop_losses` 每项 `0 ~ 50` 且至少 1 项、`window_days 20 ~ 1000`、

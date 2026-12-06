@@ -538,6 +538,10 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 一字板 / 滑点 / 止损 | `tests/test_backtest5m_rules.py`（PRD 逐条映射见 `API_SPEC.md`） |
 | 引擎 `PreparedBars` 与旧 `list[dict]` 逐字段等价，且与 Issue #133 前旧实现黄金快照逐笔一致 | `tests/test_backtest5m_equivalence.py::test_prepared_bars_matches_list_input_exactly`、`::test_engine_matches_legacy_snapshot` |
 | 热循环函数调用数相对基线下降 ≥2.5x，峰值内存增量 ≤20MB | `tests/test_backtest5m_performance.py::test_hot_loop_call_count_and_memory_budget` |
+| 移网仅在连续 N 个交易日脱离区间后、用触发日及之前日线于次日开盘前重算（零未来函数） | `tests/test_backtest5m_reanchor.py::test_reanchor_triggers_after_n_days_without_lookahead` |
+| 移网换手计入全部费用、遵守 T+1 并保持权益恒等式 | `tests/test_backtest5m_reanchor.py::test_reanchor_respects_costs_t_plus_and_equity_invariant` |
+| `/run` 移网参数中文 400 与 `reanchor_*` 诊断字段 | `tests/test_backtest5m_router.py::test_run_reanchor_params_validation_and_diagnostics` |
+| 前端移网控件、换手成本展示与离线构建产物 | `tests/test_web_assets.py::test_backtest_page_reanchor_controls` |
 | 参数高原 / 参数搜索窗口级预编译复用，结果组装零重复 `adjustflag_for` DB IO | `tests/test_backtest5m_prepared_service.py::test_plateau_precompiles_once_per_window_and_reuses_across_trials`、`::test_optimize_precompiles_in_sample_and_oos_once`、`::test_load_series_returns_adjustflags_without_extra_connection` |
 | §9.1 自身每条锚点都可解析到真实测试函数 | `tests/test_docs_evidence.py::test_architecture_evidence_ids_exist` |
 | 文档（technical/product/pm prompt）引用的测试文件与函数均真实存在 | `tests/test_docs_evidence.py::test_all_doc_test_references_exist` |

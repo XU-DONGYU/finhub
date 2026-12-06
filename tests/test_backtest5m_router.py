@@ -299,3 +299,70 @@ def test_report_endpoint_writes_html_and_downloads(client, tmp_path):
         client.get("/api/v1/backtest5m/report/..%2F..%2Fetc.html").status_code
         in {400, 404}
     )
+
+
+def test_run_reanchor_params_validation_and_diagnostics(client):
+    """移网参数校验（中文 400）与响应诊断字段（Issue #155 AC4）。"""
+    ok = client.post(
+        "/api/v1/backtest5m/run",
+        json={
+            "code": "600000",
+            "reanchor_mode": "breakout",
+            "reanchor_days": 2,
+            "reanchor_cooldown_days": 0,
+        },
+    )
+    assert ok.status_code == 200
+    payload = ok.json()["data"]
+    assert payload["config"]["reanchor_mode"] == "breakout"
+    assert payload["config"]["reanchor_days"] == 2
+    assert payload["config"]["reanchor_cooldown_days"] == 0
+    assert payload["context"]["reanchor_mode"] == "breakout"
+    for key in (
+        "reanchor_count",
+        "reanchor_fees",
+        "reanchor_turnover",
+        "reanchor_events",
+    ):
+        assert key in payload["summary"], f"summary 缺少移网诊断字段 {key}"
+    assert isinstance(payload["summary"]["reanchor_events"], list)
+
+    invalid_mode = client.post(
+        "/api/v1/backtest5m/run",
+        json={"code": "600000", "reanchor_mode": "momentum"},
+    )
+    assert invalid_mode.status_code == 400
+    assert "移网模式" in invalid_mode.json()["detail"]
+
+    manual_band = client.post(
+        "/api/v1/backtest5m/run",
+        json={
+            "code": "600000",
+            "reanchor_mode": "breakout",
+            "lower": 9.0,
+            "upper": 12.0,
+        },
+    )
+    assert manual_band.status_code == 400
+    assert "请留空区间上下限" in manual_band.json()["detail"]
+
+    bad_days = client.post(
+        "/api/v1/backtest5m/run",
+        json={"code": "600000", "reanchor_mode": "breakout", "reanchor_days": 0},
+    )
+    # 该测试使用裸 FastAPI，Pydantic 边界返回 422；生产 create_app 的
+    # RequestValidationError 处理器会统一映射为中文 400（见 API_SPEC §5）。
+    assert bad_days.status_code in {400, 422}
+    if bad_days.status_code == 422:
+        assert any(
+            "reanchor_days" in str(item.get("loc"))
+            for item in bad_days.json()["detail"]
+        )
+
+    static = client.post("/api/v1/backtest5m/run", json={"code": "600000"})
+    assert static.status_code == 200
+    static_summary = static.json()["data"]["summary"]
+    assert static_summary["reanchor_count"] == 0
+    assert static_summary["reanchor_fees"] == 0.0
+    assert static_summary["reanchor_turnover"] == 0.0
+    assert static_summary["reanchor_events"] == []
