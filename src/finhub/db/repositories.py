@@ -148,6 +148,52 @@ class InstrumentRepository:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def upsert_stock_caps(self, rows: Iterable[dict[str, Any]]) -> int:
+        """批量写入或更新股票总股本与参考市值（元/股）。"""
+        payload = list(rows)
+        if not payload:
+            return 0
+        now = now_iso()
+        with self.db.write() as conn:
+            conn.executemany(
+                """
+                INSERT INTO stock_cap(
+                    instrument_id, total_shares, total_mv, float_mv,
+                    ref_price, as_of, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(instrument_id) DO UPDATE SET
+                    total_shares=COALESCE(excluded.total_shares, stock_cap.total_shares),
+                    total_mv=COALESCE(excluded.total_mv, stock_cap.total_mv),
+                    float_mv=COALESCE(excluded.float_mv, stock_cap.float_mv),
+                    ref_price=COALESCE(excluded.ref_price, stock_cap.ref_price),
+                    as_of=COALESCE(excluded.as_of, stock_cap.as_of),
+                    source=excluded.source,
+                    updated_at=excluded.updated_at
+                """,
+                [
+                    (
+                        int(r["instrument_id"]),
+                        r.get("total_shares"),
+                        r.get("total_mv"),
+                        r.get("float_mv"),
+                        r.get("ref_price"),
+                        r.get("as_of"),
+                        str(r.get("source") or "tencent"),
+                        now,
+                    )
+                    for r in payload
+                ],
+            )
+        return len(payload)
+
+    def load_stock_caps(self) -> dict[int, dict[str, Any]]:
+        """读取全市场股票总股本与最新市值快照，按 instrument_id 索引。"""
+        with self.db.read() as conn:
+            rows = conn.execute(
+                "SELECT instrument_id, total_shares, total_mv, float_mv, ref_price, as_of FROM stock_cap"
+            ).fetchall()
+            return {int(r["instrument_id"]): dict(r) for r in rows}
+
     def count_by_asset(self) -> dict[str, int]:
         with self.db.read() as conn:
             return {r["asset"]: int(r["n"]) for r in conn.execute(

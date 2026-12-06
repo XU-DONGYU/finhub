@@ -41,6 +41,9 @@ interface ComparePayload {
   readonly max_date?: string | null;
   readonly default_group_by?: 'board' | 'sector';
   readonly sector_coverage_pct?: number;
+  readonly cap_coverage_pct?: number;
+  readonly area_metric?: 'market_cap' | 'amount';
+  readonly cap_syncing?: boolean;
   readonly presets?: readonly ComparePreset[];
   readonly summary?: {
     readonly total_active: number;
@@ -112,6 +115,10 @@ export function ComparePage() {
     queryKey: ['market-compare', queryWindow.start || '', queryWindow.end || ''],
     queryFn: ({ signal }) => api.compare(queryWindow, { signal }),
     staleTime: 60_000,
+    refetchInterval: (query) => {
+      const p = (query.state.data?.data || null) as ComparePayload | null;
+      return p?.cap_syncing ? 4000 : false;
+    },
   });
 
   const payload = (compareQuery.data?.data || null) as ComparePayload | null;
@@ -368,7 +375,7 @@ export function ComparePage() {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-ink">区间复盘 · 全市场涨跌分布</h1>
           <p className="mt-1 text-xs text-ink-2">
-            对比任意两个交易日之间本地 A 股（前复权 qfq）涨跌幅，矩形面积映射末日成交额，红涨绿跌。
+            对比任意两个交易日之间本地 A 股（前复权 qfq）涨跌幅，矩形面积映射结束日总市值，红涨绿跌。
           </p>
         </div>
         {payload?.has_data && payload.effective_from && payload.effective_to && (
@@ -551,8 +558,10 @@ export function ComparePage() {
                             {inOthers && <Badge label="其他汇总内" tone="warn" />}
                           </div>
                           <div className="mt-0.5 font-mono text-[11px] text-ink-3">
-                            {it.start_close.toFixed(2)} → {it.end_close.toFixed(2)} · 末日成交{' '}
-                            {it.end_amount > 0 ? `${yi(it.end_amount, 2)}亿` : '--'}
+                            {it.start_close.toFixed(2)} → {it.end_close.toFixed(2)} ·{' '}
+                            {it.end_market_cap && it.end_market_cap > 0
+                              ? `市值 ${yi(it.end_market_cap, 2)}亿`
+                              : `成交 ${it.end_amount > 0 ? `${yi(it.end_amount, 2)}亿` : '--'}`}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -641,14 +650,18 @@ export function ComparePage() {
             }
             subtitle={
               selectedGroup
-                ? `共 ${selectedGroup.count} 只：已展示末日成交额前 30%${
+                ? `共 ${selectedGroup.count} 只：已展示${
+                    selectedGroup.areaMetric === 'market_cap' ? '结束日市值' : '末日成交额'
+                  }前 30%${
                     selectedGroup.otherNode ? '（单屏上限 120 只）' : ''
                   }（${selectedGroup.visibleItems.length} 只）${
                     selectedGroup.otherNode
                       ? `，其余 ${selectedGroup.otherNode.count} 只折叠为「其他」`
                       : ''
                   }`
-                : `点击任意${activeGroupBy === 'sector' ? '行业' : '板块'}矩形下钻；下钻后展示成交额前 30% 个股（单屏上限 120 只），其余折叠为「其他」汇总块`
+                : `点击任意${activeGroupBy === 'sector' ? '行业' : '板块'}矩形下钻；下钻后展示${
+                    payload.area_metric === 'amount' ? '末日成交额' : '结束日市值'
+                  }前 30% 个股（单屏上限 120 只），其余折叠为「其他」汇总块`
             }
             actions={
               selectedGroup ? (
@@ -673,7 +686,8 @@ export function ComparePage() {
                 </div>
               ) : (
                 <span className="text-[11px] font-mono text-ink-3">
-                  行业覆盖率 {payload.sector_coverage_pct?.toFixed(1) ?? '0.0'}%
+                  行业覆盖率 {payload.sector_coverage_pct?.toFixed(1) ?? '0.0'}% · 市值覆盖{' '}
+                  {payload.cap_coverage_pct?.toFixed(1) ?? '0.0'}%
                 </span>
               )
             }
@@ -803,7 +817,11 @@ export function ComparePage() {
         }
         subtitle={
           drawerGroup?.otherNode
-            ? `区间加权涨跌 ${signedPct(drawerGroup.otherNode.returnPct, 2)} · 末日成交额合计 ${yi(drawerGroup.otherNode.totalAmount, 2)} 亿`
+            ? `区间加权涨跌 ${signedPct(drawerGroup.otherNode.returnPct, 2)} · ${
+                drawerGroup.areaMetric === 'market_cap' && drawerGroup.otherNode.totalMarketCap > 0
+                  ? `结束日总市值合计 ${yi(drawerGroup.otherNode.totalMarketCap, 2)} 亿`
+                  : `末日成交额合计 ${yi(drawerGroup.otherNode.totalAmount, 2)} 亿`
+              }`
             : undefined
         }
       >
@@ -824,8 +842,10 @@ export function ComparePage() {
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-ink-3">
                     {it.start_date} ({it.start_close.toFixed(2)}) → {it.end_date} (
-                    {it.end_close.toFixed(2)}) · 成交{' '}
-                    {it.end_amount > 0 ? `${yi(it.end_amount, 2)}亿` : '--'}
+                    {it.end_close.toFixed(2)}) ·{' '}
+                    {it.end_market_cap && it.end_market_cap > 0
+                      ? `市值 ${yi(it.end_market_cap, 2)}亿`
+                      : `成交 ${it.end_amount > 0 ? `${yi(it.end_amount, 2)}亿` : '--'}`}
                   </div>
                 </div>
                 <div className="flex items-center gap-2.5 shrink-0">

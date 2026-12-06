@@ -7,6 +7,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
+import threading
+import time
 
 from ..api.deps import Repos, get_cache, get_registry
 from ..core.market_compare import (
@@ -186,6 +189,41 @@ def market_overview() -> dict:
 _COMPARE_DATES_CACHE = TTLCache(maxsize=8)
 _COMPARE_CACHE = TTLCache(maxsize=16)
 _COMPARE_JSON_CACHE = TTLCache(maxsize=16)
+_CAP_BACKFILL_LOCK = threading.Lock()
+_CAP_BACKFILL_RUNNING = False
+_CAP_BACKFILL_LAST_TS = 0.0
+
+
+def _trigger_stock_cap_backfill_async(repos: Repos) -> bool:
+    """在本地 stock_cap 缺失时触发一次后台异步补全，避免阻塞首屏请求。"""
+    global _CAP_BACKFILL_RUNNING, _CAP_BACKFILL_LAST_TS
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("FINHUB_AUTO_BACKFILL_CAP", "1") == "0":
+        return False
+
+    now = time.monotonic()
+    with _CAP_BACKFILL_LOCK:
+        if _CAP_BACKFILL_RUNNING:
+            return True
+        if _CAP_BACKFILL_LAST_TS and (now - _CAP_BACKFILL_LAST_TS) < 600.0:
+            return False
+        _CAP_BACKFILL_RUNNING = True
+        _CAP_BACKFILL_LAST_TS = now
+
+    def _worker() -> None:
+        global _CAP_BACKFILL_RUNNING
+        try:
+            from .sync import sync_stock_caps
+
+            sync_stock_caps(repos.bar.db, repos)
+        except Exception:  # noqa: BLE001
+            log.warning("background sync_stock_caps failed", exc_info=True)
+        finally:
+            with _CAP_BACKFILL_LOCK:
+                _CAP_BACKFILL_RUNNING = False
+
+    thread = threading.Thread(target=_worker, name="finhub-cap-backfill", daemon=True)
+    thread.start()
+    return True
 
 
 def invalidate_compare_cache() -> None:
@@ -253,6 +291,51 @@ def _is_newly_listed(inst: dict, effective_from: str) -> bool:
     return len(listing_raw) == 10 and listing_raw > effective_from
 
 
+def _compare_payload_ttl(data: dict) -> float:
+    return 5.0 if data.get("cap_syncing") else 300.0
+
+
+def _build_compare_payload(repos: Repos, trading_dates: list[str], window: dict) -> dict:
+    instruments = repos.instrument.list_stocks_for_compare()
+    eff_from = window["effective_from"]
+    eligible_ids = {
+        int(inst["id"])
+        for inst in instruments
+        if not _is_newly_listed(inst, eff_from)
+    }
+    start_bars = repos.bar.snapshot_at_date(
+        window["from_candidates"],
+        adjust="qfq",
+        active_ids=eligible_ids,
+    )
+    end_bars = repos.bar.snapshot_at_date(
+        window["to_candidates"],
+        adjust="qfq",
+        active_ids=eligible_ids,
+    )
+    stock_caps = repos.instrument.load_stock_caps()
+    res = compute_market_compare(
+        instruments,
+        start_bars,
+        end_bars,
+        effective_from=eff_from,
+        effective_to=window["effective_to"],
+        requested_start=window["requested_start"],
+        requested_end=window["requested_end"],
+        min_date=window["min_date"],
+        max_date=window["max_date"],
+        trading_dates=trading_dates,
+        stock_caps=stock_caps,
+    )
+    if res["summary"]["matched_count"] > 0 and res.get("cap_coverage_pct", 0.0) < 50.0:
+        if _trigger_stock_cap_backfill_async(repos):
+            res["cap_syncing"] = True
+            res["warnings"].append(
+                "正在后台同步全市场总市值数据，当前暂以末日成交额近似面积，数秒后将自动刷新为结束日市值"
+            )
+    return res
+
+
 def compare_market(
     repos: Repos,
     *,
@@ -264,38 +347,12 @@ def compare_market(
     if window is None or cache_key is None:
         return _empty_compare_payload(trading_dates, start=start, end=end)
 
-    def _build() -> dict:
-        instruments = repos.instrument.list_stocks_for_compare()
-        eff_from = window["effective_from"]
-        eligible_ids = {
-            int(inst["id"])
-            for inst in instruments
-            if not _is_newly_listed(inst, eff_from)
-        }
-        start_bars = repos.bar.snapshot_at_date(
-            window["from_candidates"],
-            adjust="qfq",
-            active_ids=eligible_ids,
-        )
-        end_bars = repos.bar.snapshot_at_date(
-            window["to_candidates"],
-            adjust="qfq",
-            active_ids=eligible_ids,
-        )
-        return compute_market_compare(
-            instruments,
-            start_bars,
-            end_bars,
-            effective_from=eff_from,
-            effective_to=window["effective_to"],
-            requested_start=window["requested_start"],
-            requested_end=window["requested_end"],
-            min_date=window["min_date"],
-            max_date=window["max_date"],
-            trading_dates=trading_dates,
-        )
-
-    return _COMPARE_CACHE.get_or_set(cache_key, 300, _build)
+    cached = _COMPARE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    data = _build_compare_payload(repos, trading_dates, window)
+    _COMPARE_CACHE.set(cache_key, data, _compare_payload_ttl(data))
+    return data
 
 
 def _encode_compare_envelope(data: dict) -> bytes:
@@ -322,8 +379,10 @@ def compare_market_json_bytes(
     trading_dates, window, cache_key = _compare_window_and_key(repos, start=start, end=end)
     if window is None or cache_key is None:
         return _encode_compare_envelope(_empty_compare_payload(trading_dates, start=start, end=end))
-    return _COMPARE_JSON_CACHE.get_or_set(
-        cache_key,
-        300,
-        lambda: _encode_compare_envelope(compare_market(repos, start=start, end=end)),
-    )
+    cached = _COMPARE_JSON_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    data = compare_market(repos, start=start, end=end)
+    encoded = _encode_compare_envelope(data)
+    _COMPARE_JSON_CACHE.set(cache_key, encoded, _compare_payload_ttl(data))
+    return encoded

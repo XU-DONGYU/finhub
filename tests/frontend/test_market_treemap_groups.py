@@ -118,3 +118,15 @@ def test_build_treemap_groups_folds_30_70_and_excludes_st():
     assert filtered[0]["key"] == "chinext"
     assert filtered[0]["count"] == 2
     assert out["empty"] == []
+
+
+def test_build_treemap_groups_prefers_end_market_cap_when_available():
+    items = _items()
+    # 故意让小成交额的 600005 拥有最大结束日市值
+    for idx, it in enumerate(items):
+        it["end_market_cap"] = 1e12 if idx == 5 else 1e9
+    out = _run_node(items)
+    main = next(g for g in out["all"] if g["key"] == "main")
+    assert main["areaMetric"] == "market_cap"
+    assert main["visibleItems"][0]["code"] == "600005"
+    assert main["totalMarketCap"] > 0

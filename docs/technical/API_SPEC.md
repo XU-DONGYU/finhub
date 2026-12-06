@@ -42,7 +42,7 @@ HTTP 400 + `INVALID_ARGUMENT`：
 | GET | `/health` | 存活、DB、最近任务 |
 | GET | `/csrf` | 签发写操作 CSRF token（页面也会注入 meta） |
 | GET | `/overview` | 首页聚合 |
-| GET | `/compare?start=&end=` | 全市场双时点区间涨跌对比（`qfq` 前复权；省略起止日期默认近 20 个股票交易日；非交易日向前对齐，停牌回溯上限 15 个交易日；依托 `idx_bar_date_adj_cov` 覆盖索引、跳跃扫描日历与预序列化 JSON 缓存加速）。空库返回 `has_data: false`，但仍保留 11 档全零 `buckets`、零值 `summary` 与空 `items`/`presets`。`start==end` 单日窗口、非法日期格式、起止倒挂、早于本地起始日或结束日不足两个交易日均返回 400 `INVALID_ARGUMENT` |
+| GET | `/compare?start=&end=` | 全市场双时点区间涨跌对比（`qfq` 前复权；省略起止日期默认近 20 个股票交易日；非交易日向前对齐，停牌回溯上限 15 个交易日；结合 `stock_cap` 股本快照计算 `end_market_cap` 映射 Treemap 面积；依托 `idx_bar_date_adj_cov` 覆盖索引、跳跃扫描日历与预序列化 JSON 缓存加速）。空库返回 `has_data: false`，但仍保留 11 档全零 `buckets`、零值 `summary` 与空 `items`/`presets`。`start==end` 单日窗口、非法日期格式、起止倒挂、早于本地起始日或结束日不足两个交易日均返回 400 `INVALID_ARGUMENT` |
 | GET | `/market/quote?code=&asset=` | 实时快照（腾讯优先，fuyao/iFinD 降级） |
 | GET | `/market/bars?code=&days=&asset=` | 日 K（本地 DB） |
 | GET | `/ops/notify/preview` | 周报预览；`digest.screen_has_run` 与 `/health.last_screen_run` 同口径（空库为 false，此时正文写「尚未执行筛选」）；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK` |
@@ -343,7 +343,7 @@ quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤�
 | GET | `/track/etf/signals` | `limit=60` |
 | GET | `/track/dragon-tiger` | `date`、`board_type=all|org|hot_money` |
 
-`/track/main-force` 返回四大主力定义（`definitions`：`national_team` / `bank_insurer` / `institution` / `hot_money`）、当日流向汇总（`forces`）、累计趋势与沪深300基准（`series`）、统一线索流（`clues`）以及归因后的 `etf_items` / `dragon_items`。
+`/track/main-force` 返回四大主力定义（`definitions`：`national_team` / `bank_insurer` / `institution` / `hot_money`）、流向汇总（`forces`，同时包含所选交易日单日指标与随 `days`/`date` 变动的滚动窗口累计 `window_net_amount` / `window_etf_amount` / `window_dt_amount` / `window_active_count` / `window_status_tag`）、累计趋势与沪深300基准（`series`）、截至所选交易日的统一线索流（`clues`）以及归因后的 `etf_items` / `dragon_items`。
 
 空态契约（与 `/screener/items` 的 `has_run=false` 同口径）：
 
