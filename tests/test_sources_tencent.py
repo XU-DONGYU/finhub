@@ -167,6 +167,26 @@ def test_parse_kline_payload_falls_back_to_day_and_handles_missing_node():
     assert parse_kline_payload({"data": {"sh600000": {"qfqday": []}}}, "sh600000") == []
 
 
+def test_star_688_689_uses_1_share_unit_in_quote_and_kline():
+    star_quote = quote_line("sh688981", code="688981", name="中芯国际", volume_lots=58_225_089)
+    cdr_quote = quote_line("sh689009", code="689009", name="九号公司", volume_lots=11_866_512)
+    quotes = parse_quote_text(star_quote + "\n" + cdr_quote)
+    assert quotes[0].volume == pytest.approx(58_225_089)
+    assert quotes[0].bid[0][1] == pytest.approx(901)
+    assert quotes[1].volume == pytest.approx(11_866_512)
+
+    star_bars = parse_kline_payload(
+        _kline_payload("sh688981", [["2026-12-04", "132.50", "129.25", "132.51", "127.01", "58225089"]]),
+        "sh688981",
+    )
+    cdr_bars = parse_kline_payload(
+        _kline_payload("sh689009", [["2026-12-04", "30.00", "30.32", "30.50", "29.90", "11866512"]]),
+        "sh689009",
+    )
+    assert star_bars[0].volume == pytest.approx(58_225_089)
+    assert cdr_bars[0].volume == pytest.approx(11_866_512)
+
+
 def test_source_quotes_batches_and_keeps_request_order():
     http = FakeHttp(texts=[
         quote_line("sh600000") + "\n" + quote_line("sz000001", code="000001"),

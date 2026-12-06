@@ -130,3 +130,46 @@ def test_build_treemap_groups_prefers_end_market_cap_when_available():
     assert main["areaMetric"] == "market_cap"
     assert main["visibleItems"][0]["code"] == "600005"
     assert main["totalMarketCap"] > 0
+
+
+def test_build_treemap_groups_uses_start_market_cap_for_return_weighting():
+    items = [
+        {
+            "code": "689009",
+            "name": "九号公司",
+            "board": "star",
+            "board_label": "科创板",
+            "sector": "智能出行",
+            "is_st": False,
+            "start_date": "2026-01-05",
+            "end_date": "2026-01-15",
+            "start_close": 10.0,
+            "end_close": 20.0,
+            "return_pct": 100.0,
+            "end_amount": 20000.0,
+            "start_market_cap": 100e8,
+            "end_market_cap": 200e8,
+            "is_fallback": False,
+        },
+        {
+            "code": "688001",
+            "name": "华兴源创",
+            "board": "star",
+            "board_label": "科创板",
+            "sector": "智能出行",
+            "is_st": False,
+            "start_date": "2026-01-05",
+            "end_date": "2026-01-15",
+            "start_close": 10.0,
+            "end_close": 5.0,
+            "return_pct": -50.0,
+            "end_amount": 5000.0,
+            "start_market_cap": 100e8,
+            "end_market_cap": 50e8,
+            "is_fallback": False,
+        },
+    ]
+    out = _run_node(items)
+    star = next(g for g in out["all"] if g["key"] == "star")
+    assert star["totalMarketCap"] == 250e8
+    assert star["avgReturnPct"] == 25.0

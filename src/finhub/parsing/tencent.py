@@ -17,6 +17,18 @@ _TS_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$")
 _LOT_SIZE = 100  # 1 手 = 100 股
 
 
+def _lot_size_for_code(code_or_symbol: str) -> int:
+    """科创板（688/689）在腾讯接口中成交量单位直接为「股」，其余 A 股/ETF 为「手」。"""
+    raw = (code_or_symbol or "").strip().lower()
+    for prefix in ("sh", "sz", "bj"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix) :]
+            break
+    if raw.startswith(("688", "689")):
+        return 1
+    return _LOT_SIZE
+
+
 def _to_float(parts: list[str], index: int, default: float = 0.0) -> float:
     try:
         raw = parts[index]
@@ -67,11 +79,12 @@ def parse_quote_text(text: str, *, source: str = "tencent") -> list[Quote]:
         code = (parts[2] or symbol.lstrip("abcdefghijklmnopqrstuvwxyz").upper() or symbol).strip()
         if not code:
             continue
+        lot_size = _lot_size_for_code(code)
         bid = tuple(
-            (_to_float(parts, 9 + i * 2), _to_float(parts, 10 + i * 2) * _LOT_SIZE) for i in range(5)
+            (_to_float(parts, 9 + i * 2), _to_float(parts, 10 + i * 2) * lot_size) for i in range(5)
         )
         ask = tuple(
-            (_to_float(parts, 19 + i * 2), _to_float(parts, 20 + i * 2) * _LOT_SIZE) for i in range(5)
+            (_to_float(parts, 19 + i * 2), _to_float(parts, 20 + i * 2) * lot_size) for i in range(5)
         )
         total_mv = _to_float(parts, 45) * 1e8
         float_mv = _to_float(parts, 44) * 1e8
@@ -86,7 +99,7 @@ def parse_quote_text(text: str, *, source: str = "tencent") -> list[Quote]:
                 low=_to_float(parts, 34),
                 change=_to_float(parts, 31),
                 change_pct=_to_float(parts, 32),
-                volume=_to_float(parts, 36) * _LOT_SIZE,
+                volume=_to_float(parts, 36) * lot_size,
                 amount=_to_float(parts, 37) * 1e4,
                 turnover_pct=_to_float(parts, 38),
                 amplitude_pct=_to_float(parts, 43),
@@ -119,6 +132,7 @@ def parse_kline_payload(payload: dict, symbol: str, *, source: str = "tencent") 
     if not isinstance(node, dict):
         return []
     rows = node.get("qfqday") or node.get("hfqday") or node.get("day") or []
+    lot_size = _lot_size_for_code(symbol)
     bars: list[Bar] = []
     for row in rows:
         if not isinstance(row, (list, tuple)) or len(row) < 6:
@@ -140,7 +154,7 @@ def parse_kline_payload(payload: dict, symbol: str, *, source: str = "tencent") 
                 high=high,
                 low=low,
                 close=close,
-                volume=_num(row[5], 0.0) * _LOT_SIZE,
+                volume=_num(row[5], 0.0) * lot_size,
                 amount=amount,
                 source=source,
             )

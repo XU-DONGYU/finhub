@@ -306,3 +306,54 @@ def test_compare_covering_index_preserialized_json_and_cache_invalidation(tmp_pa
     assert by_code["600000"]["end_market_cap"] == 12e9
     # id_b 末日回溯 2026-01-06 收盘 21.0 -> 市值 420 亿
     assert by_code["000001"]["end_market_cap"] == 42e9
+
+
+def test_db_init_repairs_star_tencent_100x_lot_idempotently(tmp_path, monkeypatch):
+    """Database.init() 对存量 688/689 的 tencent:est_amount 与 tencent 脏数据做一次性 1/100 幂等修复。"""
+    monkeypatch.setenv("FINHUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FINHUB_HOME", str(tmp_path))
+    from finhub.config import get_settings
+    from finhub.api.deps import reset_state
+    get_settings.cache_clear()
+    reset_state()
+    from finhub.api.deps import get_db, get_repos
+
+    db = get_db()
+    db.init()
+    repos = get_repos()
+    repos.instrument.upsert_many([
+        {"asset": "stock", "code": "688981", "name": "中芯国际", "exchange": "SH", "listing_date": "2020-07-16"},
+        {"asset": "stock", "code": "689009", "name": "九号公司", "exchange": "SH", "listing_date": "2020-10-29"},
+        {"asset": "stock", "code": "600000", "name": "浦发银行", "exchange": "SH", "listing_date": "1999-11-10"},
+    ])
+    id_688 = repos.instrument.get_id("stock", "688981")
+    id_689 = repos.instrument.get_id("stock", "689009")
+    id_600 = repos.instrument.get_id("stock", "600000")
+
+    # 模拟旧版写入的 100x 脏数据（并清除修复标记以模拟旧库升级首次 init）
+    repos.bar.upsert_many(id_688, [
+        {"date": "2026-12-04", "open": 130, "high": 132, "low": 127, "close": 129.25, "volume": 5822508900.0, "amount": 752559000000.0},
+    ], adjust="qfq", source="tencent:est_amount")
+    repos.bar.upsert_many(id_689, [
+        {"date": "2026-12-04", "open": 30, "high": 31, "low": 29, "close": 30.0, "volume": 1000000.0, "amount": 300000.0},
+    ], adjust="qfq", source="tencent")
+    repos.bar.upsert_many(id_600, [
+        {"date": "2026-12-04", "open": 10, "high": 10.5, "low": 10, "close": 10.41, "volume": 78101900.0, "amount": 813040779.0},
+    ], adjust="qfq", source="tencent:est_amount")
+
+    with db.write() as conn:
+        conn.execute("DELETE FROM meta WHERE key = 'fix_star_tencent_lot_v1'")
+
+    db.init()
+    b688 = repos.bar.load(id_688, days=5)[0]
+    b689 = repos.bar.load(id_689, days=5)[0]
+    b600 = repos.bar.load(id_600, days=5)[0]
+    assert b688["volume"] == 58225089.0
+    assert b688["amount"] == 7525590000.0
+    assert b689["volume"] == 10000.0
+    assert b689["amount"] == 300000.0  # source='tencent' 的真实成交额不改
+    assert b600["volume"] == 78101900.0  # 主板 600000 维持不变
+
+    # 二次 init 必须幂等，不可再除 100
+    db.init()
+    assert repos.bar.load(id_688, days=5)[0]["amount"] == 7525590000.0
