@@ -89,6 +89,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
         run: |
+          if [ "$(git branch --show-current)" != "feat/issue-${ISSUE_NUM}" ]; then
+            echo "[INFO] 当前分支非 feat/issue-${ISSUE_NUM}（上一阶段已跳过），跳过后续校验与推送。"
+            exit 0
+          fi
           HAS_UNCOMMITTED="$(git status --porcelain)"
           COMMITS_AHEAD="$(git rev-list --count origin/main..HEAD)"
 

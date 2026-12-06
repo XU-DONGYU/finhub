@@ -116,6 +116,10 @@ jobs:
           MAX_FIX_ROUNDS: '3'
         run: |
           HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
+          if [ "$(git branch --show-current)" != "${HEAD_REF}" ]; then
+            echo "[INFO] 当前分支非目标返工分支 ${HEAD_REF}（上一阶段已跳过），跳过推送。"
+            exit 0
+          fi
           git fetch origin main
           HAS_UNCOMMITTED="$(git status --porcelain)"
           COMMITS_AHEAD="$(git rev-list --count "origin/${HEAD_REF}..HEAD")"
@@ -151,6 +155,6 @@ jobs:
           else
             echo "[INFO] 检测到分支已存在 ${COMMITS_AHEAD} 个本地提交，直接复用并推送。"
           fi
-          git push --force-with-lease origin "${HEAD_REF}"
+          git push origin "${HEAD_REF}"
 
           gh pr comment "${PR_NUM}" --body "$(printf '<!-- [DEV-REWORK] -->\n🔧 **Dev 自动返工完成（第 %s/%s 轮，基于 %s）**：已修复并提交至 `%s`，本地 `pytest` 全绿。' "${NEXT_ROUND}" "${MAX_FIX_ROUNDS}" "${ORIG_SHA}" "${HEAD_REF}")"
