@@ -135,6 +135,65 @@ class InstrumentRepository:
         with self.db.read() as conn:
             return [dict(r) for r in conn.execute(sql, args)]
 
+    def list_stocks_for_compare(self) -> list[dict]:
+        """仅读取全市场对比所需的轻量化活跃股票元数据列，跳过 extra 大字段。"""
+        with self.db.read() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, code, name, exchange, market, listing_date, sector, is_st
+                FROM instrument
+                WHERE asset='stock' AND is_active=1
+                ORDER BY code
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_stock_caps(self, rows: Iterable[dict[str, Any]]) -> int:
+        """批量写入或更新股票总股本与参考市值（元/股）。"""
+        payload = list(rows)
+        if not payload:
+            return 0
+        now = now_iso()
+        with self.db.write() as conn:
+            conn.executemany(
+                """
+                INSERT INTO stock_cap(
+                    instrument_id, total_shares, total_mv, float_mv,
+                    ref_price, as_of, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(instrument_id) DO UPDATE SET
+                    total_shares=COALESCE(excluded.total_shares, stock_cap.total_shares),
+                    total_mv=COALESCE(excluded.total_mv, stock_cap.total_mv),
+                    float_mv=COALESCE(excluded.float_mv, stock_cap.float_mv),
+                    ref_price=COALESCE(excluded.ref_price, stock_cap.ref_price),
+                    as_of=COALESCE(excluded.as_of, stock_cap.as_of),
+                    source=excluded.source,
+                    updated_at=excluded.updated_at
+                """,
+                [
+                    (
+                        int(r["instrument_id"]),
+                        r.get("total_shares"),
+                        r.get("total_mv"),
+                        r.get("float_mv"),
+                        r.get("ref_price"),
+                        r.get("as_of"),
+                        str(r.get("source") or "tencent"),
+                        now,
+                    )
+                    for r in payload
+                ],
+            )
+        return len(payload)
+
+    def load_stock_caps(self) -> dict[int, dict[str, Any]]:
+        """读取全市场股票总股本与最新市值快照，按 instrument_id 索引。"""
+        with self.db.read() as conn:
+            rows = conn.execute(
+                "SELECT instrument_id, total_shares, total_mv, float_mv, ref_price, as_of FROM stock_cap"
+            ).fetchall()
+            return {int(r["instrument_id"]): dict(r) for r in rows}
+
     def count_by_asset(self) -> dict[str, int]:
         with self.db.read() as conn:
             return {r["asset"]: int(r["n"]) for r in conn.execute(
@@ -231,31 +290,51 @@ class BarRepository:
                     "symbols": int(row["symbols"])}
 
     def stock_trading_dates(self, *, adjust: str = "qfq") -> list[str]:
-        """返回本地全市场股票（active stock）已有日线日期，升序排列。"""
+        """返回本地全市场股票（active stock）已有日线日期，升序排列。
+
+        使用基于 idx_bar_date 的递归跳跃扫描（Loose Index Scan）+ EXISTS 探针，
+        避免按 instrument 回表全量扫描整张 bar_daily。
+        """
         with self.db.read() as conn:
             rows = conn.execute(
                 """
-                SELECT DISTINCT b.date
-                FROM bar_daily b
-                JOIN instrument i ON i.id = b.instrument_id
-                WHERE i.asset = 'stock' AND i.is_active = 1 AND b.adjust = ?
-                ORDER BY b.date ASC
+                WITH RECURSIVE d(dt) AS (
+                    SELECT MIN(date) FROM bar_daily
+                    UNION ALL
+                    SELECT (SELECT MIN(date) FROM bar_daily WHERE date > dt)
+                    FROM d
+                    WHERE dt IS NOT NULL
+                )
+                SELECT dt
+                FROM d
+                WHERE dt IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1
+                      FROM bar_daily b
+                      JOIN instrument i ON i.id = b.instrument_id
+                      WHERE b.date = d.dt
+                        AND b.adjust = ?
+                        AND i.asset = 'stock'
+                        AND i.is_active = 1
+                  )
+                ORDER BY dt ASC
                 """,
                 (adjust,),
             ).fetchall()
-            return [str(r["date"]) for r in rows]
+            return [str(r["dt"]) for r in rows]
 
     def snapshot_at_date(
         self,
         candidate_dates: list[str],
         *,
         adjust: str = "qfq",
+        active_ids: set[int] | None = None,
     ) -> dict[int, dict[str, Any]]:
         """两阶段查询给定候选交易日序列中每只活跃股票最近一条日线。
 
         ``candidate_dates`` 应按日期降序排列（目标日排在最前）。
-        先查目标日以覆盖绝大多数个股，再仅为缺口个股向前回溯候选日期，
-        避免在 WITHOUT ROWID 大表上一次性扫描过多历史行。
+        Phase 1 直接通过 (date, adjust) 覆盖索引扫描目标日，避免 JOIN 与随机回表；
+        Phase 2 仅为缺口个股走 PK (instrument_id, date, adjust) 范围扫描，避免临时排序。
         """
         ordered_dates = [d for d in dict.fromkeys(candidate_dates) if d]
         if not ordered_dates:
@@ -264,37 +343,41 @@ class BarRepository:
         target_date = ordered_dates[0]
         result: dict[int, dict[str, Any]] = {}
         with self.db.read() as conn:
-            active_rows = conn.execute(
-                "SELECT id FROM instrument WHERE asset='stock' AND is_active=1"
-            ).fetchall()
-            active_ids = {int(r["id"]) for r in active_rows}
-            if not active_ids:
+            if active_ids is None:
+                active_rows = conn.execute(
+                    "SELECT id FROM instrument WHERE asset='stock' AND is_active=1"
+                ).fetchall()
+                target_ids = {int(r["id"]) for r in active_rows}
+            else:
+                target_ids = set(active_ids)
+            if not target_ids:
                 return {}
 
             primary_rows = conn.execute(
                 """
-                SELECT b.instrument_id, b.date, b.close, b.volume, b.amount
-                FROM bar_daily b
-                JOIN instrument i ON i.id = b.instrument_id
-                WHERE i.asset = 'stock' AND i.is_active = 1
-                  AND b.adjust = ? AND b.date = ?
+                SELECT instrument_id, date, close, volume, amount
+                FROM bar_daily
+                WHERE date = ? AND adjust = ?
                 """,
-                (adjust, target_date),
+                (target_date, adjust),
             ).fetchall()
             for r in primary_rows:
                 iid = int(r["instrument_id"])
-                result[iid] = {
-                    "date": r["date"],
-                    "close": r["close"],
-                    "volume": r["volume"],
-                    "amount": r["amount"],
-                }
+                if iid in target_ids:
+                    result[iid] = {
+                        "date": r["date"],
+                        "close": r["close"],
+                        "volume": r["volume"],
+                        "amount": r["amount"],
+                    }
 
             fallback_dates = ordered_dates[1:]
-            missing_ids = sorted(active_ids - set(result.keys()))
+            missing_ids = sorted(target_ids - set(result.keys()))
             if missing_ids and fallback_dates:
-                date_placeholders = ",".join("?" for _ in fallback_dates)
-                chunk_size = max(1, 900 - len(fallback_dates) - 1)
+                min_fb = min(fallback_dates)
+                max_fb = max(fallback_dates)
+                fallback_set = set(fallback_dates)
+                chunk_size = 850
                 for offset in range(0, len(missing_ids), chunk_size):
                     chunk = missing_ids[offset : offset + chunk_size]
                     id_placeholders = ",".join("?" for _ in chunk)
@@ -302,18 +385,21 @@ class BarRepository:
                         f"""
                         SELECT instrument_id, date, close, volume, amount
                         FROM bar_daily
-                        WHERE adjust = ?
-                          AND date IN ({date_placeholders})
-                          AND instrument_id IN ({id_placeholders})
-                        ORDER BY date DESC
+                        WHERE instrument_id IN ({id_placeholders})
+                          AND date BETWEEN ? AND ?
+                          AND adjust = ?
                         """,
-                        [adjust, *fallback_dates, *chunk],
+                        [*chunk, min_fb, max_fb, adjust],
                     ).fetchall()
                     for r in rows:
+                        d = str(r["date"])
+                        if d not in fallback_set:
+                            continue
                         iid = int(r["instrument_id"])
-                        if iid not in result:
+                        prev = result.get(iid)
+                        if prev is None or d > str(prev["date"]):
                             result[iid] = {
-                                "date": r["date"],
+                                "date": d,
                                 "close": r["close"],
                                 "volume": r["volume"],
                                 "amount": r["amount"],

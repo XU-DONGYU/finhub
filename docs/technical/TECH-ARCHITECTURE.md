@@ -346,6 +346,10 @@ flowchart LR
   非法值静默降级为整页展示）；不调用 API、不复制业务公式，口径以 `core/` /
   `backtest5m/` 与 `METRIC-SOURCES.md` 为准。检索/定位纯逻辑由
   `tests/test_wiki_page.py` 在 Node 可用时直接导入 `wikiData.js` 验证；
+- `#/compare` 的 Treemap 30%/70% 折叠与 ST/板块筛选逻辑抽为纯函数
+  `components/charts/treemapGroups.ts`（无 React/ECharts 依赖），与后端
+  `core.market_compare.slice_group_drilldown` 同口径；由
+  `tests/frontend/test_market_treemap_groups.py` 在 Node 可用时直接执行 TypeScript 验证；
 - 公共基础设施：`lib/api.ts`（相对路径 `api/v1`、CSRF、超时/取消）、`components/layout/AppShell.tsx`（可折叠侧边栏、数据新鲜度状态条、日/夜主题切换）、`components/ui/`（loading/空态/错误/可排序数据表/抽屉/徽章）、
   `components/charts/`（ECharts 图表：价格通道、网格档位叠加、权益回撤曲线、热力图、主力趋势）、`lib/format.ts`（等宽数值格式化）、`lib/memory.ts`（输入记忆）；
 - **安全**：CSP 只允许同源脚本、禁止 frame 嵌入；静态资源 `no-cache`；

@@ -1,7 +1,7 @@
 """首页聚合与健康检查。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 
 from ...db.connection import Database
 from ...db.repositories import Repos
@@ -28,6 +28,6 @@ def market_compare(
     start: str | None = None,
     end: str | None = None,
     repos: Repos = Depends(get_repos),
-) -> dict:
-    data = market_service.compare_market(repos, start=start, end=end)
-    return envelope(data, as_of=data.get("effective_to"), source="local_db")
+) -> Response:
+    payload_bytes = market_service.compare_market_json_bytes(repos, start=start, end=end)
+    return Response(content=payload_bytes, media_type="application/json")

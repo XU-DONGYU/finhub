@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from ..api.deps import get_registry
 from ..db.connection import Database
 from ..db.repositories import Repos
-from . import screening, tracking
+from . import market as market_service, screening, tracking
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +84,68 @@ def sync_live_bars(db: Database, repos: Repos, *,
         out["index_close"] = tracking.sync_index_closes_and_calendar(repos, days=30)
     except Exception as exc:  # noqa: BLE001
         out["index_close"] = {"error": str(exc)}
+    if "stock" in assets:
+        try:
+            out["stock_caps"] = sync_stock_caps(db, repos, workers=workers)
+        except Exception as exc:  # noqa: BLE001
+            out["stock_caps"] = {"error": str(exc)}
+    if out.get("stock", {}).get("rows", 0) > 0:
+        market_service.invalidate_compare_cache()
     return out
+
+
+def sync_stock_caps(db: Database, repos: Repos, *, workers: int = 8) -> dict:
+    """批量拉取全市场活跃 A 股总市值与反推总股本，持久化到 stock_cap。"""
+    stocks = repos.instrument.list_stocks_for_compare()
+    if not stocks:
+        return {"total": 0, "updated": 0, "failed_batches": 0}
+    by_code = {str(it["code"]): int(it["id"]) for it in stocks}
+    codes = list(by_code.keys())
+    chunks = [codes[i : i + 60] for i in range(0, len(codes), 60)]
+
+    registry = get_registry()
+    today = dt.date.today().isoformat()
+    cap_rows: list[dict] = []
+    failed_batches = 0
+
+    def _fetch_chunk(batch: list[str]):
+        return registry.quotes(batch, "stock")
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_fetch_chunk, chunk) for chunk in chunks]
+        for fut in as_completed(futures):
+            try:
+                quotes = fut.result()
+            except Exception:  # noqa: BLE001
+                failed_batches += 1
+                continue
+            for q in quotes:
+                mv = getattr(q, "total_mv", None)
+                if mv is None or float(mv) <= 0.0:
+                    continue
+                iid = by_code.get(str(q.code))
+                if iid is None:
+                    continue
+                price = getattr(q, "price", None)
+                prev_close = getattr(q, "prev_close", None)
+                ref_price = float(price) if (price and float(price) > 0.0) else (
+                    float(prev_close) if (prev_close and float(prev_close) > 0.0) else None
+                )
+                total_shares = (float(mv) / ref_price) if (ref_price and ref_price > 0.0) else None
+                cap_rows.append({
+                    "instrument_id": iid,
+                    "total_shares": total_shares,
+                    "total_mv": float(mv),
+                    "float_mv": float(q.float_mv) if getattr(q, "float_mv", None) else None,
+                    "ref_price": ref_price,
+                    "as_of": today,
+                    "source": getattr(q, "source", "") or "tencent",
+                })
+
+    updated = repos.instrument.upsert_stock_caps(cap_rows)
+    if updated > 0:
+        market_service.invalidate_compare_cache()
+    return {"total": len(stocks), "updated": updated, "failed_batches": failed_batches}
 
 
 def sync_all(db: Database, repos: Repos, *, do_screen: bool = True, do_track: bool = True,
@@ -108,4 +169,9 @@ def sync_all(db: Database, repos: Repos, *, do_screen: bool = True, do_track: bo
             out["dragon"] = tracking.dragon_tiger_sync(repos)
         except Exception as exc:  # noqa: BLE001
             out["dragon"] = {"error": str(exc)}
+    try:
+        market_service.invalidate_compare_cache()
+        market_service.compare_market_json_bytes(repos)
+    except Exception:  # noqa: BLE001
+        log.debug("warm compare cache skipped", exc_info=True)
     return out

@@ -846,7 +846,8 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
     if not all_dates:
         # 两源均空才是「尚未同步」：返回 200 结构化空态，由前端提示先同步。
         return _empty_main_force_payload()
-    target = day if day in all_dates else all_dates[0]
+    day_clean = day.strip() if isinstance(day, str) and day.strip() else None
+    target = day_clean if day_clean in all_dates else all_dates[0]
 
     # 趋势窗口：截至 target 的最近 days 个交易日（按时间升序）
     target_idx = all_dates.index(target)
@@ -876,6 +877,12 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
     target_dt: list[dict[str, Any]] = []
     target_hm_items: list[dict[str, Any]] = []
 
+    window_etf: dict[str, float] = {d["id"]: 0.0 for d in definitions}
+    window_dt: dict[str, float] = {d["id"]: 0.0 for d in definitions}
+    window_active_codes: dict[str, set[str]] = {d["id"]: set() for d in definitions}
+    window_has_counter: dict[str, bool] = {d["id"]: False for d in definitions}
+    window_has_signal: dict[str, bool] = {d["id"]: False for d in definitions}
+
     for d in series_dates:
         etf_rows = repos.track.flow_day(d)
         dt_items, day_hm_items = _merge_dragon_tiger_day(repos, d)
@@ -884,6 +891,22 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
         )
         for fid in series_forces:
             series_forces[fid].append(buckets[fid]["net_amount"])
+            window_etf[fid] += float(buckets[fid]["etf_amount"])
+            window_dt[fid] += float(buckets[fid]["dt_amount"])
+            if buckets[fid].get("has_counter"):
+                window_has_counter[fid] = True
+            if buckets[fid].get("has_signal"):
+                window_has_signal[fid] = True
+        for r in tagged_etfs:
+            amt = float(r.get("amount_est") or 0.0)
+            if abs(amt) > 1e5 and r.get("code"):
+                window_active_codes[str(r["force_id"])].add(f"etf:{r['code']}")
+        for item in tagged_dt:
+            c = item.get("code")
+            if not c:
+                continue
+            for fid in item.get("force_ids") or []:
+                window_active_codes[str(fid)].add(f"dt:{c}")
         if d not in hs300_close:
             proxy_row = next((r for r in etf_rows if r.get("code") == "510300" and r.get("nav")), None)
             if proxy_row:
@@ -905,12 +928,28 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
         )
 
     forces_summary: list[dict[str, Any]] = []
+    window_days = len(series_dates)
     for defn in definitions:
         fid = defn["id"]
         b = dict(target_buckets[fid])
         b["badge"] = defn["badge"]
         b["institutions"] = defn["institutions"]
         b["prev_5d_amount"] = round(sum(series_forces[fid][-5:]), 2)
+        w_etf = round(window_etf[fid], 2)
+        w_dt = round(window_dt[fid], 2)
+        w_net = round(w_etf + w_dt, 2)
+        b["window_days"] = window_days
+        b["window_etf_amount"] = w_etf
+        b["window_dt_amount"] = w_dt
+        b["window_net_amount"] = w_net
+        b["window_active_count"] = len(window_active_codes[fid])
+        b["window_direction"] = main_force._direction(w_net)
+        b["window_status_tag"] = main_force._status_tag(
+            fid,
+            w_net,
+            has_counter=window_has_counter[fid],
+            has_signal=window_has_signal[fid],
+        )
         forces_summary.append(b)
 
     etf_items = []
@@ -937,6 +976,9 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
     clues: list[dict[str, Any]] = []
     for s in repos.track.signals(30):
         if not isinstance(s, dict):
+            continue
+        s_date = str(s.get("date") or "")
+        if s_date and s_date > target:
             continue
         gid = str(s.get("group_id") or "000300")
         fid = "national_team" if gid in main_force.NATIONAL_CORE_GROUPS else "institution"
@@ -1006,6 +1048,8 @@ def main_force_payload(repos: Repos, day: str | None = None, days: int = 60) -> 
         "has_data": True,
         "sources": sources,
         "date": target,
+        "days": days,
+        "window_days": window_days,
         "dates": all_dates,
         "definitions": definitions,
         "forces": forces_summary,

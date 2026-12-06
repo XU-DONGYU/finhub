@@ -50,6 +50,20 @@ CREATE TABLE IF NOT EXISTS bar_daily (
     PRIMARY KEY (instrument_id, date, adjust)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_bar_date ON bar_daily(date);
+CREATE INDEX IF NOT EXISTS idx_bar_date_adj_cov
+    ON bar_daily(date, adjust, instrument_id, close, volume, amount);
+
+-- ---------------------------------------------------------------- 股票股本与参考市值（用于换算历史结束日市值）
+CREATE TABLE IF NOT EXISTS stock_cap (
+    instrument_id INTEGER PRIMARY KEY REFERENCES instrument(id) ON DELETE CASCADE,
+    total_shares  REAL,
+    total_mv      REAL,
+    float_mv      REAL,
+    ref_price     REAL,
+    as_of         TEXT,
+    source        TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
 
 -- ---------------------------------------------------------------- 指标快照
 CREATE TABLE IF NOT EXISTS metric (

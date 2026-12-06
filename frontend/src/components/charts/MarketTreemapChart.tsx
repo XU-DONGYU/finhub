@@ -1,133 +1,10 @@
 import { useMemo } from 'react';
 import { BaseEChart, ChartPalette } from './BaseEChart';
+import type { CompareStockItem, TreemapGroup } from './treemapGroups';
 import { signedPct, yi } from '@/lib/format';
 
-export interface CompareStockItem {
-  readonly code: string;
-  readonly name: string;
-  readonly board: string;
-  readonly board_label: string;
-  readonly sector: string;
-  readonly is_st: boolean;
-  readonly start_date: string;
-  readonly end_date: string;
-  readonly start_close: number;
-  readonly end_close: number;
-  readonly return_pct: number;
-  readonly end_amount: number;
-  readonly is_fallback: boolean;
-}
-
-export interface TreemapOtherNode {
-  readonly label: string;
-  readonly count: number;
-  readonly totalAmount: number;
-  readonly returnPct: number;
-  readonly items: readonly CompareStockItem[];
-}
-
-export interface TreemapGroup {
-  readonly key: string;
-  readonly label: string;
-  readonly count: number;
-  readonly totalAmount: number;
-  readonly avgReturnPct: number;
-  readonly visibleItems: readonly CompareStockItem[];
-  readonly otherNode: TreemapOtherNode | null;
-}
-
-export function buildTreemapGroups(
-  items: readonly CompareStockItem[],
-  opts: {
-    readonly groupBy: 'board' | 'sector';
-    readonly excludeSt: boolean;
-    readonly boardFilter: string;
-  },
-): TreemapGroup[] {
-  const filtered = items.filter((it) => {
-    if (opts.excludeSt && it.is_st) return false;
-    if (opts.boardFilter && opts.boardFilter !== 'all' && it.board !== opts.boardFilter) {
-      return false;
-    }
-    return true;
-  });
-
-  const buckets = new Map<string, { key: string; label: string; items: CompareStockItem[] }>();
-  for (const it of filtered) {
-    const key = opts.groupBy === 'sector' ? it.sector || '未分类' : it.board || 'other';
-    const label = opts.groupBy === 'sector' ? key : it.board_label || '其他';
-    let entry = buckets.get(key);
-    if (!entry) {
-      entry = { key, label, items: [] };
-      buckets.set(key, entry);
-    }
-    entry.items.push(it);
-  }
-
-  const out: TreemapGroup[] = [];
-  for (const entry of buckets.values()) {
-    const sorted = [...entry.items].sort(
-      (a, b) => (b.end_amount || 0) - (a.end_amount || 0) || a.code.localeCompare(b.code),
-    );
-    const n = sorted.length;
-    let topCount = n;
-    if (n > 2) {
-      const cand = Math.max(1, Math.ceil(n * 0.3));
-      topCount = n - cand <= 1 ? n : cand;
-    }
-    const visibleItems = sorted.slice(0, topCount);
-    const otherItems = sorted.slice(topCount);
-
-    const totalAmount = sorted.reduce((acc, x) => acc + (x.end_amount > 0 ? x.end_amount : 0), 0);
-    const avgReturnPct =
-      totalAmount > 0
-        ? Number(
-            (
-              sorted.reduce((acc, x) => acc + x.return_pct * (x.end_amount > 0 ? x.end_amount : 0), 0) /
-              totalAmount
-            ).toFixed(2),
-          )
-        : Number((sorted.reduce((acc, x) => acc + x.return_pct, 0) / Math.max(1, n)).toFixed(2));
-
-    let otherNode: TreemapOtherNode | null = null;
-    if (otherItems.length > 0) {
-      const otherAmt = otherItems.reduce((acc, x) => acc + (x.end_amount > 0 ? x.end_amount : 0), 0);
-      const otherRet =
-        otherAmt > 0
-          ? Number(
-              (
-                otherItems.reduce(
-                  (acc, x) => acc + x.return_pct * (x.end_amount > 0 ? x.end_amount : 0),
-                  0,
-                ) / otherAmt
-              ).toFixed(2),
-            )
-          : Number(
-              (otherItems.reduce((acc, x) => acc + x.return_pct, 0) / otherItems.length).toFixed(2),
-            );
-      otherNode = {
-        label: `其他（${otherItems.length} 只）`,
-        count: otherItems.length,
-        totalAmount: Number(otherAmt.toFixed(2)),
-        returnPct: otherRet,
-        items: otherItems,
-      };
-    }
-
-    out.push({
-      key: entry.key,
-      label: entry.label,
-      count: n,
-      totalAmount: Number(totalAmount.toFixed(2)),
-      avgReturnPct,
-      visibleItems,
-      otherNode,
-    });
-  }
-
-  out.sort((a, b) => b.totalAmount - a.totalAmount || b.count - a.count || a.key.localeCompare(b.key));
-  return out;
-}
+export type { CompareStockItem, TreemapGroup, TreemapOtherNode } from './treemapGroups';
+export { buildTreemapGroups, MAX_DRILLDOWN_VISIBLE } from './treemapGroups';
 
 function escHtml(raw: unknown): string {
   return String(raw ?? '').replace(/[&<>"']/g, (ch) => {
@@ -210,23 +87,36 @@ export function MarketTreemapChart({
   const buildOption = useMemo(() => {
     return (palette: ChartPalette) => {
       const dark = palette.dark;
+      const useMarketCap = (selectedGroup?.areaMetric || groups[0]?.areaMetric || 'market_cap') === 'market_cap';
+      const stockSize = (it: CompareStockItem) =>
+        useMarketCap ? it.end_market_cap || 0 : it.end_amount || 0;
+      const groupSize = (g: TreemapGroup) =>
+        useMarketCap ? g.totalMarketCap || 0 : g.totalAmount || 0;
+      const otherSize = (o: { totalMarketCap: number; totalAmount: number }) =>
+        useMarketCap ? o.totalMarketCap || 0 : o.totalAmount || 0;
+
       let positiveSum = 0;
       let positiveCount = 0;
       if (selectedGroup) {
         for (const it of selectedGroup.visibleItems) {
-          if (it.end_amount > 0) {
-            positiveSum += it.end_amount;
+          const w = stockSize(it);
+          if (w > 0) {
+            positiveSum += w;
             positiveCount += 1;
           }
         }
-        if (selectedGroup.otherNode && selectedGroup.otherNode.totalAmount > 0) {
-          positiveSum += selectedGroup.otherNode.totalAmount;
-          positiveCount += 1;
+        if (selectedGroup.otherNode) {
+          const w = otherSize(selectedGroup.otherNode);
+          if (w > 0) {
+            positiveSum += w;
+            positiveCount += 1;
+          }
         }
       } else {
         for (const g of groups) {
-          if (g.totalAmount > 0) {
-            positiveSum += g.totalAmount;
+          const w = groupSize(g);
+          if (w > 0) {
+            positiveSum += w;
             positiveCount += 1;
           }
         }
@@ -237,9 +127,10 @@ export function MarketTreemapChart({
         ? [
             ...selectedGroup.visibleItems.map((it) => {
               const style = returnTileStyle(it.return_pct, dark, palette);
+              const w = stockSize(it);
               return {
                 name: `${it.name} ${signedPct(it.return_pct, 2)}`,
-                value: it.end_amount > 0 ? it.end_amount : floorUnit,
+                value: w > 0 ? w : floorUnit,
                 nodeKind: 'stock' as const,
                 stock: it,
                 itemStyle: {
@@ -259,9 +150,10 @@ export function MarketTreemapChart({
                   (() => {
                     const o = selectedGroup.otherNode!;
                     const style = returnTileStyle(o.returnPct, dark, palette);
+                    const w = otherSize(o);
                     return {
                       name: `${o.label} ${signedPct(o.returnPct, 2)}`,
-                      value: o.totalAmount > 0 ? o.totalAmount : floorUnit * Math.max(1, o.count),
+                      value: w > 0 ? w : floorUnit * Math.max(1, o.count),
                       nodeKind: 'others' as const,
                       groupKey: selectedGroup.key,
                       itemStyle: {
@@ -282,9 +174,10 @@ export function MarketTreemapChart({
           ]
         : groups.map((g) => {
             const style = returnTileStyle(g.avgReturnPct, dark, palette);
+            const w = groupSize(g);
             return {
               name: g.label,
-              value: g.totalAmount > 0 ? g.totalAmount : floorUnit * Math.max(1, g.count),
+              value: w > 0 ? w : floorUnit * Math.max(1, g.count),
               nodeKind: 'group' as const,
               groupKey: g.key,
               group: g,
@@ -315,9 +208,13 @@ export function MarketTreemapChart({
             if (!raw) return '';
             if (raw.nodeKind === 'group') {
               const g = raw.group as TreemapGroup;
+              const weightLabel = g.areaMetric === 'market_cap' ? '市值加权涨跌' : '成交额加权涨跌';
               return (
                 `<div style="font-weight:600;margin-bottom:4px">${escHtml(g.label)}（${g.count} 只）</div>` +
-                `<div>成交额加权涨跌：<b>${escHtml(signedPct(g.avgReturnPct, 2))}</b></div>` +
+                `<div>${weightLabel}：<b>${escHtml(signedPct(g.avgReturnPct, 2))}</b></div>` +
+                (g.totalMarketCap > 0
+                  ? `<div>结束日合计总市值：${escHtml(fmtAmount(g.totalMarketCap))}</div>`
+                  : '') +
                 `<div>末日合计成交额：${escHtml(fmtAmount(g.totalAmount))}</div>` +
                 `<div style="margin-top:4px;opacity:0.75">点击下钻查看头部 30% 个股</div>`
               );
@@ -326,7 +223,10 @@ export function MarketTreemapChart({
               const o = selectedGroup.otherNode;
               return (
                 `<div style="font-weight:600;margin-bottom:4px">${escHtml(o.label)}</div>` +
-                `<div>尾部 70% 加权涨跌：<b>${escHtml(signedPct(o.returnPct, 2))}</b></div>` +
+                `<div>尾部加权涨跌：<b>${escHtml(signedPct(o.returnPct, 2))}</b></div>` +
+                (o.totalMarketCap > 0
+                  ? `<div>结束日合计总市值：${escHtml(fmtAmount(o.totalMarketCap))}</div>`
+                  : '') +
                 `<div>末日合计成交额：${escHtml(fmtAmount(o.totalAmount))}</div>` +
                 `<div style="margin-top:4px;opacity:0.75">点击打开完整明细抽屉</div>`
               );
@@ -337,6 +237,9 @@ export function MarketTreemapChart({
                 `<div style="font-weight:600;margin-bottom:4px">${escHtml(s.name)}（${escHtml(s.code)}）</div>` +
                 `<div>区间涨跌幅：<b>${escHtml(signedPct(s.return_pct, 2))}</b></div>` +
                 `<div>价格：${s.start_close.toFixed(2)}（${escHtml(s.start_date)}）→ ${s.end_close.toFixed(2)}（${escHtml(s.end_date)}）</div>` +
+                (s.end_market_cap && s.end_market_cap > 0
+                  ? `<div>结束日总市值：${escHtml(fmtAmount(s.end_market_cap))}</div>`
+                  : '') +
                 `<div>末日成交额：${escHtml(fmtAmount(s.end_amount))}</div>` +
                 `<div>分类：${escHtml(s.board_label)} · ${escHtml(s.sector)}</div>` +
                 (s.is_fallback ? `<div style="margin-top:3px;color:${palette.warn}">* 含停牌向前回溯价格</div>` : '')
