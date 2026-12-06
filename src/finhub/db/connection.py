@@ -38,7 +38,43 @@ class Database:
                     "INSERT INTO schema_version(version, applied_at) VALUES (?, datetime('now'))",
                     (SCHEMA_VERSION,),
                 )
+            self._repair_star_tencent_lot(conn)
             conn.commit()
+
+    @staticmethod
+    def _repair_star_tencent_lot(conn: sqlite3.Connection) -> None:
+        """一次性幂等修复历史版本因腾讯 688/689 按手误乘 100 倍导致的成交量与估算成交额虚高。"""
+        done = conn.execute(
+            "SELECT 1 FROM meta WHERE key = 'fix_star_tencent_lot_v1'"
+        ).fetchone()
+        if done:
+            return
+        conn.execute(
+            """
+            UPDATE bar_daily
+            SET volume = volume / 100.0,
+                amount = ROUND(amount / 100.0, 2)
+            WHERE source = 'tencent:est_amount'
+              AND instrument_id IN (
+                  SELECT id FROM instrument
+                  WHERE asset = 'stock' AND (code LIKE '688%' OR code LIKE '689%')
+              )
+            """
+        )
+        conn.execute(
+            """
+            UPDATE bar_daily
+            SET volume = volume / 100.0
+            WHERE source = 'tencent'
+              AND instrument_id IN (
+                  SELECT id FROM instrument
+                  WHERE asset = 'stock' AND (code LIKE '688%' OR code LIKE '689%')
+              )
+            """
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('fix_star_tencent_lot_v1', datetime('now'))"
+        )
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:

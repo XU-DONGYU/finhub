@@ -54,7 +54,7 @@
 | | 年化收益/Sharpe/Sortino/Calmar/回撤/波动 | `summary.*` | 装了 quantstats 时由其计算（252 日年化），否则回退 `backtest5m/metrics.py`（243 日） | 缓存区间 |
 | | 指标口径 | `summary.metrics_engine` | `quantstats` / `builtin`，用于区分数值口径 | — |
 | 总览 `/overview` | 指数/市场 | 腾讯实时 | 实时 | — |
-| 区间复盘 `/compare` | 全市场区间涨跌幅 `return_pct` / 结束日市值 `end_market_cap` / `end_amount` | `bar_daily`（`adjust='qfq'`）+ `instrument` + `stock_cap` | `effective_from` → `effective_to`（停牌最多向前回溯 15 交易日） | 全活跃 A 股，`round((end_close/start_close - 1) * 100, 2)`，`end_market_cap = total_shares * end_close`（无股本数据时自动回退 `end_amount` 并后台异步补全 `stock_cap`）；11 档以 `±5% / ±10% / ±20%` 为界，下界开、上界闭，故恰好 `+10% / +20%`（主板/创业板、科创板涨跌停价）归入未越界的较窄档，超过才进入下一档；空库 `has_data=false` 仍返回全零 `summary` 与 11 档 `buckets` |
+| 区间复盘 `/compare` | 全市场区间涨跌幅 `return_pct` / 结束日市值 `end_market_cap` / `end_amount` | `bar_daily`（`adjust='qfq'`）+ `instrument` + `stock_cap` | `effective_from` → `effective_to`（停牌最多向前回溯 15 交易日） | 全活跃 A 股，`round((end_close/start_close - 1) * 100, 2)`，`end_market_cap = total_shares * end_close`（无股本数据时自动回退 `end_amount` 并后台异步补全 `stock_cap`）；Treemap 矩形面积映射 `end_market_cap`，分组与「其他」加权涨跌幅按期初总市值 `start_market_cap` 加权（等价 `(Σend_mcap - Σstart_mcap) / Σstart_mcap`，消除胜者膨胀偏差）；腾讯 `688`/`689` 科创板日 K/行情成交量按 1 股（非 100 股手）解析且 `Database.init()` 含一次性幂等修复 `fix_star_tencent_lot_v1`；11 档以 `±5% / ±10% / ±20%` 为界，下界开、上界闭，故恰好 `+10% / +20%`（主板/创业板、科创板涨跌停价）归入未越界的较窄档，超过才进入下一档；空库 `has_data=false` 仍返回全零 `summary` 与 11 档 `buckets` |
 | 主力追踪 `/track` | ETF 申赎/资金流 | fuyao/交易所文件 | 各自数据日 | — |
 | ETF 重叠 `/overlap` | 指数权重/成员 | 指数公司文件 | 最新权重日 | — |
 

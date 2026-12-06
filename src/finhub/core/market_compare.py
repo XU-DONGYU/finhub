@@ -99,7 +99,7 @@ def infer_board(code: str, exchange: str | None = None, market: str | None = Non
 
     c = (code or "").strip()
     ex = (exchange or "").strip().upper()
-    if c.startswith("688"):
+    if c.startswith(("688", "689")):
         return "star"
     if c.startswith(("300", "301")):
         return "chinext"
@@ -361,10 +361,15 @@ def compute_market_compare(
         mv_val = cap.get("total_mv")
         if shares_val is not None and float(shares_val) > 0.0:
             end_market_cap = float(shares_val) * float(e_close)
+            start_market_cap = float(shares_val) * float(s_close)
         elif mv_val is not None and float(mv_val) > 0.0:
             end_market_cap = float(mv_val)
+            start_market_cap = (
+                end_market_cap / (1.0 + raw_pct / 100.0) if raw_pct > -100.0 else 0.0
+            )
         else:
             end_market_cap = 0.0
+            start_market_cap = 0.0
         if end_market_cap > 0.0:
             has_cap_count += 1
 
@@ -381,6 +386,7 @@ def compute_market_compare(
             "end_close": round(float(e_close), 4),
             "return_pct": return_pct,
             "end_amount": round(end_amount, 2),
+            "start_market_cap": round(start_market_cap, 2),
             "end_market_cap": round(end_market_cap, 2),
             "is_fallback": is_fallback,
         })
@@ -467,6 +473,19 @@ def slice_group_drilldown(
         val = float((x.get("end_market_cap") if use_mcap else x.get("end_amount")) or 0.0)
         return val if val > 0.0 else 0.0
 
+    def _ret_weight(x: dict[str, Any]) -> float:
+        if not use_mcap:
+            val = float(x.get("end_amount") or 0.0)
+            return val if val > 0.0 else 0.0
+        sm = float(x.get("start_market_cap") or 0.0)
+        if sm > 0.0:
+            return sm
+        em = float(x.get("end_market_cap") or 0.0)
+        rp = float(x.get("return_pct") or 0.0)
+        if em > 0.0 and rp > -100.0:
+            return em / (1.0 + rp / 100.0)
+        return 0.0
+
     grouped: dict[str, dict[str, Any]] = {}
     for it in filtered:
         if group_by == "sector":
@@ -496,10 +515,10 @@ def slice_group_drilldown(
 
         total_amount = sum(max(0.0, float(x.get("end_amount") or 0.0)) for x in g_items)
         total_market_cap = sum(max(0.0, float(x.get("end_market_cap") or 0.0)) for x in g_items)
-        total_w = total_market_cap if use_mcap else total_amount
-        if total_w > 0.0:
+        total_ret_w = sum(_ret_weight(x) for x in g_items)
+        if total_ret_w > 0.0:
             avg_return_pct = round(
-                sum(float(x["return_pct"]) * _weight(x) for x in g_items) / total_w,
+                sum(float(x["return_pct"]) * _ret_weight(x) for x in g_items) / total_ret_w,
                 2,
             )
         else:
@@ -512,10 +531,10 @@ def slice_group_drilldown(
         if other_items:
             other_amt = sum(max(0.0, float(x.get("end_amount") or 0.0)) for x in other_items)
             other_mcap = sum(max(0.0, float(x.get("end_market_cap") or 0.0)) for x in other_items)
-            other_w = other_mcap if use_mcap else other_amt
-            if other_w > 0.0:
+            other_ret_w = sum(_ret_weight(x) for x in other_items)
+            if other_ret_w > 0.0:
                 other_ret = round(
-                    sum(float(x["return_pct"]) * _weight(x) for x in other_items) / other_w,
+                    sum(float(x["return_pct"]) * _ret_weight(x) for x in other_items) / other_ret_w,
                     2,
                 )
             else:

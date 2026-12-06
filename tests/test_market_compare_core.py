@@ -24,6 +24,7 @@ def test_infer_board_rules():
     assert infer_board("300750", "SZ") == "chinext"
     assert infer_board("301001", "SZ") == "chinext"
     assert infer_board("688981", "SH") == "star"
+    assert infer_board("689009", "SH") == "star"
     assert infer_board("830799", "BJ") == "bse"
     assert infer_board("920001", "BJ") == "bse"
     assert infer_board("123456", market="科创板") == "star"
@@ -351,10 +352,45 @@ def test_compute_and_drilldown_by_end_market_cap():
     assert by_code["600001"]["end_market_cap"] == 18e8
     assert by_code["300750"]["end_market_cap"] == 2400e8
 
-    # 按行业分组：电池(2400亿)排在银行(1118亿)之前；银行组内大市值银行排在前面，且按市值加权涨跌
+    # 按行业分组：电池(2400亿)排在银行(1118亿)之前；银行组内大市值银行排在前面，且按期初市值加权涨跌
     groups = slice_group_drilldown(res["items"], group_by="sector")
     assert [g["key"] for g in groups] == ["电池", "银行"]
     assert groups[1]["visible_items"][0]["code"] == "600000"
     assert groups[1]["total_market_cap"] == 1118e8
-    expected_bank_avg = round((10.0 * 1100e8 + (-10.0) * 18e8) / 1118e8, 2)
+    assert by_code["600000"]["start_market_cap"] == 1000e8
+    assert by_code["600001"]["start_market_cap"] == 20e8
+    expected_bank_avg = round((10.0 * 1000e8 + (-10.0) * 20e8) / 1020e8, 2)
     assert groups[1]["avg_return_pct"] == expected_bank_avg
+
+
+def test_start_market_cap_weighted_group_return_has_no_end_weight_bias():
+    """两只期初市值相等（各 100 亿）、涨跌 +100% 与 -50% 的股票，组合真实收益为 +25.00%，非期末市值加权的 +70.00%。"""
+    instruments = [
+        {"id": 1, "code": "689009", "name": "九号公司", "exchange": "SH", "sector": "智能出行", "is_st": 0, "listing_date": "2020-10-29"},
+        {"id": 2, "code": "688001", "name": "华兴源创", "exchange": "SH", "sector": "智能出行", "is_st": 0, "listing_date": "2019-07-22"},
+    ]
+    start_bars = {
+        1: {"date": "2026-01-05", "close": 10.0, "volume": 1000, "amount": 10000},
+        2: {"date": "2026-01-05", "close": 10.0, "volume": 1000, "amount": 10000},
+    }
+    end_bars = {
+        1: {"date": "2026-01-15", "close": 20.0, "volume": 1000, "amount": 20000},  # +100%, 期末 200亿
+        2: {"date": "2026-01-15", "close": 5.0, "volume": 1000, "amount": 5000},    # -50%, 期末 50亿
+    }
+    stock_caps = {
+        1: {"total_shares": 1e9, "total_mv": 2e10},
+        2: {"total_shares": 1e9, "total_mv": 5e9},
+    }
+    res = compute_market_compare(
+        instruments,
+        start_bars,
+        end_bars,
+        effective_from="2026-01-05",
+        effective_to="2026-01-15",
+        stock_caps=stock_caps,
+    )
+    groups = slice_group_drilldown(res["items"], group_by="board")
+    assert len(groups) == 1
+    assert groups[0]["key"] == "star"
+    assert groups[0]["total_market_cap"] == 250e8
+    assert groups[0]["avg_return_pct"] == 25.0

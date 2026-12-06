@@ -22,6 +22,7 @@ export interface CompareStockItem {
   readonly end_close: number;
   readonly return_pct: number;
   readonly end_amount: number;
+  readonly start_market_cap?: number;
   readonly end_market_cap?: number;
   readonly is_fallback: boolean;
 }
@@ -68,6 +69,18 @@ export function buildTreemapGroups(
     const raw = useMarketCap ? it.end_market_cap || 0 : it.end_amount || 0;
     return raw > 0 ? raw : 0;
   };
+  const returnWeightOf = (it: CompareStockItem) => {
+    if (!useMarketCap) {
+      const raw = it.end_amount || 0;
+      return raw > 0 ? raw : 0;
+    }
+    const sm = it.start_market_cap || 0;
+    if (sm > 0) return sm;
+    const em = it.end_market_cap || 0;
+    const rp = it.return_pct || 0;
+    if (em > 0 && rp > -100) return em / (1 + rp / 100);
+    return 0;
+  };
 
   const buckets = new Map<string, { key: string; label: string; items: CompareStockItem[] }>();
   for (const it of filtered) {
@@ -103,12 +116,12 @@ export function buildTreemapGroups(
       (acc, x) => acc + (x.end_market_cap && x.end_market_cap > 0 ? x.end_market_cap : 0),
       0,
     );
-    const totalWeight = useMarketCap ? totalMarketCap : totalAmount;
+    const totalRetWeight = sorted.reduce((acc, x) => acc + returnWeightOf(x), 0);
     const avgReturnPct =
-      totalWeight > 0
+      totalRetWeight > 0
         ? Number(
             (
-              sorted.reduce((acc, x) => acc + x.return_pct * weightOf(x), 0) / totalWeight
+              sorted.reduce((acc, x) => acc + x.return_pct * returnWeightOf(x), 0) / totalRetWeight
             ).toFixed(2),
           )
         : Number((sorted.reduce((acc, x) => acc + x.return_pct, 0) / Math.max(1, n)).toFixed(2));
@@ -120,12 +133,13 @@ export function buildTreemapGroups(
         (acc, x) => acc + (x.end_market_cap && x.end_market_cap > 0 ? x.end_market_cap : 0),
         0,
       );
-      const otherWeight = useMarketCap ? otherMcap : otherAmt;
+      const otherRetWeight = otherItems.reduce((acc, x) => acc + returnWeightOf(x), 0);
       const otherRet =
-        otherWeight > 0
+        otherRetWeight > 0
           ? Number(
               (
-                otherItems.reduce((acc, x) => acc + x.return_pct * weightOf(x), 0) / otherWeight
+                otherItems.reduce((acc, x) => acc + x.return_pct * returnWeightOf(x), 0) /
+                otherRetWeight
               ).toFixed(2),
             )
           : Number(

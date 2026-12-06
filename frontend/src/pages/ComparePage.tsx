@@ -325,12 +325,18 @@ export function ComparePage() {
     const meanTone =
       activeStats.mean == null ? '' : valueTone(activeStats.mean);
 
+    const filteredFallback = isFiltered
+      ? filteredItems.filter((it) => it.is_fallback).length
+      : s.fallback_count;
+
     return [
       {
         label: isFiltered ? '筛选后参与对比' : '全市场匹配股票',
         value: int(activeStats.matched),
         unit: '只',
-        sub: `活跃 ${int(s.total_active)} · 新股排除 ${int(s.newly_listed_count)} · 回溯 ${int(s.fallback_count)} · 缺口 ${int(s.missing_bar_count)}`,
+        sub: isFiltered
+          ? `筛选内回溯 ${int(filteredFallback)} · 全市场匹配 ${int(s.matched_count)} / 活跃 ${int(s.total_active)}`
+          : `活跃 ${int(s.total_active)} · 新股排除 ${int(s.newly_listed_count)} · 回溯 ${int(s.fallback_count)} · 缺口 ${int(s.missing_bar_count)}`,
       },
       {
         label: '上涨家数',
