@@ -106,7 +106,7 @@ jobs:
             echo "=== 当前 PR Diff 摘要 ==="
             gh pr diff "${PR_NUM}" | head -n 400
             echo ""
-            echo "请根据上述审查或 CI 失败意见直接修改当前分支的 src/、tests/ 与 docs/technical/，并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。"
+            echo "请根据上述审查或 CI 失败意见直接修改当前分支的 src/、tests/ 与 docs/technical/，并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。无需执行 git push（工作流会在校验通过后统一提交并推送）。"
           } | npx --yes @deepseek-ai/dsh@latest --profile headless --json
 
       - name: Guard protected files, verify tests, and push rework commit
@@ -115,28 +115,46 @@ jobs:
           PR_NUM: ${{ inputs.pr_number }}
           MAX_FIX_ROUNDS: '3'
         run: |
-          if [ -z "$(git status --porcelain)" ]; then
+          HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
+          if [ "$(git branch --show-current)" != "${HEAD_REF}" ]; then
+            echo "[INFO] 当前分支非目标返工分支 ${HEAD_REF}（上一阶段已跳过），跳过推送。"
+            exit 0
+          fi
+          git fetch origin main
+          HAS_UNCOMMITTED="$(git status --porcelain)"
+          COMMITS_AHEAD="$(git rev-list --count "origin/${HEAD_REF}..HEAD")"
+
+          if [ -z "${HAS_UNCOMMITTED}" ] && [ "${COMMITS_AHEAD}" -eq 0 ]; then
             echo "[INFO] 本轮返工未产生代码改动，跳过推送。"
             exit 0
           fi
 
-          if git status --porcelain | awk '{print $2}' | grep -qE '^(\.github/|AGENTS\.md$)'; then
-            echo "::error::Dev Agent 禁止修改 .github/ 或 AGENTS.md！"
+          PROTECTED_CHANGED="$({
+            git diff --name-only origin/main...HEAD
+            git diff --name-only
+            git diff --name-only --cached
+            git ls-files --others --exclude-standard
+          } | sort -u | grep -E '^(\.github/|AGENTS\.md$)' || true)"
+          if [ -n "${PROTECTED_CHANGED}" ]; then
+            echo "::error::Dev Agent 禁止修改 .github/ 或 AGENTS.md！检测到受保护文件变更: ${PROTECTED_CHANGED}"
             exit 1
           fi
 
           python -m compileall -q src tests
           python -m pytest -q
 
-          HEAD_REF="$(gh pr view "${PR_NUM}" --json headRefName --jq '.headRefName')"
           ORIG_SHA="$(gh pr view "${PR_NUM}" --json headRefOid --jq '.headRefOid[0:7]')"
           REWORK_ROUNDS="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [DEV-REWORK] -->"))] | length')"
           NEXT_ROUND=$((REWORK_ROUNDS + 1))
 
-          git config user.name "finhub-dev-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add -A
-          git commit -m "fix(rework): address QA review on PR #${PR_NUM} (round ${NEXT_ROUND})"
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "finhub-dev-bot"
+            git config user.email "actions@users.noreply.github.com"
+            git add -A
+            git commit -m "fix(rework): address QA review on PR #${PR_NUM} (round ${NEXT_ROUND})"
+          else
+            echo "[INFO] 检测到分支已存在 ${COMMITS_AHEAD} 个本地提交，直接复用并推送。"
+          fi
           git push origin "${HEAD_REF}"
 
           gh pr comment "${PR_NUM}" --body "$(printf '<!-- [DEV-REWORK] -->\n🔧 **Dev 自动返工完成（第 %s/%s 轮，基于 %s）**：已修复并提交至 `%s`，本地 `pytest` 全绿。' "${NEXT_ROUND}" "${MAX_FIX_ROUNDS}" "${ORIG_SHA}" "${HEAD_REF}")"

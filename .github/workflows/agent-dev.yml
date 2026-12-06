@@ -76,12 +76,12 @@ jobs:
             cat .agents/prompts/dev.md
             echo ""
             echo "=== 待处理 Issue #${ISSUE_NUM} ==="
-            gh issue view "${ISSUE_NUM}" --json title,body,labels
+            gh issue view "${ISSUE_NUM}" --json title,body,labels,comments
             echo ""
             echo "=== 架构参考 docs/technical/ARCHITECTURE.md ==="
             cat docs/technical/ARCHITECTURE.md
             echo ""
-            echo "请在当前分支直接修改 src/、tests/ 与 docs/technical/，并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。"
+            echo "请在当前分支直接修改 src/、tests/ 与 docs/technical/（如带 user-facing 标签同步更新 docs/product/USER_GUIDE.md），并运行 python -m pytest -q 确保全部通过。严禁修改 .github/ 与 AGENTS.md。无需执行 git push 或 gh pr create（工作流会在校验通过后统一提交、推送并创建 PR）。"
           } | npx --yes @deepseek-ai/dsh@latest --profile headless --json
 
       - name: Guard protected files, verify tests, and open PR
@@ -89,15 +89,28 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
         run: |
-          if [ -z "$(git status --porcelain)" ]; then
+          if [ "$(git branch --show-current)" != "feat/issue-${ISSUE_NUM}" ]; then
+            echo "[INFO] 当前分支非 feat/issue-${ISSUE_NUM}（上一阶段已跳过），跳过后续校验与推送。"
+            exit 0
+          fi
+          HAS_UNCOMMITTED="$(git status --porcelain)"
+          COMMITS_AHEAD="$(git rev-list --count origin/main..HEAD)"
+
+          if [ -z "${HAS_UNCOMMITTED}" ] && [ "${COMMITS_AHEAD}" -eq 0 ]; then
             echo "[INFO] 未检测到代码改动，释放 in-progress 并跳过提交 PR。"
             gh issue edit "${ISSUE_NUM}" --remove-label "in-progress" || true
             gh issue comment "${ISSUE_NUM}" --body "ℹ️ **Dev 自动执行未产生代码改动**：已自动释放 \`in-progress\` 标签，请检查 Issue 描述是否足够明确或稍后重试。" || true
             exit 0
           fi
 
-          if git status --porcelain | awk '{print $2}' | grep -qE '^(\.github/|AGENTS\.md$)'; then
-            echo "::error::Dev Agent 禁止修改 .github/ 或 AGENTS.md！"
+          PROTECTED_CHANGED="$({
+            git diff --name-only origin/main...HEAD
+            git diff --name-only
+            git diff --name-only --cached
+            git ls-files --others --exclude-standard
+          } | sort -u | grep -E '^(\.github/|AGENTS\.md$)' || true)"
+          if [ -n "${PROTECTED_CHANGED}" ]; then
+            echo "::error::Dev Agent 禁止修改 .github/ 或 AGENTS.md！检测到受保护文件变更: ${PROTECTED_CHANGED}"
             exit 1
           fi
 
@@ -110,10 +123,14 @@ jobs:
           python -m compileall -q src tests
           python -m pytest -q
 
-          git config user.name "finhub-dev-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add -A
-          git commit -m "feat: resolve issue #${ISSUE_NUM}"
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "finhub-dev-bot"
+            git config user.email "actions@users.noreply.github.com"
+            git add -A
+            git commit -m "feat: resolve issue #${ISSUE_NUM}"
+          else
+            echo "[INFO] 检测到分支已存在 ${COMMITS_AHEAD} 个本地提交，直接复用并推送。"
+          fi
           git push -u origin "feat/issue-${ISSUE_NUM}" --force-with-lease
 
           if ! gh pr view "feat/issue-${ISSUE_NUM}" >/dev/null 2>&1; then
