@@ -34,6 +34,21 @@ def commission(amount: float, fee_pct: float, min_fee: float = 0.0) -> float:
     return max(amount * fee_pct / 100.0, min_fee)
 
 
+def _commission_parts(
+    amount: float, fee_pct: float, min_fee: float = 0.0
+) -> tuple[float, float, float]:
+    """拆解单笔佣金为 ``(实收佣金, 按费率佣金, 最低佣金补足差额)``。
+
+    恒等式：``实收佣金 == 按费率佣金 + 补足差额``。金额为 0 时三者均为 0。
+    该函数只在实际成交时调用，不进入逐 bar 热循环。
+    """
+    if amount <= 0:
+        return 0.0, 0.0, 0.0
+    rate_fee = amount * fee_pct / 100.0
+    actual = rate_fee if rate_fee >= min_fee else min_fee
+    return actual, rate_fee, actual - rate_fee
+
+
 def round_trip_cost_pct(
     amount: float,
     fee_pct: float,
@@ -158,6 +173,10 @@ def _empty_backtest() -> dict:
         "min_float_pnl": 0.0,
         "min_equity_pnl": 0.0,
         "total_fees": 0.0,
+        "rate_commission": 0.0,
+        "min_fee_surcharge": 0.0,
+        "min_fee_trades": 0,
+        "min_fee_surcharge_pct": 0.0,
         "realized_pnl": 0.0,
         "unrealized_pnl": 0.0,
         "skipped_buys": 0,
@@ -263,6 +282,9 @@ def run_backtest(
     holding_cost = 0.0
     min_sell_level: float | None = None
     total_fees = 0.0
+    rate_commission = 0.0
+    min_fee_surcharge = 0.0
+    min_fee_trades = 0
     realized_pnl = 0.0
     realized_trades = 0
     win_count = 0
@@ -343,6 +365,7 @@ def run_backtest(
 
     def do_buy(idx: int, current_day: str, stamp: str) -> None:
         nonlocal cash, total_fees, turnover, buy_count, skipped_buys
+        nonlocal rate_commission, min_fee_surcharge, min_fee_trades
         nonlocal holding_shares, holding_cost
         if idx in positions:
             return
@@ -352,13 +375,17 @@ def run_backtest(
         level = buyable[idx]
         fill = level * (1 + slip)
         amount = fill * shares
-        fee = commission(amount, fee_pct, min_fee)
+        fee, rate_fee, surcharge = _commission_parts(amount, fee_pct, min_fee)
         xfer = amount * transfer_rate
         cost = amount + fee + xfer
         if cost > cash + 1e-9:
             skipped_buys += 1
             return
         cash -= cost
+        rate_commission += rate_fee
+        min_fee_surcharge += surcharge
+        if surcharge > 0:
+            min_fee_trades += 1
         total_fees += fee + xfer
         turnover += amount
         buy_count += 1
@@ -379,6 +406,7 @@ def run_backtest(
     ) -> None:
         nonlocal cash, total_fees, turnover, sell_count, rounds, realized_pnl
         nonlocal realized_trades, win_count, loss_count, gross_profit, gross_loss
+        nonlocal rate_commission, min_fee_surcharge, min_fee_trades
         nonlocal holding_shares, holding_cost
         pos = positions.pop(idx)
         holding_shares -= pos["shares"]
@@ -386,7 +414,11 @@ def run_backtest(
         refresh_min_sell_level()
         fill = price * (1 - slip)
         amount = fill * pos["shares"]
-        fee = commission(amount, fee_pct, min_fee)
+        fee, rate_fee, surcharge = _commission_parts(amount, fee_pct, min_fee)
+        rate_commission += rate_fee
+        min_fee_surcharge += surcharge
+        if surcharge > 0:
+            min_fee_trades += 1
         stamp_tax = amount * stamp_rate
         xfer = amount * transfer_rate
         proceeds = amount - fee - stamp_tax - xfer
@@ -437,6 +469,7 @@ def run_backtest(
     ) -> None:
         nonlocal cash, total_fees, turnover, sell_count, realized_pnl, base_lot
         nonlocal realized_trades, win_count, loss_count, gross_profit, gross_loss
+        nonlocal rate_commission, min_fee_surcharge, min_fee_trades
         nonlocal holding_shares, holding_cost
         if not base_lot:
             return
@@ -445,7 +478,11 @@ def run_backtest(
         holding_cost -= lot["price"] * lot["shares"]
         fill = price * (1 - slip)
         amount = fill * lot["shares"]
-        fee = commission(amount, fee_pct, min_fee)
+        fee, rate_fee, surcharge = _commission_parts(amount, fee_pct, min_fee)
+        rate_commission += rate_fee
+        min_fee_surcharge += surcharge
+        if surcharge > 0:
+            min_fee_trades += 1
         stamp_tax = amount * stamp_rate
         xfer = amount * transfer_rate
         proceeds = amount - fee - stamp_tax - xfer
@@ -507,13 +544,17 @@ def run_backtest(
                     break
                 fill = first_open * (1 + slip)
                 amount = fill * shares
-                fee = commission(amount, fee_pct, min_fee)
+                fee, rate_fee, surcharge = _commission_parts(amount, fee_pct, min_fee)
                 xfer = amount * transfer_rate
                 cost = amount + fee + xfer
                 if cost > cash + 1e-9:
                     skipped_buys += 1
                     break
                 cash -= cost
+                rate_commission += rate_fee
+                min_fee_surcharge += surcharge
+                if surcharge > 0:
+                    min_fee_trades += 1
                 total_fees += fee + xfer
                 turnover += amount
                 buy_count += 1
@@ -548,11 +589,15 @@ def run_backtest(
         if init_shares > 0:
             fill = first_open * (1 + slip)
             amount = fill * init_shares
-            fee = commission(amount, fee_pct, min_fee)
+            fee, rate_fee, surcharge = _commission_parts(amount, fee_pct, min_fee)
             xfer = amount * transfer_rate
             cost = amount + fee + xfer
             if cost <= cash + 1e-9:
                 cash -= cost
+                rate_commission += rate_fee
+                min_fee_surcharge += surcharge
+                if surcharge > 0:
+                    min_fee_trades += 1
                 total_fees += fee + xfer
                 turnover += amount
                 target = next(
@@ -809,6 +854,12 @@ def run_backtest(
             "min_float_pnl": min_unrealized_pnl,
             "min_equity_pnl": min_equity_pnl,
             "total_fees": total_fees,
+            "rate_commission": rate_commission,
+            "min_fee_surcharge": min_fee_surcharge,
+            "min_fee_trades": min_fee_trades,
+            "min_fee_surcharge_pct": (
+                min_fee_surcharge / total_fees * 100.0 if total_fees > 0 else 0.0
+            ),
             "realized_pnl": realized_pnl,
             "unrealized_pnl": net_profit - realized_pnl,
             "skipped_buys": skipped_buys,

@@ -27,6 +27,10 @@ EXTRA_KEYS: tuple[str, ...] = (
     "total_return_pct",
     "net_profit",
     "total_fees",
+    "rate_commission",
+    "min_fee_surcharge",
+    "min_fee_trades",
+    "min_fee_surcharge_pct",
     "trade_count",
     "trading_days",
 )
@@ -123,6 +127,12 @@ def compute_metrics(backtest: dict, capital: float) -> dict:
     gross_profit = float(backtest.get("gross_profit") or 0.0)
     gross_loss = float(backtest.get("gross_loss") or 0.0)
     total_fees = float(backtest.get("total_fees") or 0.0)
+    rate_commission = float(backtest.get("rate_commission") or 0.0)
+    min_fee_surcharge = float(backtest.get("min_fee_surcharge") or 0.0)
+    min_fee_trades = int(backtest.get("min_fee_trades") or 0)
+    min_fee_surcharge_pct = (
+        min_fee_surcharge / total_fees * 100.0 if total_fees > 0 else 0.0
+    )
 
     return {
         "realized_annual_pct": _finite(realized_annual_pct, 0.0) or 0.0,
@@ -142,6 +152,10 @@ def compute_metrics(backtest: dict, capital: float) -> dict:
         "total_return_pct": net_profit / capital * 100.0 if capital > 0 else 0.0,
         "net_profit": net_profit,
         "total_fees": total_fees,
+        "rate_commission": rate_commission,
+        "min_fee_surcharge": min_fee_surcharge,
+        "min_fee_trades": min_fee_trades,
+        "min_fee_surcharge_pct": min_fee_surcharge_pct,
         "trade_count": realized_trades,
         "trading_days": trading_days,
     }
