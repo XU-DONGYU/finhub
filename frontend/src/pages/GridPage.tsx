@@ -8,6 +8,7 @@ import { useToast } from '@/components/ToastProvider';
 import { Badge } from '@/components/ui/Badge';
 import { KpiGrid, SectionCard } from '@/components/ui/Card';
 import { InlineNotice } from '@/components/ui/StatePanel';
+import { assetKindForCode, lotSizeForCode, minFeeErosion, summarizeGrid } from '@/lib/gridSummary';
 import { GridLadderChart } from '@/components/charts/GridLadderChart';
 import { BacktestWorkspace, SharedGridParams } from './BacktestWorkspace';
 
@@ -281,7 +282,9 @@ export function GridPage(_props: Readonly<GridPageProps>) {
   const limitRatio = firstNum(row, ['limit_ratio']);
   const suspendRatio = firstNum(row, ['suspend_ratio']);
   const score = firstNum(row, ['score']) ?? firstNum(res, ['fit_score']);
-  const lotCost = isNum(curPrice) ? curPrice * 100 : null;
+  const lotSize = lotSizeForCode(code);
+  const lotUnit = assetKindForCode(code) === 'cb' ? '张' : '股';
+  const lotCost = isNum(curPrice) ? curPrice * lotSize : null;
 
   // Summary board calculation
   const btKind = btLatest?.kind || '';
@@ -328,23 +331,41 @@ export function GridPage(_props: Readonly<GridPageProps>) {
     firstNum(btBestGrid, ['gap_pct']) ??
     (isNum(kSummary) && isNum(atrPct) ? kSummary * atrPct : firstNum(mainGrid, ['gap_pct']));
 
-  let gridCount = firstNum(btCfg, ['buy_levels']) ?? firstNum(btBestGrid, ['buy_levels']);
-  if (!isNum(gridCount) && isNum(effLower) && isNum(effUpper) && effUpper > effLower && isNum(gapPct) && gapPct > 0) {
-    gridCount = Math.max(1, Math.round(Math.log(effUpper / effLower) / Math.log(1 + gapPct / 100)));
-  } else if (!isNum(gridCount)) {
-    const lvls = arr(mainGrid.levels);
-    gridCount = lvls.length > 1 ? lvls.length - 1 : firstNum(mainGrid, ['grids']);
-  }
-
-  const baseGrids =
-    isNum(effLower) && isNum(effUpper) && isNum(curPrice) && isNum(gridCount) && gridCount > 0 && effUpper > effLower
-      ? Math.round(gridCount * Math.min(1, Math.max(0, (effUpper - curPrice) / (effUpper - effLower))))
-      : null;
-
-  const estCapital =
-    firstNum(btCfg, ['capital_required']) ??
-    firstNum(btBestGrid, ['capital_required']) ??
-    (isNum(gridCount) && isNum(effLower) && isNum(effUpper) ? gridCount * ((effLower + effUpper) / 2) * 100 : null);
+  const backtestGrid = btLatest
+    ? {
+        buyLevels: firstNum(btCfg, ['buy_levels']) ?? firstNum(btBestGrid, ['buy_levels']),
+        capitalRequired: firstNum(btCfg, ['capital_required']) ?? firstNum(btBestGrid, ['capital_required']),
+        levels:
+          arr<number>(btCfg.levels).length >= 2
+            ? arr<number>(btCfg.levels)
+            : arr<number>(btBestGrid.levels).length >= 2
+              ? arr<number>(btBestGrid.levels)
+              : null,
+      }
+    : null;
+  const summary = summarizeGrid({
+    code,
+    lower: effLower,
+    upper: effUpper,
+    currentPrice: curPrice,
+    gapPct,
+    feePct: Number(feePct),
+    minFee: Number(minFee),
+    transferFeePct: Number(transferFeePct),
+    backtest: backtestGrid,
+    fallbackLevels: arr<number>(mainGrid.levels),
+  });
+  const gridCount = summary.gridCount;
+  const baseGrids = summary.baseGrids;
+  const estCapital = summary.estCapital;
+  const feeWarning = minFeeErosion({
+    code,
+    currentPrice: curPrice,
+    feePct: Number(feePct),
+    minFee: Number(minFee),
+    stampTaxPct: Number(stampTaxPct),
+    transferFeePct: Number(transferFeePct),
+  });
 
   const stopNum = Number(stopLossPct);
   const stopPrice = isNum(effLower) && isNum(stopNum) && stopNum > 0 ? effLower * (1 - stopNum / 100) : null;
@@ -556,7 +577,7 @@ export function GridPage(_props: Readonly<GridPageProps>) {
                   { label: '换手率', value: isNum(turnover) ? ratioPct(turnover, 2) : MISSING },
                   { label: '涨跌停占比', value: isNum(limitRatio) ? ratioPct(limitRatio, 2) : MISSING },
                   { label: '停牌占比', value: isNum(suspendRatio) ? ratioPct(suspendRatio, 2) : MISSING },
-                  { label: '1手(100股)金额', value: isNum(lotCost) ? money(lotCost) : MISSING },
+                  { label: `1手(${lotSize}${lotUnit})金额`, value: isNum(lotCost) ? money(lotCost) : MISSING },
                   { label: '适配/筛选分', value: isNum(score) ? `${num(score, 1)} 分` : MISSING },
                 ]}
               />
@@ -599,16 +620,38 @@ export function GridPage(_props: Readonly<GridPageProps>) {
             : `${String(quote.name || code)} · ${kSource} · 单网格每次 1 手`
         }
       >
+        {feeWarning && (
+          <InlineNotice tone="warn" className="mb-3">
+            <div className="space-y-1">
+              <div className="font-semibold">最低佣金侵蚀警示</div>
+              <p>
+                单格 1 手（{feeWarning.lotSize} {lotUnit}）金额约 <span className="font-mono">{money(feeWarning.lotCost)}</span> 元，
+                按 {num(Number(feePct), 3)}% 计算的单边佣金约{' '}
+                <span className="font-mono">{money(feeWarning.lotCost * (Number(feePct) / 100))}</span> 元，低于最低佣金{' '}
+                <span className="font-mono">{money(Number(minFee))}</span> 元；实际单边佣金率约{' '}
+                <span className="font-mono">{pct(feeWarning.actualOneWayFeePct, 3)}</span>，双边总成本率约{' '}
+                <span className="font-mono">{pct(feeWarning.roundTripCostPct, 3)}</span>（含卖出印花税与双边过户费）。
+              </p>
+              <p>
+                触发门槛：单格金额需 ≥ <span className="font-mono">{money(feeWarning.thresholdAmount)}</span> 元
+                （约 <span className="font-mono">{price(feeWarning.thresholdPrice, 3)}</span> 元/{lotUnit}）；
+                建议将每格手数提高至至少 <span className="font-mono">{feeWarning.suggestedLots ?? MISSING}</span> 手，
+                或将网格间距 k 调宽到使单格间距 ≥ <span className="font-mono">{pct(feeWarning.suggestedGapPct, 2)}</span>
+                （覆盖双边成本并留 0.15% 缓冲）。
+              </p>
+            </div>
+          </InlineNotice>
+        )}
         <KpiGrid
           items={[
             { label: '网格下限', value: isNum(effLower) ? price(effLower, 3) : MISSING, sub: boundTag },
             { label: '网格上限', value: isNum(effUpper) ? price(effUpper, 3) : MISSING, sub: stopPrice != null ? `止损线 ${price(stopPrice, 3)}` : '未设止损' },
             { label: '价格中轴', value: isNum(midAxis) ? price(midAxis, 3) : MISSING, sub: isNum(firstNum(axis, ['median60'])) ? `60日中位 ${price(firstNum(axis, ['median60']), 3)}` : undefined },
             { label: '参数 K（密度）', value: isNum(kSummary) ? num(kSummary, 2) : MISSING, sub: kSource },
-            { label: '网格间距', value: isNum(gapPct) ? pct(gapPct, 2) : MISSING, sub: 'k × ATR%' },
-            { label: '网格总格数', value: isNum(gridCount) ? `${int(gridCount)} 格` : MISSING, sub: '每次固定 100 股' },
-            { label: '默认底仓格数', value: isNum(baseGrids) ? `${int(baseGrids)} 格` : MISSING, sub: isNum(baseGrids) && isNum(curPrice) ? `按最新价 ${price(curPrice, 3)} 元` : undefined },
-            { label: '预计所需总资金', value: isNum(estCapital) ? money(estCapital) : MISSING, sub: isNum(lotCost) ? `单格 1 手 ≈ ${money(lotCost)}` : undefined },
+            { label: '网格间距', value: isNum(gapPct) ? pct(gapPct, 2) : MISSING, sub: '精确等比档位 · k × ATR%' },
+            { label: '网格总格数', value: isNum(gridCount) ? `${int(gridCount)} 格` : MISSING, sub: summary.gridSource === 'backtest' ? '来自 5 分钟回测 buy_levels' : `每次固定 ${lotSize} ${lotUnit}` },
+            { label: '默认底仓格数', value: isNum(baseGrids) ? `${int(baseGrids)} 格` : MISSING, sub: isNum(baseGrids) && isNum(curPrice) ? `按最新价 ${price(curPrice, 3)} 元的上方待卖档位` : undefined },
+            { label: '预计所需总资金', value: isNum(estCapital) ? money(estCapital) : MISSING, sub: isNum(lotCost) ? `单格 1 手 ≈ ${money(lotCost)}${summary.capitalSource === 'backtest' ? ' · 回测 capital_required' : ' · 含佣金与过户费'}` : undefined },
             {
               label: returnLabel,
               value: isNum(expectedAnnualPct) ? signedPct(expectedAnnualPct, 2) : MISSING,

@@ -200,6 +200,52 @@ def test_grid_page_integrates_backtest_and_grouped_inputs():
     assert "screenerItems" in grid_tsx
 
 
+def test_grid_summary_geometric_and_min_fee_guard():
+    """总结看板：精确等比档位 + 5m 回测优先 + 最低佣金侵蚀警示 + 文档/构建产物同步。"""
+    grid_tsx = _read(FE_PAGES / "GridPage.tsx")
+    summary_ts = _read(FE_SRC / "lib" / "gridSummary.ts")
+    guide = _read(ROOT / "docs" / "product" / "USER_GUIDE.md")
+    architecture = _read(ROOT / "docs" / "technical" / "ARCHITECTURE.md")
+
+    # 1) GridPage 必须消费纯计算模块，不再使用线性比例 / 算术中值估算。
+    assert "from '@/lib/gridSummary'" in grid_tsx
+    assert "summarizeGrid(" in grid_tsx
+    assert "minFeeErosion(" in grid_tsx
+    assert "buy_levels" in grid_tsx and "capital_required" in grid_tsx
+    assert "(effUpper - curPrice) / (effUpper - effLower)" not in grid_tsx, "底仓不应再按线性比例估算"
+    assert "((effLower + effUpper) / 2)" not in grid_tsx, "资金不应再按算术中值估算"
+
+    # 2) 纯函数口径：等比档位、最高档不买、可转债 10 张/手、最低佣金门槛。
+    for token in ("buildGeometricLevels", "summarizeGrid", "minFeeErosion", "lotSizeForCode"):
+        assert f"export function {token}" in summary_ts, f"gridSummary.ts 缺少纯函数 {token}"
+    assert "(1 + gap)" in summary_ts or "1 + gap" in summary_ts
+    assert "MAX_LEVELS" in summary_ts
+    assert "'cb'" in summary_ts and "LOT_SIZE_CB = 10" in summary_ts
+    assert "LOT_SIZE_STOCK_ETF = 100" in summary_ts
+
+    # 3) 警示必须位于 #grid-summary 内，且仅在触发时渲染。
+    summary_start = grid_tsx.index('id="grid-summary"')
+    summary_block = grid_tsx[summary_start:]
+    assert "最低佣金侵蚀警示" in summary_block
+    assert '<InlineNotice tone="warn"' in summary_block
+    assert "{feeWarning && (" in summary_block
+    for label in ("触发门槛", "实际单边佣金率", "双边总成本率", "含卖出印花税与双边过户费", "每格手数", "网格间距 k"):
+        assert label in summary_block, f"最低佣金警示缺少口径：{label}"
+
+    # 4) 构建产物包含同一警示文案，且仍无外链 CDN（离线资产）。
+    built_js = "\n".join(_read(path) for path in sorted(ASSETS_DIR.glob("*.js")))
+    for label in ("最低佣金侵蚀警示", "触发门槛", "双边总成本率", "精确等比档位"):
+        assert label in built_js, f"构建产物缺少看板文案：{label}"
+    for marker in CDN_MARKERS:
+        assert marker not in built_js, f"构建产物出现外链 CDN：{marker}"
+
+    # 5) 用户手册与架构说明同步。
+    for label in ("精确等比档位", "最低佣金侵蚀实时警示", "双边总成本率", "10 张/手", "capital_required"):
+        assert label in guide, f"USER_GUIDE §4 缺少：{label}"
+    for label in ("gridSummary.ts", "buildGeometricLevels", "minFeeErosion", "capital_required"):
+        assert label in architecture, f"ARCHITECTURE §7 缺少：{label}"
+
+
 def test_backtest_page_is_independent_and_uses_contract():
     page = _read(FE_PAGES / "BacktestWorkspace.tsx")
     api_ts = _read(API_TS)
