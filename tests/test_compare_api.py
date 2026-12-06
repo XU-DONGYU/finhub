@@ -289,3 +289,20 @@ def test_compare_covering_index_preserialized_json_and_cache_invalidation(tmp_pa
     r2 = client.get("/api/v1/compare")
     assert r2.status_code == 200
     assert r2.json()["data"]["max_date"] == "2026-01-13"
+
+    # 写入 stock_cap 股本后，/api/v1/compare 应计算 end_market_cap = total_shares * end_close 并切换 area_metric="market_cap"
+    repos.instrument.upsert_stock_caps([
+        {"instrument_id": id_a, "total_shares": 1e9, "total_mv": 1e10, "ref_price": 10.0, "as_of": "2026-01-13", "source": "test"},
+        {"instrument_id": id_b, "total_shares": 2e9, "total_mv": 4e10, "ref_price": 20.0, "as_of": "2026-01-13", "source": "test"},
+    ])
+    market_service.invalidate_compare_cache()
+    r3 = client.get("/api/v1/compare")
+    assert r3.status_code == 200
+    d3 = r3.json()["data"]
+    assert d3["area_metric"] == "market_cap"
+    assert d3["cap_coverage_pct"] == 100.0
+    by_code = {it["code"]: it for it in d3["items"]}
+    # id_a 在 2026-01-13 收盘 12.0 -> 市值 120 亿
+    assert by_code["600000"]["end_market_cap"] == 12e9
+    # id_b 末日回溯 2026-01-06 收盘 21.0 -> 市值 420 亿
+    assert by_code["000001"]["end_market_cap"] == 42e9

@@ -101,3 +101,57 @@ def test_main_force_payload_service(tmp_path, monkeypatch):
     assert len(payload["clues"]) >= 2
     assert len(payload["etf_items"]) == 2
     assert len(payload["dragon_items"]) == 1
+
+
+def test_main_force_payload_follows_selected_date_and_window_days(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINHUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FINHUB_HOME", str(tmp_path))
+    from finhub.config import get_settings
+    get_settings.cache_clear()
+    from finhub.api.deps import get_db, get_repos, reset_state
+    reset_state()
+    from fastapi.testclient import TestClient
+    from finhub.api.app import create_app
+    from finhub.services import tracking
+
+    get_db().init()
+    repos = get_repos()
+
+    dates = [f"2026-11-{day:02d}" for day in range(10, 22)]  # 12 trading days
+    repos.track.set_calendar(dates, "test")
+    iid = repos.track.ensure_instrument("etf", "510300", "沪深300ETF", "SH")
+    repos.track.upsert_etf_profile(iid, {"group_id": "000300", "exchange": "SH"})
+
+    flow_rows = []
+    for idx, d in enumerate(dates):
+        # 每日申赎额逐日递增，方便区分不同交易日与不同窗口累计
+        amt = float((idx + 1) * 1e8)
+        flow_rows.append((d, iid, "final", 100, 90, 10, 0.01, 4.0, "nav", amt, 6.0, 0.03, "cold", 60, 1, 0))
+    signals = [
+        {"date": dates[2], "level": "L1", "code": "510300", "name": "沪深300ETF", "group_id": "000300", "direction": "in", "amount_est": 3e8},
+        {"date": dates[-1], "level": "L1", "code": "510300", "name": "沪深300ETF", "group_id": "000300", "direction": "in", "amount_est": 12e8},
+    ]
+    repos.track.save_flow(dates, flow_rows, signals)
+
+    client = TestClient(create_app())
+    # 1. 切换交易日为中间日 dates[5] (amount = 6e8)，days=5 -> 仅累计到 dates[5]，不泄露后期信号
+    r_mid_5 = client.get("/api/v1/track/main-force", params={"date": dates[5], "days": 5}).json()["data"]
+    assert r_mid_5["date"] == dates[5]
+    assert r_mid_5["window_days"] == 5
+    nt_mid_5 = next(f for f in r_mid_5["forces"] if f["id"] == "national_team")
+    assert nt_mid_5["net_amount"] == 6e8
+    assert nt_mid_5["window_net_amount"] == sum((i + 1) * 1e8 for i in range(1, 6))  # 2+3+4+5+6 = 20e8
+    assert all(str(c.get("date") or "") <= dates[5] for c in r_mid_5["clues"])
+
+    # 2. 同交易日 dates[5] 下切换窗口 days=20 -> 包含从起点的前 6 日全部累计 (1+2+3+4+5+6 = 21e8)
+    r_mid_20 = client.get("/api/v1/track/main-force", params={"date": dates[5], "days": 20}).json()["data"]
+    nt_mid_20 = next(f for f in r_mid_20["forces"] if f["id"] == "national_team")
+    assert nt_mid_20["window_days"] == 6
+    assert nt_mid_20["window_net_amount"] == sum((i + 1) * 1e8 for i in range(0, 6))
+
+    # 3. 切换交易日为最新日 dates[-1] (amount = 12e8)，days=5 -> 单日 12e8，5日累计 8+9+10+11+12 = 50e8
+    r_last_5 = tracking.main_force_payload(repos, day=dates[-1], days=5)
+    nt_last_5 = next(f for f in r_last_5["forces"] if f["id"] == "national_team")
+    assert nt_last_5["net_amount"] == 12e8
+    assert nt_last_5["window_net_amount"] == sum((i + 1) * 1e8 for i in range(7, 12))
+    assert len(r_last_5["clues"]) >= 2

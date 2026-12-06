@@ -313,3 +313,48 @@ def test_slice_group_drilldown_caps_at_120_tiles():
     assert g["other_node"] is not None
     assert g["other_node"]["count"] == 380
     assert g["other_node"]["label"] == "其他（380 只）"
+
+
+def test_compute_and_drilldown_by_end_market_cap():
+    instruments = [
+        {"id": 1, "code": "600000", "name": "大市值银行", "exchange": "SH", "sector": "银行", "is_st": 0, "listing_date": "1999-11-10"},
+        {"id": 2, "code": "600001", "name": "高换手小盘", "exchange": "SH", "sector": "银行", "is_st": 0, "listing_date": "2010-01-01"},
+        {"id": 3, "code": "300750", "name": "大市值电池", "exchange": "SZ", "sector": "电池", "is_st": 0, "listing_date": "2018-06-11"},
+    ]
+    start_bars = {
+        1: {"date": "2026-01-05", "close": 10.0, "volume": 100, "amount": 1000},
+        2: {"date": "2026-01-05", "close": 20.0, "volume": 1000, "amount": 50000},
+        3: {"date": "2026-01-05", "close": 100.0, "volume": 100, "amount": 10000},
+    }
+    end_bars = {
+        1: {"date": "2026-01-15", "close": 11.0, "volume": 100, "amount": 1100},    # +10%
+        2: {"date": "2026-01-15", "close": 18.0, "volume": 1000, "amount": 90000},  # -10%, 成交额大但市值小
+        3: {"date": "2026-01-15", "close": 120.0, "volume": 100, "amount": 12000},  # +20%
+    }
+    stock_caps = {
+        1: {"total_shares": 1e10, "total_mv": 1e11},  # 结束日市值 = 1100 亿
+        2: {"total_shares": 1e8, "total_mv": 2e9},    # 结束日市值 = 18 亿
+        3: {"total_shares": 2e9, "total_mv": 2e11},   # 结束日市值 = 2400 亿
+    }
+    res = compute_market_compare(
+        instruments,
+        start_bars,
+        end_bars,
+        effective_from="2026-01-05",
+        effective_to="2026-01-15",
+        stock_caps=stock_caps,
+    )
+    assert res["area_metric"] == "market_cap"
+    assert res["cap_coverage_pct"] == 100.0
+    by_code = {it["code"]: it for it in res["items"]}
+    assert by_code["600000"]["end_market_cap"] == 1100e8
+    assert by_code["600001"]["end_market_cap"] == 18e8
+    assert by_code["300750"]["end_market_cap"] == 2400e8
+
+    # 按行业分组：电池(2400亿)排在银行(1118亿)之前；银行组内大市值银行排在前面，且按市值加权涨跌
+    groups = slice_group_drilldown(res["items"], group_by="sector")
+    assert [g["key"] for g in groups] == ["电池", "银行"]
+    assert groups[1]["visible_items"][0]["code"] == "600000"
+    assert groups[1]["total_market_cap"] == 1118e8
+    expected_bank_avg = round((10.0 * 1100e8 + (-10.0) * 18e8) / 1118e8, 2)
+    assert groups[1]["avg_return_pct"] == expected_bank_avg

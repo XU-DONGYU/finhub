@@ -22,6 +22,7 @@ export interface CompareStockItem {
   readonly end_close: number;
   readonly return_pct: number;
   readonly end_amount: number;
+  readonly end_market_cap?: number;
   readonly is_fallback: boolean;
 }
 
@@ -29,6 +30,7 @@ export interface TreemapOtherNode {
   readonly label: string;
   readonly count: number;
   readonly totalAmount: number;
+  readonly totalMarketCap: number;
   readonly returnPct: number;
   readonly items: readonly CompareStockItem[];
 }
@@ -37,7 +39,9 @@ export interface TreemapGroup {
   readonly key: string;
   readonly label: string;
   readonly count: number;
+  readonly areaMetric: 'market_cap' | 'amount';
   readonly totalAmount: number;
+  readonly totalMarketCap: number;
   readonly avgReturnPct: number;
   readonly visibleItems: readonly CompareStockItem[];
   readonly otherNode: TreemapOtherNode | null;
@@ -59,6 +63,12 @@ export function buildTreemapGroups(
     return true;
   });
 
+  const useMarketCap = filtered.some((it) => (it.end_market_cap || 0) > 0);
+  const weightOf = (it: CompareStockItem) => {
+    const raw = useMarketCap ? it.end_market_cap || 0 : it.end_amount || 0;
+    return raw > 0 ? raw : 0;
+  };
+
   const buckets = new Map<string, { key: string; label: string; items: CompareStockItem[] }>();
   for (const it of filtered) {
     const key = opts.groupBy === 'sector' ? it.sector || '未分类' : it.board || 'other';
@@ -74,7 +84,10 @@ export function buildTreemapGroups(
   const out: TreemapGroup[] = [];
   for (const entry of buckets.values()) {
     const sorted = [...entry.items].sort(
-      (a, b) => (b.end_amount || 0) - (a.end_amount || 0) || a.code.localeCompare(b.code),
+      (a, b) =>
+        weightOf(b) - weightOf(a) ||
+        (b.end_amount || 0) - (a.end_amount || 0) ||
+        a.code.localeCompare(b.code),
     );
     const n = sorted.length;
     let topCount = n;
@@ -86,12 +99,16 @@ export function buildTreemapGroups(
     const otherItems = sorted.slice(topCount);
 
     const totalAmount = sorted.reduce((acc, x) => acc + (x.end_amount > 0 ? x.end_amount : 0), 0);
+    const totalMarketCap = sorted.reduce(
+      (acc, x) => acc + (x.end_market_cap && x.end_market_cap > 0 ? x.end_market_cap : 0),
+      0,
+    );
+    const totalWeight = useMarketCap ? totalMarketCap : totalAmount;
     const avgReturnPct =
-      totalAmount > 0
+      totalWeight > 0
         ? Number(
             (
-              sorted.reduce((acc, x) => acc + x.return_pct * (x.end_amount > 0 ? x.end_amount : 0), 0) /
-              totalAmount
+              sorted.reduce((acc, x) => acc + x.return_pct * weightOf(x), 0) / totalWeight
             ).toFixed(2),
           )
         : Number((sorted.reduce((acc, x) => acc + x.return_pct, 0) / Math.max(1, n)).toFixed(2));
@@ -99,14 +116,16 @@ export function buildTreemapGroups(
     let otherNode: TreemapOtherNode | null = null;
     if (otherItems.length > 0) {
       const otherAmt = otherItems.reduce((acc, x) => acc + (x.end_amount > 0 ? x.end_amount : 0), 0);
+      const otherMcap = otherItems.reduce(
+        (acc, x) => acc + (x.end_market_cap && x.end_market_cap > 0 ? x.end_market_cap : 0),
+        0,
+      );
+      const otherWeight = useMarketCap ? otherMcap : otherAmt;
       const otherRet =
-        otherAmt > 0
+        otherWeight > 0
           ? Number(
               (
-                otherItems.reduce(
-                  (acc, x) => acc + x.return_pct * (x.end_amount > 0 ? x.end_amount : 0),
-                  0,
-                ) / otherAmt
+                otherItems.reduce((acc, x) => acc + x.return_pct * weightOf(x), 0) / otherWeight
               ).toFixed(2),
             )
           : Number(
@@ -116,6 +135,7 @@ export function buildTreemapGroups(
         label: `其他（${otherItems.length} 只）`,
         count: otherItems.length,
         totalAmount: Number(otherAmt.toFixed(2)),
+        totalMarketCap: Number(otherMcap.toFixed(2)),
         returnPct: otherRet,
         items: otherItems,
       };
@@ -125,13 +145,19 @@ export function buildTreemapGroups(
       key: entry.key,
       label: entry.label,
       count: n,
+      areaMetric: useMarketCap ? 'market_cap' : 'amount',
       totalAmount: Number(totalAmount.toFixed(2)),
+      totalMarketCap: Number(totalMarketCap.toFixed(2)),
       avgReturnPct,
       visibleItems,
       otherNode,
     });
   }
 
-  out.sort((a, b) => b.totalAmount - a.totalAmount || b.count - a.count || a.key.localeCompare(b.key));
+  out.sort((a, b) => {
+    const wa = useMarketCap ? a.totalMarketCap : a.totalAmount;
+    const wb = useMarketCap ? b.totalMarketCap : b.totalAmount;
+    return wb - wa || b.count - a.count || a.key.localeCompare(b.key);
+  });
   return out;
 }

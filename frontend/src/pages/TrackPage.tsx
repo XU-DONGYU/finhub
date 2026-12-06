@@ -62,6 +62,7 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
     queryKey: ['track', 'main-force', days, date],
     queryFn: ({ signal }) => api.trackMainForce({ days, ...(date ? { date } : {}) }, { signal }),
     staleTime: 30_000,
+    placeholderData: (prev) => prev,
   });
 
   const data = isObj(query.data?.data) ? query.data.data : null;
@@ -220,7 +221,7 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
             <select
               id="tf-date"
               disabled={!datesList.length}
-              value={String(data?.date || date)}
+              value={datesList.includes(date) ? date : String(data?.date || date)}
               onChange={(e) => {
                 setDate(e.target.value);
                 store.save('tf-date', e.target.value);
@@ -306,11 +307,17 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
       ) : notSynced ? (
         <SectionCard title="四大主力动向总览">{syncEmptyPanel}</SectionCard>
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 transition-opacity ${query.isFetching ? 'opacity-75' : ''}`}>
           {forces.map((f) => {
             const fid = String(f.id || '');
             const selected = selectedForce === fid;
             const srcMissing = forceSourceMissing(fid);
+            const winDays = Number(f.window_days || data?.window_days || days);
+            const winNet = f.window_net_amount !== undefined ? f.window_net_amount : f.net_amount;
+            const winEtf = f.window_etf_amount !== undefined ? f.window_etf_amount : f.etf_amount;
+            const winDt = f.window_dt_amount !== undefined ? f.window_dt_amount : f.dt_amount;
+            const winCount = f.window_active_count !== undefined ? f.window_active_count : f.active_count;
+            const winTag = String(f.window_status_tag || f.status_tag || '平稳');
             return (
               <button
                 key={fid}
@@ -334,16 +341,23 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
                   {srcMissing ? (
                     <Badge label="数据源未同步" tone="warn" />
                   ) : (
-                    <Badge label={String(f.status_tag || '平稳')} tone={statusTone(String(f.status_tag || ''))} />
+                    <Badge label={winTag} tone={statusTone(winTag)} />
                   )}
                 </div>
                 <div className="mt-3 flex items-baseline justify-between gap-2">
-                  <div className={`font-mono text-xl font-bold ${srcMissing ? 'text-ink-3' : toneTextCls(f.net_amount)}`}>
-                    {srcMissing ? MISSING : signedYi(f.net_amount)}
-                    <span className="ml-1 text-xs font-normal text-ink-3">亿元</span>
+                  <div>
+                    <div className={`font-mono text-xl font-bold ${srcMissing ? 'text-ink-3' : toneTextCls(winNet)}`}>
+                      {srcMissing ? MISSING : signedYi(winNet)}
+                      <span className="ml-1 text-xs font-normal text-ink-3">亿元</span>
+                    </div>
+                    <div className="text-[10px] text-ink-3 mt-0.5">
+                      近{winDays}日累计 · 截至 {dateFull(data?.date)}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-ink-3">
-                    近5日 <b className={`font-mono ${srcMissing ? '' : toneTextCls(f.prev_5d_amount)}`}>{srcMissing ? MISSING : `${signedYi(f.prev_5d_amount)}亿`}</b>
+                  <div className="text-right text-[11px] text-ink-3">
+                    <div>
+                      当日 <b className={`font-mono ${srcMissing ? '' : toneTextCls(f.net_amount)}`}>{srcMissing ? MISSING : `${signedYi(f.net_amount)}亿`}</b>
+                    </div>
                   </div>
                 </div>
                 <div className="mt-2 pt-2 border-t border-border/60 flex items-center justify-between text-[11px] text-ink-3">
@@ -351,13 +365,13 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
                     {srcMissing
                       ? `需同步 ${missingSources.join('、')}`
                       : [
-                          fid !== 'hot_money' ? `ETF ${signedYi(f.etf_amount)}亿` : '',
-                          fid === 'institution' || fid === 'hot_money' ? `龙虎榜 ${signedYi(f.dt_amount)}亿` : '',
+                          fid !== 'hot_money' ? `ETF ${signedYi(winEtf)}亿` : '',
+                          fid === 'institution' || fid === 'hot_money' ? `龙虎榜 ${signedYi(winDt)}亿` : '',
                         ]
                           .filter(Boolean)
                           .join(' · ')}
                   </span>
-                  <span>活跃 {int(f.active_count || 0)} 标的</span>
+                  <span>活跃 {int(winCount || 0)} 标的</span>
                 </div>
               </button>
             );

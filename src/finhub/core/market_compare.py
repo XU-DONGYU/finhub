@@ -63,6 +63,9 @@ def empty_market_compare(
         "max_date": max_date,
         "default_group_by": "board",
         "sector_coverage_pct": 0.0,
+        "cap_coverage_pct": 0.0,
+        "area_metric": "market_cap",
+        "cap_syncing": False,
         "presets": [],
         "summary": {
             "total_active": 0,
@@ -272,6 +275,7 @@ def compute_market_compare(
     min_date: str | None = None,
     max_date: str | None = None,
     trading_dates: list[str] | None = None,
+    stock_caps: dict[int, dict[str, Any]] | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """计算双时点全市场股票涨跌幅、分布桶、缺失与回溯统计。"""
@@ -287,6 +291,8 @@ def compute_market_compare(
     flat_count = 0
     down_count = 0
     has_sector_count = 0
+    has_cap_count = 0
+    cap_map = stock_caps or {}
 
     for inst in instruments:
         iid = int(inst["id"])
@@ -350,6 +356,18 @@ def compute_market_compare(
         raw_amount = eb.get("amount")
         end_amount = float(raw_amount) if raw_amount is not None and float(raw_amount) > 0.0 else 0.0
 
+        cap = cap_map.get(iid) or {}
+        shares_val = cap.get("total_shares")
+        mv_val = cap.get("total_mv")
+        if shares_val is not None and float(shares_val) > 0.0:
+            end_market_cap = float(shares_val) * float(e_close)
+        elif mv_val is not None and float(mv_val) > 0.0:
+            end_market_cap = float(mv_val)
+        else:
+            end_market_cap = 0.0
+        if end_market_cap > 0.0:
+            has_cap_count += 1
+
         items.append({
             "code": code,
             "name": name,
@@ -363,6 +381,7 @@ def compute_market_compare(
             "end_close": round(float(e_close), 4),
             "return_pct": return_pct,
             "end_amount": round(end_amount, 2),
+            "end_market_cap": round(end_market_cap, 2),
             "is_fallback": is_fallback,
         })
 
@@ -370,6 +389,10 @@ def compute_market_compare(
     sector_coverage_pct = (
         round((has_sector_count / matched_count) * 100.0, 2) if matched_count else 0.0
     )
+    cap_coverage_pct = (
+        round((has_cap_count / matched_count) * 100.0, 2) if matched_count else 0.0
+    )
+    area_metric = "market_cap" if has_cap_count > 0 else "amount"
     default_group_by = "sector" if sector_coverage_pct >= 50.0 else "board"
 
     median_ret = round(statistics.median(returns_raw), 2) if returns_raw else None
@@ -401,6 +424,9 @@ def compute_market_compare(
         "max_date": max_date or effective_to,
         "default_group_by": default_group_by,
         "sector_coverage_pct": sector_coverage_pct,
+        "cap_coverage_pct": cap_coverage_pct,
+        "area_metric": area_metric,
+        "cap_syncing": False,
         "presets": build_presets(trading_dates or []),
         "summary": {
             "total_active": total_active,
@@ -435,6 +461,12 @@ def slice_group_drilldown(
         and (not board_filter or board_filter == "all" or it.get("board") == board_filter)
     ]
 
+    use_mcap = any(float(it.get("end_market_cap") or 0.0) > 0.0 for it in filtered)
+
+    def _weight(x: dict[str, Any]) -> float:
+        val = float((x.get("end_market_cap") if use_mcap else x.get("end_amount")) or 0.0)
+        return val if val > 0.0 else 0.0
+
     grouped: dict[str, dict[str, Any]] = {}
     for it in filtered:
         if group_by == "sector":
@@ -450,7 +482,7 @@ def slice_group_drilldown(
     for key, g in grouped.items():
         g_items = sorted(
             g["items"],
-            key=lambda x: (-float(x.get("end_amount") or 0.0), str(x.get("code") or "")),
+            key=lambda x: (-_weight(x), -float(x.get("end_amount") or 0.0), str(x.get("code") or "")),
         )
         n = len(g_items)
         if n <= 2:
@@ -462,11 +494,12 @@ def slice_group_drilldown(
         visible_items = g_items[:top_count]
         other_items = g_items[top_count:]
 
-        total_amount = sum(float(x.get("end_amount") or 0.0) for x in g_items)
-        if total_amount > 0.0:
+        total_amount = sum(max(0.0, float(x.get("end_amount") or 0.0)) for x in g_items)
+        total_market_cap = sum(max(0.0, float(x.get("end_market_cap") or 0.0)) for x in g_items)
+        total_w = total_market_cap if use_mcap else total_amount
+        if total_w > 0.0:
             avg_return_pct = round(
-                sum(float(x["return_pct"]) * float(x.get("end_amount") or 0.0) for x in g_items)
-                / total_amount,
+                sum(float(x["return_pct"]) * _weight(x) for x in g_items) / total_w,
                 2,
             )
         else:
@@ -477,14 +510,12 @@ def slice_group_drilldown(
 
         other_node: dict[str, Any] | None = None
         if other_items:
-            other_amt = sum(float(x.get("end_amount") or 0.0) for x in other_items)
-            if other_amt > 0.0:
+            other_amt = sum(max(0.0, float(x.get("end_amount") or 0.0)) for x in other_items)
+            other_mcap = sum(max(0.0, float(x.get("end_market_cap") or 0.0)) for x in other_items)
+            other_w = other_mcap if use_mcap else other_amt
+            if other_w > 0.0:
                 other_ret = round(
-                    sum(
-                        float(x["return_pct"]) * float(x.get("end_amount") or 0.0)
-                        for x in other_items
-                    )
-                    / other_amt,
+                    sum(float(x["return_pct"]) * _weight(x) for x in other_items) / other_w,
                     2,
                 )
             else:
@@ -496,6 +527,7 @@ def slice_group_drilldown(
                 "label": f"其他（{len(other_items)} 只）",
                 "count": len(other_items),
                 "total_amount": round(other_amt, 2),
+                "total_market_cap": round(other_mcap, 2),
                 "return_pct": other_ret,
                 "items": other_items,
             }
@@ -504,11 +536,19 @@ def slice_group_drilldown(
             "key": key,
             "label": g["label"],
             "count": n,
+            "area_metric": "market_cap" if use_mcap else "amount",
             "total_amount": round(total_amount, 2),
+            "total_market_cap": round(total_market_cap, 2),
             "avg_return_pct": avg_return_pct,
             "visible_items": visible_items,
             "other_node": other_node,
         })
 
-    groups_out.sort(key=lambda x: (-float(x["total_amount"]), -int(x["count"]), x["key"]))
+    groups_out.sort(
+        key=lambda x: (
+            -float(x["total_market_cap"] if use_mcap else x["total_amount"]),
+            -int(x["count"]),
+            x["key"],
+        )
+    )
     return groups_out
