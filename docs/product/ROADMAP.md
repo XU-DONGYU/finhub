@@ -45,8 +45,10 @@
 
 ## Sprint 5 (网格百科与全站口径校准)
 - [x] 完成全站维度、指标、公式与文案交叉验证并输出《网格百科产品规格书》（证据：`docs/product/WIKI_SPEC.md`、`docs/product/CROSS_VALIDATION_AND_IDEAS.md`）
-- [ ] 新增 `#/wiki`「网格百科」页面：逻辑体系、维度指标公式图解与全站专有名词检索表（#126）
-- [ ] 修复交叉验证发现的筛选文案与上市天数口径错误（`screen_rules.py` 与 `screener.js`，#127）
+- [x] 新增 `#/wiki`「网格百科」页面：逻辑体系、维度指标公式图解与全站专有名词检索表（#126，PR #130 / #131）；
+  证据：`tests/test_wiki_page.py::test_wiki_renders_six_chapters_in_logic_order`、`::test_wiki_contains_three_native_svg_diagrams`、`::test_wiki_is_pure_frontend_without_api_calls`、`tests/test_web_assets.py::test_all_routes_registered_and_linked`
+- [x] 修复交叉验证发现的筛选文案与上市天数口径错误（`screen_rules.py` 与前端 `ScreenerPage.tsx`，#127，PR #129）；
+  证据：`tests/test_screen_rules.py::test_etf_listing_detail_shows_one_year`、`::test_us_etf_listing_detail_shows_one_year`、`::test_stock_listing_detail_keeps_two_years`、`tests/test_web_assets.py::test_screener_column_tips_match_metric_units`
 
 ### 候选演进池（来自全站交叉验证）
 - 百科与工作台双向联动：各页面 `ⓘ` 提示点击直达 `#/wiki?term=<key>`
@@ -67,7 +69,21 @@
   `tests/scripts/test_seed_offline_demo.py::test_seeded_intraday_supports_verify_concurrency`
 
 ## Sprint 6 (金融真实性与空态一致性深化)
-- [ ] `backtest5m` 参数高原与 TPE 寻优补齐标的 `lot_size`（可转债 10 张/手）、`t_plus`（可转债 T+0）与 `auto_base_from_price` 透传，并对齐 `11xxxx`/`92xxxx` 裸代码归一化口径（#119）；
-  基线：`tests/test_backtest5m_rules.py::test_cb_t_plus_0_and_lot_size_10`、`tests/test_backtest5m_service.py::test_plateau_structure_and_no_lookahead_windows`（新增测试落点见 Issue #119）
-- [ ] `#/overlap` 空库返回 `has_sync: false` 结构化空态并引导前往 `#/ops`，区分「尚未同步指数重叠数据」与真实接口异常（#120）；
-  基线：`tests/test_api_smoke.py::test_overlap_missing_is_404`、`tests/frontend/test_track_page_empty_state.py::test_track_empty_state_uses_has_sync_flag`（新增测试落点见 Issue #120）
+- [x] `backtest5m` 参数高原与 TPE 寻优补齐标的 `lot_size`（可转债 10 张/手）、`t_plus`（可转债 T+0）与 `auto_base_from_price` 透传，并对齐 `11xxxx`/`92xxxx` 裸代码归一化口径（#119，PR #122）；
+  证据：见 `docs/technical/ARCHITECTURE.md` §9.1（`tests/test_backtest5m_service.py::test_plateau_propagates_cb_lot_size_and_t_plus`、`::test_plateau_grid_and_tpe_respect_auto_base_position`、`::test_optimize_propagates_cb_lot_size_and_t_plus`、`tests/test_backtest5m_data.py::test_normalize_code_cb_sh_and_bj_92`）
+- [x] `#/overlap` 空库返回 `has_sync: false` 结构化空态并引导前往 `#/ops`，区分「尚未同步指数重叠数据」与真实接口异常（#120，PR #123）；
+  证据：`tests/test_overlap_empty_state.py::test_overlap_indices_reports_has_sync_flag`、`tests/api/test_overlap_empty_state.py::test_overlap_indices_api_empty_db_returns_has_sync_false`、`tests/frontend/test_overlap_page_empty_state.py::test_overlap_empty_state_uses_has_sync_and_guides_to_ops`
+
+## Sprint 7 (回测性能跃迁、React 前端重构与全市场区间复盘)
+- [x] 5 分钟回测引擎热循环 O(1) 状态化与 `PreparedBars` 窗口预编译（#133，PR #134）；
+  证据：见 `docs/technical/ARCHITECTURE.md` §9.1（`tests/test_backtest5m_equivalence.py::test_prepared_bars_matches_list_input_exactly`、`tests/test_backtest5m_performance.py::test_hot_loop_call_count_and_memory_budget`、`tests/test_backtest5m_prepared_service.py::test_plateau_precompiles_once_per_window_and_reuses_across_trials`）
+- [x] 前端重构迁移至 React + Vite + ECharts，新增 `#/` 均值回归地形主视觉独立主页与 `#/overview` 总览页、移除桌面端顶栏并优化移动端排版（PR #138、#143~#149）；
+  证据：`tests/test_web_assets.py::test_index_and_assets_exist`、`::test_all_routes_registered_and_linked`、`::test_desktop_topbar_removed_mobile_menu_kept`、`::test_section_card_header_mobile_wrap_guard`
+- [x] 新增全市场双时点区间复盘 `#/compare` 与结束日市值 Treemap 涨跌分布，并修复科创板 `688`/`689` 成交额 100 倍单位错误与起始市值加权口径（PR #150~#152）；
+  证据：`tests/test_market_compare_core.py::test_compute_and_drilldown_by_end_market_cap`、`::test_start_market_cap_weighted_group_return_has_no_end_weight_bias`、`tests/test_compare_api.py::test_db_init_repairs_star_tencent_100x_lot_idempotently`、`tests/frontend/test_market_treemap_groups.py::test_build_treemap_groups_prefers_end_market_cap_when_available`
+
+## Sprint 8 (Stage B 活跃演进：实盘费率保护与动态移网回测)
+- [ ] `#/grid` 总结看板新增「最低佣金侵蚀」实时警示并按精确等比档位对齐底仓与资金估算（`ready-for-dev`，#154，Stage B1-1）；
+  基线：`tests/test_web_assets.py::test_grid_page_integrates_backtest_and_grouped_inputs`、`::test_grid_page_embedded_5m_backtest`（新用例落点见 Issue #154）
+- [ ] 动态移网 / 滚动再锚定 5 分钟回测模式（`needs-arch`，#155，Stage B2；待架构师补齐技术边界与契约后放行开发）；
+  基线：`tests/test_backtest5m_equivalence.py::test_engine_matches_legacy_snapshot`、`tests/test_backtest5m_performance.py::test_hot_loop_call_count_and_memory_budget`（新用例落点待架构师设计）
