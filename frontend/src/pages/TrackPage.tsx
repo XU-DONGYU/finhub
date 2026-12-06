@@ -42,6 +42,29 @@ function statusTone(tag: string): BadgeTone {
   return 'idle';
 }
 
+function nationalTeamGuidance(tag: string, winNet: unknown): { label: string; tone: BadgeTone; desc: string } {
+  const net = isNum(winNet) ? Number(winNet) : 0;
+  if (/护盘|净买|积极|流入|申购/.test(tag) || net > 5e8) {
+    return {
+      label: '承接偏强 · 适合维持/建网',
+      tone: 'good',
+      desc: '核心宽基 ETF 呈净申购托底，网格下沿承接力较强，可按正常节奏维持或逢低分批建仓。',
+    };
+  }
+  if (/流出|赎回|净卖|减仓|撤离/.test(tag) || net < -5e8) {
+    return {
+      label: '资金偏流出 · 控仓留缓冲',
+      tone: 'warn',
+      desc: '核心宽基 ETF 阶段性净赎回，宜适当放宽下沿或控制底仓，防单边阴跌连续吃格。',
+    };
+  }
+  return {
+    label: '动向平稳 · 看标的水位',
+    tone: 'info',
+    desc: '国家队申赎处于常态区间，按标的自身波动率、网格间距与当前分位执行即可。',
+  };
+}
+
 export function TrackPage(_props: Readonly<TrackPageProps>) {
   const navigate = useNavigate();
   const { setGlobalDates } = useGlobalState();
@@ -52,11 +75,15 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
     const d = store.number('tf-range', 60);
     return RANGE_OPTIONS.some((o) => o.key === d) ? d : 60;
   });
-  const [selectedForce, setSelectedForce] = useState<string>(() => store.text('tf-force', 'all') || 'all');
+  const [showOtherForces, setShowOtherForces] = useState<boolean>(() => store.text('tf-show-others', '0') === '1');
+  const [selectedForce, setSelectedForce] = useState<string>(() => store.text('tf-force', 'national_team') || 'national_team');
   const [showBenchmark, setShowBenchmark] = useState<boolean>(() => store.text('tf-bench', '1') !== '0');
   const [showMethod, setShowMethod] = useState<boolean>(() => store.text('tf-method', '0') === '1');
   const [detailTab, setDetailTab] = useState<'etf' | 'dragon'>(() => (store.text('tf-detail-tab', 'etf') === 'dragon' ? 'dragon' : 'etf'));
   const [search, setSearch] = useState('');
+
+  const effectiveForce = showOtherForces ? selectedForce : 'national_team';
+  const effectiveDetailTab: 'etf' | 'dragon' = showOtherForces ? detailTab : 'etf';
 
   const query = useQuery({
     queryKey: ['track', 'main-force', days, date],
@@ -81,8 +108,10 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
   );
 
   const defs = arr<ForceDef & { institutions?: string; method?: string; badge?: string; name?: string }>(data?.definitions);
-  const activeDef = defs.find((d) => d.id === selectedForce) || null;
+  const activeDef = defs.find((d) => d.id === effectiveForce) || null;
   const forces = arr<Record<string, unknown>>(data?.forces);
+  const nationalForce = forces.find((f) => String(f.id || '') === 'national_team') || forces[0] || null;
+  const otherForces = forces.filter((f) => String(f.id || '') !== String(nationalForce?.id || 'national_team'));
   const sources = isObj(data?.sources) ? (data!.sources as { etf?: boolean; dragon?: boolean }) : null;
   const etfSynced = !sources || sources.etf !== false;
   const dragonSynced = !sources || sources.dragon !== false;
@@ -112,27 +141,27 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
   );
 
   const allClues = arr<Record<string, unknown>>(data?.clues);
-  const filteredClues = selectedForce === 'all' ? allClues : allClues.filter((c) => c.force_id === selectedForce);
+  const filteredClues = effectiveForce === 'all' ? allClues : allClues.filter((c) => c.force_id === effectiveForce);
   const series = obj(data?.series);
 
   const kw = search.trim().toLowerCase();
   const etfRows = useMemo(() => {
     let list = arr<Record<string, unknown>>(data?.etf_items).slice();
-    if (selectedForce !== 'all') list = list.filter((r) => r.force_id === selectedForce);
+    if (effectiveForce !== 'all') list = list.filter((r) => r.force_id === effectiveForce);
     if (kw) list = list.filter((r) => String(r.code || '').toLowerCase().includes(kw) || String(r.name || '').toLowerCase().includes(kw));
     return list.sort((a, b) => Math.abs(Number(b.amount_est || 0)) - Math.abs(Number(a.amount_est || 0)));
-  }, [data?.etf_items, selectedForce, kw]);
+  }, [data?.etf_items, effectiveForce, kw]);
 
   const dragonRows = useMemo(() => {
     let list = arr<Record<string, unknown>>(data?.dragon_items).slice();
-    if (selectedForce === 'institution' || selectedForce === 'hot_money') {
-      list = list.filter((r) => arr(r.force_ids).includes(selectedForce));
-    } else if (selectedForce === 'national_team' || selectedForce === 'bank_insurer') {
+    if (effectiveForce === 'institution' || effectiveForce === 'hot_money') {
+      list = list.filter((r) => arr(r.force_ids).includes(effectiveForce));
+    } else if (effectiveForce === 'national_team' || effectiveForce === 'bank_insurer') {
       list = [];
     }
     if (kw) list = list.filter((r) => String(r.code || '').toLowerCase().includes(kw) || String(r.name || '').toLowerCase().includes(kw));
     return list.sort((a, b) => Math.abs(Number(b.net_buy || 0)) - Math.abs(Number(a.net_buy || 0)));
-  }, [data?.dragon_items, selectedForce, kw]);
+  }, [data?.dragon_items, effectiveForce, kw]);
 
   const etfCols: TableColumn<Record<string, unknown>>[] = [
     { key: 'code', label: '代码', render: (r) => <span className="font-mono text-accent">{String(r.code || MISSING)}</span> },
@@ -175,22 +204,38 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold tracking-tight text-ink">主力资金追踪驾驶舱</h1>
-          <p className="text-xs text-ink-3">四大主力归因 · ETF 一级市场申赎 · 龙虎榜机构与游资席位</p>
+          <h1 className="text-lg font-bold tracking-tight text-ink">国家队资金流向</h1>
+          <p className="text-xs text-ink-3">核心宽基 ETF 一级市场净申赎归因 · 默认聚焦国家队，可按需展开其余主力与龙虎榜</p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            const next = !showMethod;
-            setShowMethod(next);
-            store.save('tf-method', next ? '1' : '0');
-          }}
-          className={`rounded-control border px-3 py-1.5 text-xs font-medium transition-colors ${
-            showMethod ? 'border-accent bg-accent-soft text-accent' : 'border-border-strong bg-surface text-ink hover:bg-surface-2'
-          }`}
-        >
-          {showMethod ? '收起主力定义' : '主力定义与追踪方法'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-expanded={showOtherForces}
+            onClick={() => {
+              const next = !showOtherForces;
+              setShowOtherForces(next);
+              store.save('tf-show-others', next ? '1' : '0');
+            }}
+            className={`rounded-control border px-3 py-1.5 text-xs font-medium transition-colors ${
+              showOtherForces ? 'border-accent bg-accent-soft text-accent' : 'border-border-strong bg-surface text-ink hover:bg-surface-2'
+            }`}
+          >
+            {showOtherForces ? '收起其余主力与龙虎榜' : '展开其余主力与龙虎榜'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showMethod;
+              setShowMethod(next);
+              store.save('tf-method', next ? '1' : '0');
+            }}
+            className={`rounded-control border px-3 py-1.5 text-xs font-medium transition-colors ${
+              showMethod ? 'border-accent bg-accent-soft text-accent' : 'border-border-strong bg-surface text-ink hover:bg-surface-2'
+            }`}
+          >
+            {showMethod ? '收起主力定义' : '主力定义与追踪方法'}
+          </button>
+        </div>
       </div>
 
       {showMethod && defs.length > 0 && (
@@ -271,7 +316,9 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
         </div>
 
         <div className="flex items-center gap-2 text-xs">
-          {activeDef ? (
+          {!showOtherForces ? (
+            <span className="text-ink-3">当前聚焦：国家队核心宽基 ETF 净申赎</span>
+          ) : activeDef ? (
             <>
               <span className="text-ink-2">
                 当前筛选：<b style={{ color: activeDef.color }}>{activeDef.short_name}</b>
@@ -299,83 +346,162 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
         </InlineNotice>
       )}
 
-      {/* Main Force KPI Cards */}
+      {/* Main Force KPI Cards: National Team Hero + optional collapsed forces */}
       {query.isLoading && !data ? (
-        <SectionCard title="四大主力动向总览"><StateLoading mode="cards" text="正在归因主力资金流…" /></SectionCard>
+        <SectionCard title="国家队资金动向总览"><StateLoading mode="cards" text="正在归因国家队资金流…" /></SectionCard>
       ) : query.isError && !data ? (
-        <SectionCard title="四大主力动向总览"><StateError error={query.error} title="主力数据加载失败" onRetry={() => query.refetch()} /></SectionCard>
+        <SectionCard title="国家队资金动向总览"><StateError error={query.error} title="主力数据加载失败" onRetry={() => query.refetch()} /></SectionCard>
       ) : notSynced ? (
-        <SectionCard title="四大主力动向总览">{syncEmptyPanel}</SectionCard>
+        <SectionCard title="国家队资金动向总览">{syncEmptyPanel}</SectionCard>
       ) : (
-        <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 transition-opacity ${query.isFetching ? 'opacity-75' : ''}`}>
-          {forces.map((f) => {
-            const fid = String(f.id || '');
-            const selected = selectedForce === fid;
+        <div className={`space-y-3 transition-opacity ${query.isFetching ? 'opacity-75' : ''}`}>
+          {nationalForce && (() => {
+            const fid = String(nationalForce.id || 'national_team');
+            const selected = effectiveForce === fid;
             const srcMissing = forceSourceMissing(fid);
-            const winDays = Number(f.window_days || data?.window_days || days);
-            const winNet = f.window_net_amount !== undefined ? f.window_net_amount : f.net_amount;
-            const winEtf = f.window_etf_amount !== undefined ? f.window_etf_amount : f.etf_amount;
-            const winDt = f.window_dt_amount !== undefined ? f.window_dt_amount : f.dt_amount;
-            const winCount = f.window_active_count !== undefined ? f.window_active_count : f.active_count;
-            const winTag = String(f.window_status_tag || f.status_tag || '平稳');
+            const winDays = Number(nationalForce.window_days || data?.window_days || days);
+            const winNet = nationalForce.window_net_amount !== undefined ? nationalForce.window_net_amount : nationalForce.net_amount;
+            const winCount = nationalForce.window_active_count !== undefined ? nationalForce.window_active_count : nationalForce.active_count;
+            const winTag = String(nationalForce.window_status_tag || nationalForce.status_tag || '平稳');
+            const guidance = nationalTeamGuidance(winTag, winNet);
             return (
-              <button
-                key={fid}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => {
-                  const next = selected ? 'all' : fid;
-                  setSelectedForce(next);
-                  store.save('tf-force', next);
-                }}
-                style={{ borderTopWidth: '3px', borderTopColor: String(f.color || 'var(--accent)') }}
-                className={`text-left rounded-card border bg-surface p-4 shadow-card transition-all ${
-                  selected ? 'border-accent ring-2 ring-accent/25' : 'border-border hover:border-border-strong'
+              <div
+                style={{ borderTopWidth: '3px', borderTopColor: String(nationalForce.color || 'var(--accent)') }}
+                className={`rounded-card border bg-surface p-4 shadow-card transition-all ${
+                  showOtherForces && selected ? 'border-accent ring-2 ring-accent/25' : 'border-border'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-ink">{String(f.name || '')}</div>
-                    <div className="text-[11px] text-ink-3 mt-0.5">{String(f.institutions || '')}</div>
-                  </div>
-                  {srcMissing ? (
-                    <Badge label="数据源未同步" tone="warn" />
-                  ) : (
-                    <Badge label={winTag} tone={statusTone(winTag)} />
-                  )}
-                </div>
-                <div className="mt-3 flex items-baseline justify-between gap-2">
-                  <div>
-                    <div className={`font-mono text-xl font-bold ${srcMissing ? 'text-ink-3' : toneTextCls(winNet)}`}>
-                      {srcMissing ? MISSING : signedYi(winNet)}
-                      <span className="ml-1 text-xs font-normal text-ink-3">亿元</span>
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.2fr_1fr_1.4fr] lg:items-center">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-base font-bold text-ink">{String(nationalForce.name || '国家队')}</span>
+                      {srcMissing ? (
+                        <Badge label="数据源未同步" tone="warn" />
+                      ) : (
+                        <Badge label={winTag} tone={statusTone(winTag)} />
+                      )}
+                      {showOtherForces && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = selectedForce === fid ? 'all' : fid;
+                            setSelectedForce(next);
+                            store.save('tf-force', next);
+                          }}
+                          className="rounded-control border border-border-strong px-2 py-0.5 text-[11px] font-medium text-ink-2 hover:bg-surface-2 hover:text-ink"
+                        >
+                          {selectedForce === fid ? '已选中（点击看全部）' : '只看国家队'}
+                        </button>
+                      )}
                     </div>
-                    <div className="text-[10px] text-ink-3 mt-0.5">
-                      近{winDays}日累计 · 截至 {dateFull(data?.date)}
-                    </div>
+                    <p className="text-xs text-ink-3">{String(nationalForce.institutions || '')}</p>
+                    <p className="text-[11px] text-ink-3">
+                      活跃宽基 ETF <b className="font-mono text-ink">{int(winCount || 0)}</b> 只 · 截至 {dateFull(data?.date)}
+                    </p>
                   </div>
-                  <div className="text-right text-[11px] text-ink-3">
+
+                  <div className="flex flex-wrap items-baseline gap-6">
                     <div>
-                      当日 <b className={`font-mono ${srcMissing ? '' : toneTextCls(f.net_amount)}`}>{srcMissing ? MISSING : `${signedYi(f.net_amount)}亿`}</b>
+                      <div className="text-[11px] text-ink-3">近 {winDays} 日累计净申赎</div>
+                      <div className={`font-mono text-2xl font-bold ${srcMissing ? 'text-ink-3' : toneTextCls(winNet)}`}>
+                        {srcMissing ? MISSING : signedYi(winNet)}
+                        <span className="ml-1 text-xs font-normal text-ink-3">亿元</span>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-ink-3">最新交易日</div>
+                      <div className={`font-mono text-base font-semibold ${srcMissing ? 'text-ink-3' : toneTextCls(nationalForce.net_amount)}`}>
+                        {srcMissing ? MISSING : `${signedYi(nationalForce.net_amount)} 亿`}
+                      </div>
                     </div>
                   </div>
+
+                  <div className="rounded-[8px] border border-border bg-surface-2/60 p-3 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-ink">网格操作水温参考</span>
+                      <Badge label={srcMissing ? '待同步' : guidance.label} tone={srcMissing ? 'idle' : guidance.tone} />
+                    </div>
+                    <p className="text-ink-2 leading-relaxed">
+                      {srcMissing ? '请前往「数据与任务」同步 ETF 份额数据后再查看国家队水温提示。' : guidance.desc}
+                    </p>
+                  </div>
                 </div>
-                <div className="mt-2 pt-2 border-t border-border/60 flex items-center justify-between text-[11px] text-ink-3">
-                  <span>
-                    {srcMissing
-                      ? `需同步 ${missingSources.join('、')}`
-                      : [
-                          fid !== 'hot_money' ? `ETF ${signedYi(winEtf)}亿` : '',
-                          fid === 'institution' || fid === 'hot_money' ? `龙虎榜 ${signedYi(winDt)}亿` : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                  </span>
-                  <span>活跃 {int(winCount || 0)} 标的</span>
-                </div>
-              </button>
+              </div>
             );
-          })}
+          })()}
+
+          {showOtherForces && otherForces.length > 0 && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {otherForces.map((f) => {
+                const fid = String(f.id || '');
+                const selected = selectedForce === fid;
+                const srcMissing = forceSourceMissing(fid);
+                const winDays = Number(f.window_days || data?.window_days || days);
+                const winNet = f.window_net_amount !== undefined ? f.window_net_amount : f.net_amount;
+                const winEtf = f.window_etf_amount !== undefined ? f.window_etf_amount : f.etf_amount;
+                const winDt = f.window_dt_amount !== undefined ? f.window_dt_amount : f.dt_amount;
+                const winCount = f.window_active_count !== undefined ? f.window_active_count : f.active_count;
+                const winTag = String(f.window_status_tag || f.status_tag || '平稳');
+                return (
+                  <button
+                    key={fid}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      const next = selected ? 'all' : fid;
+                      setSelectedForce(next);
+                      store.save('tf-force', next);
+                    }}
+                    style={{ borderTopWidth: '3px', borderTopColor: String(f.color || 'var(--accent)') }}
+                    className={`text-left rounded-card border bg-surface p-4 shadow-card transition-all ${
+                      selected ? 'border-accent ring-2 ring-accent/25' : 'border-border hover:border-border-strong'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-semibold text-ink">{String(f.name || '')}</div>
+                        <div className="text-[11px] text-ink-3 mt-0.5">{String(f.institutions || '')}</div>
+                      </div>
+                      {srcMissing ? (
+                        <Badge label="数据源未同步" tone="warn" />
+                      ) : (
+                        <Badge label={winTag} tone={statusTone(winTag)} />
+                      )}
+                    </div>
+                    <div className="mt-3 flex items-baseline justify-between gap-2">
+                      <div>
+                        <div className={`font-mono text-xl font-bold ${srcMissing ? 'text-ink-3' : toneTextCls(winNet)}`}>
+                          {srcMissing ? MISSING : signedYi(winNet)}
+                          <span className="ml-1 text-xs font-normal text-ink-3">亿元</span>
+                        </div>
+                        <div className="text-[10px] text-ink-3 mt-0.5">
+                          近{winDays}日累计 · 截至 {dateFull(data?.date)}
+                        </div>
+                      </div>
+                      <div className="text-right text-[11px] text-ink-3">
+                        <div>
+                          当日 <b className={`font-mono ${srcMissing ? '' : toneTextCls(f.net_amount)}`}>{srcMissing ? MISSING : `${signedYi(f.net_amount)}亿`}</b>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="mt-2 pt-2 border-t border-border/60 flex items-center justify-between text-[11px] text-ink-3">
+                      <span>
+                        {srcMissing
+                          ? `需同步 ${missingSources.join('、')}`
+                          : [
+                              fid !== 'hot_money' ? `ETF ${signedYi(winEtf)}亿` : '',
+                              fid === 'institution' || fid === 'hot_money' ? `龙虎榜 ${signedYi(winDt)}亿` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                      </span>
+                      <span>活跃 {int(winCount || 0)} 标的</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -395,7 +521,7 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
                 forces={obj(series.forces) as Record<string, (number | null)[]>}
                 benchmark={isObj(series.benchmark) ? (series.benchmark as { name?: string; close?: (number | null)[] }) : null}
                 definitions={defs}
-                selectedForce={selectedForce}
+                selectedForce={effectiveForce}
                 showBenchmark={showBenchmark}
                 height={320}
               />
@@ -404,11 +530,11 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
 
           <SectionCard
             title={activeDef ? `${activeDef.short_name} · 异动线索` : '主力异动线索流'}
-            subtitle={`共 ${filteredClues.length} 条（融合 ETF 异常申赎与龙虎榜大额席位）`}
+            subtitle={`共 ${filteredClues.length} 条${showOtherForces ? '（融合 ETF 异常申赎与龙虎榜大额席位）' : '（核心宽基 ETF 异常申赎线索）'}`}
             bodyClassName="max-h-[380px] overflow-y-auto space-y-2.5"
           >
             {!filteredClues.length ? (
-              <StateEmpty title="当前筛选下暂无异动线索" desc="可点击「查看全部主力」或切换其他交易日。" />
+              <StateEmpty title="当前筛选下暂无异动线索" desc={showOtherForces ? '可点击「查看全部主力」或切换其他交易日。' : '近期国家队宽基 ETF 无极端异动，可切换其他交易日或展开其余主力。'} />
             ) : (
               filteredClues.slice(0, 12).map((c, idx) => {
                 const dir = String(c.direction || '').toLowerCase();
@@ -437,31 +563,33 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
       {/* Bottom Drilldown Table */}
       {!notSynced && data && (
         <SectionCard
-          title="标的明细下钻"
-          subtitle={`当前展示 ${detailTab === 'etf' ? etfRows.length : dragonRows.length} 条记录（按资金规模绝对值降序）`}
+          title={showOtherForces ? '标的明细下钻' : '国家队宽基 ETF 申赎明细'}
+          subtitle={`当前展示 ${effectiveDetailTab === 'etf' ? etfRows.length : dragonRows.length} 条记录（按资金规模绝对值降序）`}
           actions={
             <div className="flex w-full min-w-0 flex-col items-start gap-2 sm:w-auto sm:flex-row sm:items-center">
-              <div className="inline-flex max-w-full rounded-control border border-border bg-surface-2 p-0.5 text-xs">
-                {[
-                  { key: 'etf', label: 'ETF 申赎归因' },
-                  { key: 'dragon', label: '龙虎榜席位' },
-                ].map((t) => (
-                  <button
-                    key={t.key}
-                    type="button"
-                    onClick={() => {
-                      const next = t.key as 'etf' | 'dragon';
-                      setDetailTab(next);
-                      store.save('tf-detail-tab', next);
-                    }}
-                    className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
-                      detailTab === t.key ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
+              {showOtherForces && (
+                <div className="inline-flex max-w-full rounded-control border border-border bg-surface-2 p-0.5 text-xs">
+                  {[
+                    { key: 'etf', label: 'ETF 申赎归因' },
+                    { key: 'dragon', label: '龙虎榜席位' },
+                  ].map((t) => (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onClick={() => {
+                        const next = t.key as 'etf' | 'dragon';
+                        setDetailTab(next);
+                        store.save('tf-detail-tab', next);
+                      }}
+                      className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                        detailTab === t.key ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="relative w-full min-w-0 sm:w-44">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" aria-hidden="true" />
                 <input
@@ -477,7 +605,7 @@ export function TrackPage(_props: Readonly<TrackPageProps>) {
           }
           bodyClassName="p-0"
         >
-          {detailTab === 'etf' ? (
+          {effectiveDetailTab === 'etf' ? (
             <DataTable
               columns={etfCols}
               rows={etfRows}
