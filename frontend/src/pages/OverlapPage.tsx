@@ -1,19 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { ArrowLeftRight, ChevronDown, ChevronUp, Search } from 'lucide-react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { ArrowLeftRight, ChevronDown, ChevronUp, Play, Search, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import { INDEX_NAMES } from '@/lib/constants';
-import { arr, dateFull, int, isNum, isObj, MISSING, obj, ratioPct } from '@/lib/format';
+import { arr, dateFull, int, isNum, isObj, MISSING, money, num, obj, pct, ratioPct, signedPct } from '@/lib/format';
 import { memoryFor } from '@/lib/memory';
 import { useGlobalState } from '@/hooks/useGlobalState';
 import { Badge } from '@/components/ui/Badge';
-import { SectionCard, SourceFoot } from '@/components/ui/Card';
+import { KpiGrid, SectionCard, SourceFoot } from '@/components/ui/Card';
 import { DataTable, TableColumn } from '@/components/ui/DataTable';
 import { Pager } from '@/components/ui/Pager';
 import { InlineNotice, StateEmpty, StateError, StateLoading } from '@/components/ui/StatePanel';
 import { MatrixHeatmapChart } from '@/components/charts/MatrixHeatmapChart';
 import { BoardCompareChart, BoardItem, IndustryCompareChart, IndustryItem, OverlapSetBar } from '@/components/charts/OverlapCharts';
+import { PortfolioEquityChart, PortfolioLegSeries } from '@/components/charts/PortfolioEquityChart';
 
 export interface OverlapPageProps {
   readonly title?: string;
@@ -493,6 +494,364 @@ export function OverlapPage(_props: Readonly<OverlapPageProps>) {
           )}
         </SectionCard>
       )}
+
+      <PortfolioBacktestPanel />
     </div>
+  );
+}
+
+
+interface EtfOption {
+  readonly code: string;
+  readonly name: string;
+  readonly group_id?: string | null;
+  readonly index_name?: string | null;
+  readonly in_matrix?: boolean;
+  readonly has_bars?: boolean;
+}
+
+function optionList(data: Record<string, unknown>): EtfOption[] {
+  return arr<Record<string, unknown>>(data.items || data.etfs)
+    .map((item) => ({
+      code: String(item.code || ''),
+      name: String(item.name || item.code || ''),
+      group_id: item.group_id ? String(item.group_id) : null,
+      index_name: item.index_name ? String(item.index_name) : null,
+      in_matrix: item.in_matrix === true,
+      has_bars: item.has_bars === true,
+    }))
+    .filter((item) => item.code);
+}
+
+function toNumber(value: string, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export function PortfolioBacktestPanel() {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [weights, setWeights] = useState<Record<string, string>>({});
+  const [capital, setCapital] = useState('200000');
+  const [feePct, setFeePct] = useState('0.025');
+  const [minFee, setMinFee] = useState('0');
+  const [stopLoss, setStopLoss] = useState('5');
+
+  const optionsQuery = useQuery({
+    queryKey: ['portfolio', 'etf-options'],
+    queryFn: ({ signal }) => api.portfolioEtfOptions({ signal }),
+    staleTime: 120_000,
+  });
+  const optionsData = obj(optionsQuery.data?.data);
+  const options = useMemo(() => optionList(optionsData), [optionsData]);
+
+  const initialized = useRef(false);
+  useEffect(() => {
+    if (initialized.current || options.length < 2) return;
+    initialized.current = true;
+    setSelected(options.slice(0, 2).map((item) => item.code));
+  }, [options]);
+
+  const mutation = useMutation({
+    mutationFn: (payload: Record<string, unknown>) => api.portfolioBacktest(payload),
+  });
+
+  const result = isObj(mutation.data?.data) ? (mutation.data?.data as Record<string, unknown>) : null;
+  const curve = arr<Record<string, unknown>>(result?.equity_curve);
+  const legs = arr<Record<string, unknown>>(result?.legs);
+  const overlap = isObj(result?.overlap) ? (result?.overlap as Record<string, unknown>) : null;
+  const diversification = isObj(result?.diversification)
+    ? (result?.diversification as Record<string, unknown>)
+    : {};
+  const warnings = arr<string>(overlap?.warnings).filter(Boolean);
+  const overlapPairs = arr<Record<string, unknown>>(overlap?.pairs);
+  const legSeries: PortfolioLegSeries[] = legs.map((leg) => ({
+    code: String(leg.code || ''),
+    name: leg.name ? String(leg.name) : undefined,
+    equity_curve: arr<Record<string, unknown>>(leg.equity_curve),
+  }));
+
+  const toggleCode = (code: string) => {
+    setSelected((prev) => {
+      if (prev.includes(code)) return prev.filter((item) => item !== code);
+      if (prev.length >= 3) return prev;
+      return [...prev, code];
+    });
+    setWeights((prev) => (prev[code] ? prev : { ...prev, [code]: '1' }));
+  };
+
+  const run = () => {
+    if (selected.length < 2) return;
+    const rawWeights = selected.map((code) => Math.max(toNumber(weights[code] ?? '1', 1), 0.0001));
+    const totalWeight = rawWeights.reduce((sum, value) => sum + value, 0);
+    mutation.mutate({
+      codes: selected,
+      // 后端要求显式权重之和为 1；页面按输入比例归一化，避免 1/1/1 被拒。
+      weights: rawWeights.map((value) => value / totalWeight),
+      capital: toNumber(capital, 200_000),
+      fee_pct: toNumber(feePct, 0.025),
+      min_fee: toNumber(minFee, 0),
+      stop_loss_pct: toNumber(stopLoss, 5),
+      backtest_days: 120,
+    });
+  };
+
+  const loading = optionsQuery.isLoading;
+  const runnable = selected.length >= 2 && selected.length <= 3;
+
+  return (
+    <SectionCard
+      id="ov-portfolio"
+      title="低重叠 ETF 组合回测"
+      subtitle="从追踪 ETF 中选择 2~3 只，按权重分摊资金跑日线网格联合回测；附指数重叠诊断与分散化回撤降幅。"
+      actions={
+        <button
+          id="ov-portfolio-run"
+          type="button"
+          disabled={!runnable || mutation.isPending}
+          onClick={run}
+          className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+          {mutation.isPending ? '组合回测中…' : '运行组合回测'}
+        </button>
+      }
+      foot={
+        <span>
+          日线 qfq · 建格历史 ≥60 根 · ETF 卖出印花税 0 · 研究与历史回测，不代表未来收益
+        </span>
+      }
+    >
+      {loading ? (
+        <StateLoading mode="cards" text="正在读取追踪 ETF 列表…" />
+      ) : optionsQuery.isError ? (
+        <StateError
+          error={optionsQuery.error}
+          title="ETF 列表加载失败"
+          onRetry={() => optionsQuery.refetch()}
+        />
+      ) : options.length < 2 ? (
+        <StateEmpty
+          title="可回测的 ETF 不足 2 只"
+          desc="请先在「数据与任务」同步 ETF 元数据与日线（python -m finhub.cli sync screen / track），再回来选择 2~3 只标的。"
+        />
+      ) : (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+            <div className="space-y-2" id="ov-portfolio-codes">
+              <div className="text-xs font-semibold text-ink-2">
+                选择标的（2~3 只，已选 {selected.length}/3）
+              </div>
+              <div className="grid max-h-52 grid-cols-1 gap-1.5 overflow-auto pr-1 sm:grid-cols-2">
+                {options.map((item) => {
+                  const checked = selected.includes(item.code);
+                  const disabled = !checked && selected.length >= 3;
+                  return (
+                    <label
+                      key={item.code}
+                      className={`flex items-center justify-between gap-2 rounded-[7px] border px-2.5 py-1.5 text-xs transition ${
+                        checked ? 'border-accent bg-accent-soft/45' : 'border-border bg-surface-2/40'
+                      } ${disabled ? 'opacity-45' : 'cursor-pointer'}`}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          data-portfolio-code={item.code}
+                          checked={checked}
+                          disabled={disabled}
+                          onChange={() => toggleCode(item.code)}
+                          aria-label={`选择 ${item.code}`}
+                        />
+                        <span className="truncate font-medium text-ink">{item.name}</span>
+                        <span className="font-mono text-[11px] text-ink-3">{item.code}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1">
+                        {item.index_name && <span className="text-[10px] text-ink-3">{item.index_name}</span>}
+                        {!item.has_bars && <Badge label="缺日线" tone="warn" />}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="grid grid-cols-2 gap-2 rounded-[8px] border border-border bg-surface-2/40 p-2.5 sm:grid-cols-4">
+                {selected.map((code) => (
+                  <label key={code} className="space-y-1 text-[11px] text-ink-3">
+                    <span>{code} 权重</span>
+                    <input
+                      type="number"
+                      min="0.0001"
+                      step="0.1"
+                      data-portfolio-weight={code}
+                      value={weights[code] ?? '1'}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setWeights((prev) => ({ ...prev, [code]: value }));
+                      }}
+                      className="h-8 w-full rounded-control border border-border-strong bg-surface px-2 font-mono text-xs text-ink"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 self-start">
+              <label className="space-y-1 text-[11px] text-ink-3">
+                <span>总资金（元）</span>
+                <input id="ov-portfolio-capital" type="number" min="1000" step="10000" value={capital}
+                  onChange={(event) => setCapital(event.target.value)}
+                  className="h-8 w-full rounded-control border border-border-strong bg-surface px-2 font-mono text-xs text-ink" />
+              </label>
+              <label className="space-y-1 text-[11px] text-ink-3">
+                <span>佣金费率（%）</span>
+                <input type="number" min="0" step="0.001" value={feePct}
+                  onChange={(event) => setFeePct(event.target.value)}
+                  className="h-8 w-full rounded-control border border-border-strong bg-surface px-2 font-mono text-xs text-ink" />
+              </label>
+              <label className="space-y-1 text-[11px] text-ink-3">
+                <span>最低佣金（元）</span>
+                <input type="number" min="0" step="0.1" value={minFee}
+                  onChange={(event) => setMinFee(event.target.value)}
+                  className="h-8 w-full rounded-control border border-border-strong bg-surface px-2 font-mono text-xs text-ink" />
+              </label>
+              <label className="space-y-1 text-[11px] text-ink-3">
+                <span>破网止损（%）</span>
+                <input type="number" min="0" max="50" step="0.5" value={stopLoss}
+                  onChange={(event) => setStopLoss(event.target.value)}
+                  className="h-8 w-full rounded-control border border-border-strong bg-surface px-2 font-mono text-xs text-ink" />
+              </label>
+            </div>
+          </div>
+
+          {mutation.isError && (
+            <StateError error={mutation.error} title="组合回测失败" hint="请检查所选 ETF 的日线覆盖与权重。" />
+          )}
+
+          {result && (
+            <div className="space-y-3">
+              <KpiGrid
+                items={[
+                  {
+                    label: '组合年化收益',
+                    value: pct(result.annual_pct),
+                    tone: isNum(result.annual_pct) && result.annual_pct < 0 ? 'down' : 'up',
+                    sub: `${String(result.start_date || '')} ~ ${String(result.end_date || '')}`,
+                  },
+                  {
+                    label: '组合 Sharpe',
+                    value: num(result.sharpe, 2),
+                    tone: isNum(result.sharpe) && result.sharpe > 0 ? 'good' : 'warn',
+                    sub: `Calmar ${num(result.calmar, 2)}`,
+                  },
+                  {
+                    label: '组合最大回撤',
+                    value: pct(result.max_drawdown_pct),
+                    tone: 'warn',
+                    sub: `单腿最大 ${pct(diversification.max_leg_max_drawdown_pct)}`,
+                  },
+                  {
+                    label: '分散化回撤降幅',
+                    value: pct(diversification.drawdown_reduction_pct),
+                    tone: 'info',
+                    sub: `平均相关性 ${num(diversification.avg_pairwise_correlation, 3)}`,
+                  },
+                  {
+                    label: '组合净收益',
+                    value: money(result.net_profit),
+                    tone: isNum(result.net_profit) && result.net_profit < 0 ? 'down' : 'up',
+                    sub: `收益 ${signedPct(result.return_pct)}`,
+                  },
+                ]}
+              />
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
+                <Badge label={`建格 ${int(result.calibration_days)} 日`} tone="idle" />
+                <Badge label={`回测 ${int(result.trading_days)} 日`} tone="idle" />
+                <Badge label={result.lookahead_free === true ? '无未来函数' : '窗口未校验'} tone={result.lookahead_free === true ? 'good' : 'warn'} />
+                <Badge label="ETF 印花税 0" tone="good" />
+                {legs.map((leg) => (
+                  <Badge
+                    key={String(leg.code)}
+                    label={`${String(leg.code)} ${ratioPct(leg.weight)}`}
+                    tone="info"
+                  />
+                ))}
+              </div>
+
+              <PortfolioEquityChart
+                equity={curve}
+                legs={legSeries}
+                capital={isNum(result.capital) ? result.capital : null}
+              />
+
+              <div className="overflow-x-auto rounded-[8px] border border-border">
+                <table className="w-full min-w-[640px] text-left text-xs">
+                  <thead className="bg-surface-2/70 text-[11px] text-ink-3">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">ETF</th>
+                      <th className="px-3 py-2 font-medium">指数归属</th>
+                      <th className="px-3 py-2 font-medium">权重</th>
+                      <th className="px-3 py-2 font-medium">分摊资金</th>
+                      <th className="px-3 py-2 font-medium">收益</th>
+                      <th className="px-3 py-2 font-medium">最大回撤</th>
+                      <th className="px-3 py-2 font-medium">成交</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {legs.map((leg) => {
+                      const backtest = isObj(leg.backtest) ? leg.backtest : {};
+                      return (
+                        <tr key={String(leg.code)} className="border-t border-border">
+                          <td className="px-3 py-2">
+                            <span className="font-medium text-ink">{String(leg.name || leg.code)}</span>
+                            <span className="ml-1.5 font-mono text-[11px] text-ink-3">{String(leg.code)}</span>
+                          </td>
+                          <td className="px-3 py-2 text-ink-2">{String(leg.index_name || MISSING)}</td>
+                          <td className="px-3 py-2 font-mono text-ink-2">{ratioPct(leg.weight)}</td>
+                          <td className="px-3 py-2 font-mono text-ink-2">{money(leg.capital)}</td>
+                          <td className={`px-3 py-2 font-mono ${isNum(backtest.return_pct) && backtest.return_pct < 0 ? 'text-down' : 'text-up'}`}>
+                            {signedPct(backtest.return_pct)}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-warn">{pct(backtest.max_drawdown_pct)}</td>
+                          <td className="px-3 py-2 font-mono text-ink-2">
+                            {int(backtest.buy_count)} 买 / {int(backtest.sell_count)} 卖
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {warnings.length > 0 && (
+                <InlineNotice tone="warn">
+                  <div className="space-y-1">
+                    {warnings.map((warning) => <p key={warning}>{warning}</p>)}
+                  </div>
+                </InlineNotice>
+              )}
+              {overlap && overlapPairs.length > 0 && (
+                <div className="rounded-[8px] border border-border bg-surface-2/40 px-3 py-2 text-[11px] text-ink-2">
+                  <span className="inline-flex items-center gap-1 font-semibold text-ink">
+                    <ShieldCheck className="h-3.5 w-3.5 text-good" aria-hidden="true" />
+                    指数重叠诊断（{String(overlap.weight_date || '')}）
+                  </span>
+                  <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                    {overlapPairs.map((pair, index) => (
+                      <span key={`${String(pair.a)}-${String(pair.b)}-${index}`}>
+                        {String(pair.a)}/{String(pair.b)}：Σmin {pair.sigma_min == null ? MISSING : ratioPct(pair.sigma_min)} · Jaccard {pair.jaccard == null ? MISSING : ratioPct(pair.jaccard)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {!overlap && (
+                <InlineNotice tone="info">
+                  尚未同步指数重叠权重，本次仅返回组合回测结果；重叠诊断降级为空，不会阻断回测。
+                </InlineNotice>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </SectionCard>
   );
 }

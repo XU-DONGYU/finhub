@@ -311,6 +311,14 @@ export const api = {
     return get('overlap/members', params, options);
   },
 
+  portfolioEtfOptions(options?: RequestOptions) {
+    return get('portfolio/etf-options', null, { timeoutMs: 30000, ...options });
+  },
+
+  portfolioBacktest(payload: unknown, options?: RequestOptions) {
+    return post('portfolio/backtest', payload, { timeoutMs: 120000, ...options });
+  },
+
   opsStatus(options?: RequestOptions, query?: Record<string, unknown> | null) {
     return get('ops/status', query || null, { timeoutMs: 60000, ...options });
   },

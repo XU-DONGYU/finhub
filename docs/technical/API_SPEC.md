@@ -422,6 +422,43 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 锁定前端先判定 `has_sync`、空库不发 matrix/pairs、真实故障仍显示错误态；
 `tests/test_api_smoke.py::test_overlap_missing_is_404` 继续守护 pairs 的 404/503 契约。
 
+## 多标的低重叠 ETF 组合回测（Stage B3）
+
+| 方法 | 路径 | 参数/说明 |
+|---|---|---|
+| GET | `/portfolio/etf-options` | 返回追踪 ETF 列表 `items`（兼容别名 `etfs`）、`group_id`/`index_name` 指数归属、`in_matrix`、`has_bars`、`bar_end`；空库返回 `has_data=false` 的 200 空列表，不抛 503 |
+| POST | `/portfolio/backtest` | 2~3 只不重复 ETF 的日线组合联合回测，附指数重叠诊断；空重叠物化结果返回 `overlap=null` 而非 500 |
+
+`POST /portfolio/backtest` 请求体：
+
+```json
+{"codes": ["510300", "510500"], "weights": [0.5, 0.5], "capital": 200000,
+ "fee_pct": 0.025, "min_fee": 0, "stop_loss_pct": 5, "init_position_pct": 0,
+ "backtest_days": 120, "spread_pct": 0.05}
+```
+
+- `codes` 必须 2~3 项且去空格后不重复；`weights` 可省略（等权），传入时必须与
+  `codes` 等长、每项 > 0 且合计为 `1`（容差 `1e-6`），服务端按该权重分摊 `capital`；
+- `capital` 1000~1 亿、`fee_pct` 0~0.3、`min_fee` 0~100、`stop_loss_pct` 0~50、
+  `init_position_pct` 0~1、`backtest_days` 20~250、`spread_pct` 0~5；
+  非法数量/重复代码/非法权重/未知 ETF 返回 400 `INVALID_ARGUMENT`（中文 `message`）；
+- 日线优先读 `bar_daily(adjust="qfq")`，本地不足最小窗口时按 `prefer_live` 回退并写库；
+- 公共交易日交集对齐；回测窗默认最近 120 日，其前至少 60 根日线仅用于建格
+  （`lookahead_free=true`，无未来函数）；ETF 卖出印花税与过户费均按 `0`；
+- 返回：`codes/weights/capital/start_date/end_date/calibration_start_date/
+  calibration_end_date/calibration_days/trading_days/lookahead_free/net_profit/
+  return_pct/annual_pct/sharpe/calmar/max_drawdown_pct/equity_curve/legs/
+  correlation/diversification/overlap/bars_source/names/generated_at`；
+- `equity_curve` 逐日满足 `portfolio_equity = Σ leg_equity`、
+  `portfolio_cash = Σ leg_cash`、`portfolio_holdings = Σ leg_holdings`；
+  最终 `Σ leg_cash + Σ leg_holdings == capital + portfolio_net_profit`；
+- `overlap` 为 `{weight_date,pairs,warnings,high_overlap,max_sigma_min,
+  avg_sigma_min,avg_jaccard}`；无 `overlap_pair` 物化结果时为 `null`，不阻断回测。
+  高重叠判定：`sigma_min >= 0.60` 或 `jaccard >= 0.60` 时附带中文分散度警示。
+
+回归测试：`tests/test_portfolio_core.py`、`tests/test_portfolio_service.py`、
+`tests/test_portfolio_api.py`、`tests/test_web_assets.py::test_portfolio_backtest_ui_built_assets_and_zero_cdn`。
+
 ## 运维
 
 | 方法 | 路径 | 说明 |

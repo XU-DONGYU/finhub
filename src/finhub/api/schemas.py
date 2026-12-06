@@ -373,3 +373,87 @@ class OpsStatusData(BaseModel):
     jobs: list[JobInfo] = Field(default_factory=list)
     counts: dict[str, Any] = Field(default_factory=dict)
     stale_assets: list[str] = Field(default_factory=list)
+
+
+class PortfolioBacktestRequest(BaseModel):
+    """2~3 只 ETF 组合联合回测请求（Issue #158 / Stage B3）。
+
+    ``codes`` 数量边界由 Pydantic 约束；重复代码、权重数量/正负/之和与费率等
+    语义约束在 service 层校验，以便返回带具体中文原因的 400 ``INVALID_ARGUMENT``。
+    """
+
+    codes: list[str] = Field(..., min_length=2, max_length=3,
+                             description="2~3 只不重复 ETF 代码")
+    weights: list[float] | None = Field(None, max_length=3,
+                                        description="资金权重，可省略（等权），传入时之和须为 1")
+    capital: float = Field(100_000, ge=1_000, le=100_000_000)
+    fee_pct: float = Field(0.025, ge=0, le=0.3, description="单边佣金 %")
+    min_fee: float = Field(5.0, ge=0, le=100)
+    stop_loss_pct: float = Field(5.0, ge=0, le=50)
+    init_position: float = Field(0.0, ge=0, le=1.0)
+    history_days: int = Field(300, ge=80, le=750)
+    backtest_days: int = Field(120, ge=20, le=250)
+    spread_pct: float = Field(0.0, ge=0, le=5)
+
+    @field_validator("codes")
+    @classmethod
+    def _strip_codes(cls, values: list[str]) -> list[str]:
+        return [str(value).strip() for value in values]
+
+
+class PortfolioEtfOption(BaseModel):
+    code: str
+    name: str
+    manager: str | None = None
+    exchange: str | None = None
+    group_id: str | None = None
+    index_name: str | None = None
+    in_matrix: bool = False
+    bar_end: str | None = None
+    has_bars: bool = False
+
+
+class PortfolioEtfOptionsData(BaseModel):
+    has_data: bool
+    total: int
+    count: int = 0
+    items: list[PortfolioEtfOption] = Field(default_factory=list)
+    etfs: list[PortfolioEtfOption] = Field(default_factory=list)
+    indices: list[dict[str, Any]] = Field(default_factory=list)
+    overlap_ready: bool = False
+    weight_date: str | None = None
+    limits: dict[str, Any] = Field(default_factory=dict)
+    defaults: dict[str, Any] = Field(default_factory=dict)
+    min_history: int = 60
+    min_backtest_days: int = 20
+    default_backtest_days: int = 120
+
+
+class PortfolioBacktestData(BaseModel):
+    codes: list[str]
+    weights: list[float]
+    capital: float
+    start_date: str
+    end_date: str
+    calibration_start_date: str
+    calibration_end_date: str
+    calibration_days: int
+    trading_days: int
+    lookahead_free: bool
+    net_profit: float
+    return_pct: float
+    annual_pct: float
+    sharpe: float
+    calmar: float
+    max_drawdown_pct: float
+    equity_curve: list[dict[str, Any]] = Field(default_factory=list)
+    legs: list[dict[str, Any]] = Field(default_factory=list)
+    portfolio: dict[str, Any] = Field(default_factory=dict)
+    correlation: dict[str, Any] = Field(default_factory=dict)
+    diversification: dict[str, Any] = Field(default_factory=dict)
+    metric_sources: list[dict[str, Any]] = Field(default_factory=list)
+    disclaimer: str = ""
+    overlap: dict[str, Any] | None = None
+    bars_source: dict[str, str] = Field(default_factory=dict)
+    names: dict[str, str] = Field(default_factory=dict)
+    generated_at: str = ""
