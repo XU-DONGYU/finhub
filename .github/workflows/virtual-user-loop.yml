@@ -1,8 +1,7 @@
 name: Virtual User Acceptance Loop
 
 on:
-  schedule:
-    - cron: '0 2 * * *' # 每日 UTC 02:00（北京时间 10:00）自动执行一次黑盒验收
+  # 已暂停每日定时黑盒验收，将产品优先级控制权收归人类维护者；保留手动按需触发。
   workflow_dispatch:
     inputs:
       persona:
@@ -23,7 +22,7 @@ permissions:
 
 jobs:
   virtual-user-check:
-    if: github.event_name == 'schedule' || github.actor == 'XU-DONGYU'
+    if: github.actor == 'XU-DONGYU'
     name: Black-Box Virtual User Run
     runs-on: ubuntu-latest
     concurrency:

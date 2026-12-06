@@ -146,8 +146,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 `pip install --no-deps -e .`（可选装 `optuna`）→ `systemctl restart finhub` →
 运行 `deploy/smoke-deploy.sh` 冒烟。
 
-- **冒烟内容**：options / trade-rules（板块阈值）/ run（含 `resolved` 与涨跌停诊断）/
-  report（生成 + 下载）/ optimize（TPE）/ plateau / 前端资源 token / systemd active；
+- **冒烟内容**：默认运行轻量冒烟（`health` / `screener/assets` / `options` / `trade-rules` 板块阈值 / 单次 `run` 含 `resolved` 与涨跌停诊断 / `report` 生成与下载 / 前端资源 token / `systemd active`），避免每次自动发版在 2C2G 上拉满 CPU；传入 `bash deploy/smoke-deploy.sh --full` 可额外回归 `optimize (TPE)` 与 `plateau (grid/tpe)`；
   输出 `SMOKE OK` 才算成功。
   `options` 的默认 `price_limit_pct` 必须是 `null`（按板块自动推导）。
   `trade-rules` 不读 5 分钟缓存，断言 `600000`/`000001` = `9.9`、
@@ -238,8 +237,7 @@ sudo bash deploy/install-autodeploy.sh --disable  # 彻底停用并移除单元
 
 1. 自动部署以 GitHub `main` 为唯一来源。手动 `deploy-remote.ps1` 会把未提交的本地改动直接
    `scp` 上去，服务器工作区因此变“脏”，自动部署会**跳过**而不是覆盖；正式发布请走 `git push`。
-2. 冒烟会跑 `/run`、`/report`、`/optimize`、`/plateau`，CPU 占用较高（约 1–2 分钟）；
-   交易时段频繁推送会有短时负载，每次重启约 3–5 秒不可用。
+2. 默认 `smoke-deploy.sh` 已改为轻量冒烟（跳过高 CPU 的 `optimize` 与 `plateau`），常规发版约数秒完成、重启约 3–5 秒不可用；仅在显式运行 `bash deploy/smoke-deploy.sh --full` 时才会压测全量参数搜索。
 3. 回滚只回滚代码，不回滚数据库（数据库回滚见「回滚」一节）。
 4. 目录结构大改（如引入 `src/` 布局）时，仓库内的单元会随部署自动同步，但
    `/etc/finhub/finhub.env` 的路径类变量（`FINHUB_WEB_ROOT` 等）需要人工同步。
