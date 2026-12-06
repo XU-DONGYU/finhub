@@ -1,15 +1,42 @@
 #!/usr/bin/env bash
 # 部署后冒烟：在云服务器本机跑，不经过 nginx/登录门禁。
+# 默认执行轻量冒烟（跳过高 CPU 的 optimize/plateau），传入 --full 可完整回归。
 set -uo pipefail
 BASE="http://127.0.0.1:8200"
 PY="/srv/finhub/.venv/bin/python"
 TMP="$(mktemp -d)"
 FAIL=0
+RUN_FULL=0
+for arg in "$@"; do
+  case "$arg" in
+    --full) RUN_FULL=1 ;;
+  esac
+done
 
 step() { echo; echo "== $*"; }
 check() { # check <name> <python-expr-file>
   if "$PY" - "$1" "$2"; then echo "[PASS] $1"; else echo "[FAIL] $1"; FAIL=$((FAIL+1)); fi
 }
+
+step "health"
+curl -s --max-time 15 "$BASE/api/v1/health" -o "$TMP/health.json"
+"$PY" - "$TMP/health.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"] and d["data"]["db"] is True, d
+print("health", "db", d["data"]["db"], "version", d["data"].get("version"))
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
+step "screener assets"
+curl -s --max-time 15 "$BASE/api/v1/screener/assets" -o "$TMP/screener_assets.json"
+"$PY" - "$TMP/screener_assets.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+print("screener has_run", d["data"].get("has_run"), "assets", len(d["data"].get("assets") or []))
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
 
 step "options"
 curl -s --max-time 30 "$BASE/api/v1/backtest5m/options" -o "$TMP/options.json"
@@ -135,6 +162,7 @@ else
   echo "[FAIL] 无报告文件名"; FAIL=$((FAIL+1))
 fi
 
+if [ "$RUN_FULL" -eq 1 ]; then
 step "optimize (optuna)"
 curl -s --max-time 600 -X POST "$BASE/api/v1/backtest5m/optimize" \
   -H 'Content-Type: application/json' \
@@ -198,6 +226,10 @@ print("folds", len(r["folds"]), "cells", s["cells_evaluated"], "/", s["cells_tot
       "blind", bool(r["locked"]["blind"]))
 PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
+else
+  step "optimize / plateau [SKIP]"
+  echo "[SKIP] 默认轻量冒烟跳过高 CPU 的 optimize/plateau，传 --full 可完整回归。"
+fi
 
 step "frontend assets"
 curl -fsS --max-time 30 "$BASE/" -o "$TMP/index.html" || { echo "[FAIL] 首页不可用"; FAIL=$((FAIL+1)); }
