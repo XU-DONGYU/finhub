@@ -886,6 +886,12 @@ def run_single(
             "stop_date": backtest["stop_date"],
             "stop_fill_price": backtest["stop_fill_price"],
             "turnover": backtest["turnover"],
+            # 费用拆解：按费率佣金 + 最低佣金补足差额 == 实收佣金；
+            # total_fees 仍包含印花税与过户费，口径不变。
+            "rate_commission": backtest["rate_commission"],
+            "min_fee_surcharge": backtest["min_fee_surcharge"],
+            "min_fee_trades": backtest["min_fee_trades"],
+            "min_fee_surcharge_pct": backtest["min_fee_surcharge_pct"],
         }
     )
     qs_summary = _quantstats_summary(backtest["equity_curve"])

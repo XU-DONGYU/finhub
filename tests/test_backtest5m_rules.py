@@ -164,6 +164,67 @@ def test_min_fee_is_applied_per_trade():
     assert all(trade["fee"] == 5.0 for trade in buys)
 
 
+def test_min_fee_surcharge_breakdown_and_identity():
+    """按费率佣金与最低佣金补足差额可拆解，且实收佣金恒等于二者之和。"""
+    bars = [
+        _bar("2024-01-02", "09:35", 100.0, 100.0, 90.0, 95.0),
+        _bar("2024-01-03", "09:35", 108.0, 110.0, 107.0, 109.0),
+    ]
+    result = _run(bars, stop_loss_pct=0.0)
+    trades = [trade for trade in result["trades"] if trade["side"] in {"buy", "sell"}]
+    assert trades, "该场景应有成交，才能验证费用拆解"
+
+    fee_rate = 0.025
+    expected_rate = sum(trade["amount"] * fee_rate / 100.0 for trade in trades)
+    expected_surcharge = sum(
+        max(trade["amount"] * fee_rate / 100.0, 5.0)
+        - trade["amount"] * fee_rate / 100.0
+        for trade in trades
+    )
+    actual_commission = sum(
+        max(trade["amount"] * fee_rate / 100.0, 5.0) for trade in trades
+    )
+
+    assert result["min_fee_trades"] == len(trades), "每笔万元级成交都应触发最低佣金"
+    assert result["rate_commission"] == pytest.approx(expected_rate)
+    assert result["min_fee_surcharge"] == pytest.approx(expected_surcharge)
+    assert actual_commission == pytest.approx(
+        result["rate_commission"] + result["min_fee_surcharge"]
+    )
+    assert result["total_fees"] == pytest.approx(
+        actual_commission
+        + sum(trade["stamp_tax"] + trade["transfer_fee"] for trade in trades)
+    )
+    assert result["min_fee_surcharge_pct"] == pytest.approx(
+        result["min_fee_surcharge"] / result["total_fees"] * 100.0
+    )
+
+    # 每格 1000 股（约 10 万元）时佣金按费率计，补足差额应为 0。
+    big_grid = dict(GRID)
+    big_grid["shares_per_grid"] = 1000
+    big_result = engine.run_backtest(
+        bars, big_grid, fee_rate, 5.0, stop_loss_pct=0.0
+    )
+    big_trades = [
+        trade for trade in big_result["trades"] if trade["side"] in {"buy", "sell"}
+    ]
+    assert big_trades
+    assert big_result["min_fee_surcharge"] == 0.0
+    assert big_result["min_fee_trades"] == 0
+    assert big_result["min_fee_surcharge_pct"] == 0.0
+    assert big_result["rate_commission"] == pytest.approx(
+        sum(trade["amount"] * fee_rate / 100.0 for trade in big_trades)
+    )
+
+
+def test_empty_backtest_exposes_zero_fee_breakdown():
+    result = engine.run_backtest([], dict(GRID), 0.025, 5.0)
+    assert result["rate_commission"] == 0.0
+    assert result["min_fee_surcharge"] == 0.0
+    assert result["min_fee_trades"] == 0
+    assert result["min_fee_surcharge_pct"] == 0.0
+
+
 # ---------------------------------------------------------------- 滑点
 
 def test_slippage_moves_buy_and_sell_fills():

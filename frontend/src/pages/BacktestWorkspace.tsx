@@ -152,6 +152,10 @@ const FIELD_LABELS: Record<string, string> = {
   realized_pnl: '已实现盈亏',
   unrealized_pnl: '未实现盈亏',
   total_fees: '总交易费用',
+  rate_commission: '按费率佣金',
+  min_fee_surcharge: '最低佣金补足差额',
+  min_fee_trades: '触发最低佣金笔数',
+  min_fee_surcharge_pct: '补足差额占总费用',
   volatility_pct: '年化波动率',
   annual_pct: '年化收益率',
   rounds: '完整回合数',
@@ -835,6 +839,10 @@ export function BacktestWorkspace({
               const fees = firstNum(summary, ['total_fees', 'fees']);
               const stops = firstNum(summary, ['stop_count', 'stops']);
               const netProfit = firstNum(summary, ['net_profit']);
+              const rateCommission = firstNum(summary, ['rate_commission']);
+              const minFeeSurcharge = firstNum(summary, ['min_fee_surcharge']);
+              const minFeeTrades = firstNum(summary, ['min_fee_trades']);
+              const minFeeSurchargePct = firstNum(summary, ['min_fee_surcharge_pct']);
 
               const tradeCols: TableColumn<Record<string, unknown>>[] = [
                 { key: 'time', label: '时间', render: (r) => <span className="font-mono">{String(r.ts || r.datetime || r.date || r.time || MISSING)}</span> },
@@ -888,6 +896,29 @@ export function BacktestWorkspace({
                       { label: '净利（含浮盈）', value: netProfit == null ? MISSING : money(netProfit), tone: netProfit != null ? (netProfit > 0 ? 'up' : netProfit < 0 ? 'down' : '') : '' },
                     ]}
                   />
+
+                  {/* 费用拆解：min_fee_surcharge > 0 时渲染最低佣金侵蚀警示；== 0 时隐藏。 */}
+                  <div id="bt-fee-breakdown" className="rounded-[8px] border border-border bg-surface-2/30 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold text-ink">费用拆解：按费率佣金 vs 最低佣金差额</h4>
+                      <span className="font-mono text-[11px] text-ink-3">rate_commission + min_fee_surcharge = 实收佣金</span>
+                    </div>
+                    <KpiGrid
+                      items={[
+                        { label: '按费率佣金', value: rateCommission == null ? MISSING : money(rateCommission), sub: 'rate_commission' },
+                        { label: '最低佣金补足', value: minFeeSurcharge == null ? MISSING : money(minFeeSurcharge), sub: 'min_fee_surcharge', tone: minFeeSurcharge ? 'warn' : '' },
+                        { label: '触发最低佣金笔数', value: minFeeTrades == null ? MISSING : int(minFeeTrades), unit: minFeeTrades == null ? '' : '笔', sub: 'min_fee_trades' },
+                        { label: '补足差额占总费用', value: minFeeSurchargePct == null ? MISSING : pct(minFeeSurchargePct, 2), sub: 'min_fee_surcharge_pct' },
+                      ]}
+                    />
+                    {minFeeSurcharge != null && minFeeSurcharge > 0 && (
+                      <InlineNotice tone="warn">
+                        <b>最低佣金侵蚀：</b>本次回测有 {int(minFeeTrades)} 笔成交因单格金额低于最低佣金门槛而按最低佣金实收，
+                        补足差额 {money(minFeeSurcharge)} 元，占总费用 {pct(minFeeSurchargePct, 2)}。
+                        建议提高单格金额（增加每格手数）或减少格数（减少网格总格数），使「单格成交额 × 佣金率」不低于最低佣金。
+                      </InlineNotice>
+                    )}
+                  </div>
 
                   <div className="rounded-[8px] border border-border bg-surface-2/30 p-3">
                     <h4 className="mb-2 text-xs font-semibold text-ink">权益曲线</h4>

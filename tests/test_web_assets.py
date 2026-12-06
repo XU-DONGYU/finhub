@@ -309,6 +309,30 @@ def test_backtest_page_price_limit_report_and_tpe():
     assert "backtest5mEnsure" not in page
 
 
+def test_backtest_workspace_min_fee_surcharge_warning():
+    """单次回测结果区展示费率佣金 vs 最低佣金差额，并按 surcharge 渲染警示。"""
+    page = _read(FE_PAGES / "BacktestWorkspace.tsx")
+    for key in (
+        "rate_commission",
+        "min_fee_surcharge",
+        "min_fee_trades",
+        "min_fee_surcharge_pct",
+    ):
+        assert key in page, f"BacktestWorkspace 未消费费用拆解字段 {key}"
+
+    assert 'id="bt-fee-breakdown"' in page
+    assert "按费率佣金 vs 最低佣金差额" in page
+    assert "minFeeSurcharge != null && minFeeSurcharge > 0" in page, \
+        "仅当 min_fee_surcharge > 0 时渲染最低佣金侵蚀警示"
+    assert '<InlineNotice tone="warn">' in page
+    for label in ("最低佣金侵蚀", "补足差额", "占总费用", "提高单格金额", "减少格数"):
+        assert label in page, f"最低佣金警示缺少文案：{label}"
+
+    built = "\n".join(_read(path) for path in sorted(ASSETS_DIR.glob("*.js")))
+    assert "min_fee_surcharge" in built, "构建产物未包含最低佣金补足差额字段"
+    assert "rate_commission" in built
+
+
 def test_backtest_plateau_sampler_and_report_auto_defaults():
     """参数高原扫描方式（grid/tpe）与报告默认引擎 auto 的前端接线。"""
     page = _read(FE_PAGES / "BacktestWorkspace.tsx")

@@ -149,6 +149,46 @@ def test_options_excludes_short_history_and_run_lists_cached_codes(
     assert "sz.000001" not in detail.split("当前缓存中达到")[-1]
 
 
+def test_run_exposes_min_fee_surcharge_breakdown(client):
+    """``/run`` 的 summary 向后兼容暴露按费率佣金与最低佣金补足差额。"""
+    response = client.post(
+        "/api/v1/backtest5m/run",
+        json={
+            "code": "600000",
+            "capital": 100_000,
+            "fee": 0.025,
+            "min_fee": 5.0,
+            "k": 0.7,
+            "stop_loss_pct": 0.0,
+        },
+    )
+    assert response.status_code == 200
+    summary = response.json()["data"]["summary"]
+    for key in (
+        "rate_commission",
+        "min_fee_surcharge",
+        "min_fee_trades",
+        "min_fee_surcharge_pct",
+    ):
+        assert key in summary, f"summary 缺少费用拆解字段 {key}"
+
+    assert summary["rate_commission"] > 0
+    assert summary["min_fee_surcharge"] > 0
+    assert summary["min_fee_trades"] > 0
+    assert isinstance(summary["min_fee_trades"], int)
+    assert summary["rate_commission"] + summary["min_fee_surcharge"] <= (
+        summary["total_fees"] + 1e-9
+    )
+    expected_pct = (
+        summary["min_fee_surcharge"] / summary["total_fees"] * 100.0
+        if summary["total_fees"] > 0
+        else 0.0
+    )
+    assert summary["min_fee_surcharge_pct"] == pytest.approx(expected_pct)
+    # 既有字段口径不变，仍包含印花税与过户费。
+    assert summary["total_fees"] > summary["min_fee_surcharge"]
+
+
 def test_run_endpoint_returns_400_for_short_history(tmp_path, monkeypatch):
     short_daily = daily_series(100)
     short_bars = intraday_series(short_daily[:6])

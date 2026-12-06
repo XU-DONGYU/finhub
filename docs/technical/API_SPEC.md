@@ -238,6 +238,21 @@ PRD §2.2 验收项与 `tests/test_backtest5m_rules.py` 黄金用例的映射：
 Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_engine` 标记指标口径：
 `quantstats`（装了 quantstats，252 日年化）或 `builtin`（本引擎 243 日口径）。
 `context.limit_locked_bars/limit_locked_days` 给出涨跌停锁死的 bar 数与交易日。
+
+`summary` 另暴露 4 个向后兼容的费用拆解字段，用于区分「按费率计算佣金」与
+「按最低佣金实收」：
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| `rate_commission` | number | 全部成交按比例费率计算的佣金之和（不含印花税、过户费） |
+| `min_fee_surcharge` | number | 因单笔金额 × 费率低于 `min_fee` 而补足的差额之和 |
+| `min_fee_trades` | int | 触发最低佣金的成交笔数（买卖各计一笔） |
+| `min_fee_surcharge_pct` | number | `min_fee_surcharge / total_fees × 100`；`total_fees == 0` 时为 `0` |
+
+`rate_commission + min_fee_surcharge` 等于全部成交的实收佣金；`total_fees` 口径不变，
+仍是「实收佣金 + 卖出印花税 + 双边过户费」。`min_fee_surcharge == 0` 时
+`min_fee_trades == 0` 且 `min_fee_surcharge_pct == 0`。前端 `#/grid` 的单次回测结果区据此
+展示费用拆解，并在 `min_fee_surcharge > 0` 时提示最低佣金侵蚀。
 上述 PRD 规则之外的模块级口径（板块推导、ST/未知板块/裸代码降级、默认值、过户费、
 退避）统一以 `docs/technical/ARCHITECTURE.md` §9.1 为唯一事实来源。
 
