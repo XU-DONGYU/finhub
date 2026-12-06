@@ -650,6 +650,15 @@ def _snapshot_rows(
     )
     stop_loss = _fmt_pct(config.get("stop_loss_pct"))
     max_positions = _fmt_int(config.get("max_positions"))
+    reanchor_mode = str(config.get("reanchor_mode") or "none").lower()
+    if reanchor_mode == "breakout":
+        reanchor_text = (
+            f"滚动再锚定（连续 {_fmt_int(config.get('reanchor_days'))} 个交易日脱离区间，"
+            f"冷却 {_fmt_int(config.get('reanchor_cooldown_days'))} 个交易日；"
+            "次一交易日开盘前用触发日及之前日线重算）"
+        )
+    else:
+        reanchor_text = "静态单次建网（关闭）"
 
     rows = [
         ("标的代码", _esc(code)),
@@ -669,6 +678,7 @@ def _snapshot_rows(
         ("初始资金", _fmt_money(config.get("capital"))),
         ("费用与滑点", fees),
         ("破网止损", f"{stop_loss} · 最大同时持仓 {max_positions} 格"),
+        ("移网模式", reanchor_text),
         (
             "交易结果",
             "净利润 {0} · 已实现盈亏 {1} · 未实现盈亏 {2}".format(
@@ -755,6 +765,14 @@ def _kpi_cards(
         summary.get("net_profit"),
     )
     add("总手续费", _fmt_money(summary.get("total_fees")), None, tone="flat")
+    add(
+        "移网次数",
+        _fmt_int(summary.get("reanchor_count")),
+        None,
+        tone="flat",
+        sub=f"移网换手 {_fmt_money(summary.get('reanchor_turnover'))} · "
+        f"费用 {_fmt_money(summary.get('reanchor_fees'))}",
+    )
     end_qty = summary.get("end_holding_qty")
     add(
         "期末持仓",

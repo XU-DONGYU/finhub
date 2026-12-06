@@ -90,6 +90,10 @@ class _CommonRequest(BaseModel):
     band_mode: str = "60d_hl"
     single_lot: bool = False
     auto_base_position: bool = False
+    # 移网（滚动再锚定）：默认关闭，保持静态单次建网 100% 兼容。
+    reanchor_mode: str = "none"
+    reanchor_days: int = Field(3, ge=1, le=30)
+    reanchor_cooldown_days: int = Field(5, ge=0, le=60)
     start: str | None = None
     end: str | None = None
 

@@ -39,7 +39,8 @@ finhub/backtest5m/
 `test_fees.py`（过户费口径）、`test_backtest5m_optimizer.py`、`test_backtest5m_report.py`、
 `test_backtest5m_equivalence.py`（PreparedBars / 旧实现逐笔等价）、
 `test_backtest5m_performance.py`（热循环调用数与内存基准）、
-`test_backtest5m_prepared_service.py`（窗口级预编译复用与零重复 DB IO）
+`test_backtest5m_prepared_service.py`（窗口级预编译复用与零重复 DB IO）、
+`test_backtest5m_reanchor.py`（滚动再锚定触发/无未来函数/换手成本与 T+1）
 （离线，使用临时 SQLite）。
 
 ---
@@ -175,6 +176,55 @@ BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测�
   - 已实现盈亏含买卖两边佣金与印花税；未实现盈亏为扣未平仓买入佣金后的净额。
 
 费用、滑点、最低佣金全部显式计入，不做“零成本”假设。
+
+### 3.3 滚动再锚定 / 动态移网（Stage B2，Issue #155）
+
+默认 `reanchor_mode="none"`：完全保持 3.1 / 3.2 的**静态单次建网**路径，热循环
+不执行日线查找、日末越界计数或额外函数调用；逐笔成交、权益曲线与旧快照
+100% 等价（`test_backtest5m_equivalence.py::test_engine_matches_legacy_snapshot`）。
+
+开启 `reanchor_mode="breakout"` 后：
+
+- 参数：`reanchor_days`（连续脱离交易日，`1~30`，默认 `3`）、
+  `reanchor_cooldown_days`（两次移网最小间隔交易日，`0~60`，默认 `5`）。
+  动态移网与手动 `lower` / `upper` 互斥，API/service 直接返回中文 400；
+  新区间由原 `band_mode`（`60d_hl` / `pct_250` / `median_atr`）滚动重算。
+- 触发判定：只在每个交易日最后一根**有效** bar 收盘后比较 `day_close` 与当前
+  `[lower, upper]`；`> upper` 记 `up`、`< lower` 记 `down`、区间内清零；
+  方向反转时 `streak` 重置为 1；全天停牌（无 `volume > 0` bar）不递增。
+  同方向连续 `reanchor_days` 个交易日且距上次移网已满冷却，标记
+  `pending_reanchor`（记录 `trigger_day` / `direction`）。
+- 执行时机：仅在**次一交易日首根可撮合 bar 的开盘前**执行，绝不在触发日盘中
+  用当日收盘价重算；日线上下文严格过滤为 `trading_day <= trigger_day`，优先
+  最近 250 根、至少 20 根，以 `daily_context[-1]["close"]` 为新锚点，沿用原
+  `k`、`band_mode` 与全部费率/手数规则。
+- 阻塞与顺延：执行 bar 停牌、一字板锁死、存在待卖持仓但开盘已封跌停，或存在
+  当日买入未解锁仓位（T+1）时，保留 `pending_reanchor` 顺延到下一交易日，
+  不强制成交、不违反 T+1。若已触发破网止损，止损优先，清仓后
+  `trading_stopped=True`，不再移网。
+- 清旧建新与成本：先按 `exec_open × (1 - slippage)` 平掉旧网格全部 `positions`
+  与底仓（逐笔 `reason="reanchor_sell"`），逐笔扣除单边佣金（含 `min_fee`）、
+  卖出印花税、每边过户费；再以当时全部可用现金作为新网格预算重算
+  `levels` / `shares_per_grid` / `gap_pct` / `stop_price`。新网格每格不足一手
+  （`shares_per_grid <= 0`）时取消本次换网并记录 `status="skipped"` 事件。
+  `auto_base_position=True` 时按新价位重建底仓（`reason="reanchor_buy"`），
+  同样扣除买入佣金与过户费。
+- 诊断字段（静态模式为 `0 / 0.0 / 0.0 / []`）：
+  `reanchor_count`、`reanchor_fees`、`reanchor_turnover`、`reanchor_events`
+  （`trigger_day` / `exec_day` / `direction` / `old_lower` / `old_upper` /
+  `new_lower` / `new_upper` / `new_anchor` / `new_gap_pct` / `turnover` /
+  `fees` / `status` / `reason` / `base_rebuilt`）。
+- 权益恒等式不变：`cash + holding_shares × price == initial_capital + net_profit`
+  且 `realized_pnl + unrealized_pnl == net_profit`；新网格预算只影响仓位规模，
+  不重置初始资金与收益口径。
+- 性能：`PreparedBars` 仍不内嵌日线；`run_backtest` 通过 `daily_bars` +
+  `grid_builder_params` 可选参数接收日线与建网参数，只有真正触发移网时才调用
+  `grid.build_grid()`（通常 0~5 次），`/plateau` / `/optimize` 仍复用窗口级
+  预编译 5m 序列，不产生逐 bar 拷贝。
+- 测试锚点：`tests/test_backtest5m_reanchor.py::test_reanchor_triggers_after_n_days_without_lookahead`、
+  `tests/test_backtest5m_reanchor.py::test_reanchor_respects_costs_t_plus_and_equity_invariant`、
+  `tests/test_backtest5m_router.py::test_run_reanchor_params_validation_and_diagnostics`、
+  `tests/test_web_assets.py::test_backtest_page_reanchor_controls`。
 
 ---
 

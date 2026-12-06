@@ -62,6 +62,9 @@ const DEFAULTS = {
   max_positions: 0,
   slippage_pct: 0.05,
   price_limit_pct: null as number | null,
+  reanchor_mode: 'none' as 'none' | 'breakout',
+  reanchor_days: 3,
+  reanchor_cooldown_days: 5,
   start: '',
   end: '',
   k_start: 0.5,
@@ -139,6 +142,12 @@ const FIELD_LABELS: Record<string, string> = {
   lot_size: '每手单位',
   single_lot: '单网格1手模式',
   auto_base_position: '自动建立底仓',
+  reanchor_mode: '移网模式',
+  reanchor_days: '移网触发连续天数',
+  reanchor_cooldown_days: '移网冷却交易日',
+  reanchor_count: '移网次数',
+  reanchor_fees: '移网换手费用',
+  reanchor_turnover: '移网换手成交额',
   band_mode: '区间算法',
   lower: '网格下限',
   upper: '网格上限',
@@ -196,6 +205,8 @@ const REASON_LABELS: Record<string, string> = {
   grid_gap: '跳空成交',
   stop: '破网止损',
   stop_liquidation: '止损清仓',
+  reanchor_sell: '移网平旧仓',
+  reanchor_buy: '移网建新底仓',
   auto_base: '初始底仓',
   init_base: '初始底仓',
   init: '初始建仓',
@@ -320,6 +331,9 @@ export function BacktestWorkspace({
   const [maxPos, setMaxPos] = useState(() => String(store.number('bt-max-pos', DEFAULTS.max_positions)));
   const [slippage, setSlippage] = useState(() => String(store.number('bt-slippage', DEFAULTS.slippage_pct)));
   const [priceLimit, setPriceLimit] = useState(() => store.text('bt-price-limit', ''));
+  const [reanchorMode, setReanchorMode] = useState(() => (store.text('bt-reanchor-mode', DEFAULTS.reanchor_mode) === 'breakout' ? 'breakout' : 'none'));
+  const [reanchorDays, setReanchorDays] = useState(() => String(store.number('bt-reanchor-days', DEFAULTS.reanchor_days)));
+  const [reanchorCooldown, setReanchorCooldown] = useState(() => String(store.number('bt-reanchor-cooldown', DEFAULTS.reanchor_cooldown_days)));
   const [startDate, setStartDate] = useState(() => store.text('bt-start', ''));
   const [endDate, setEndDate] = useState(() => store.text('bt-end', ''));
 
@@ -448,8 +462,17 @@ export function BacktestWorkspace({
     };
   };
 
+  const withReanchor = (payload: Record<string, unknown>) => ({
+    ...payload,
+    reanchor_mode: reanchorMode,
+    reanchor_days: Number(reanchorDays),
+    reanchor_cooldown_days: Number(reanchorCooldown),
+    // 动态移网与手动区间互斥：显式清空，避免把网格页共享的上下限带进来。
+    ...(reanchorMode === 'breakout' ? { lower: null, upper: null } : {}),
+  });
+
   const buildRunPayload = () =>
-    mergeShared({
+    withReanchor(mergeShared({
       code: btCode.trim(),
       capital: Number(capital),
       fee: Number(fee),
@@ -461,10 +484,10 @@ export function BacktestWorkspace({
       price_limit_pct: asOptionalNum(priceLimit),
       start: startDate.trim() || null,
       end: endDate.trim() || null,
-    });
+    }));
 
   const buildPlateauPayload = () =>
-    mergeShared({
+    withReanchor(mergeShared({
       code: btCode.trim(),
       capital: Number(capital),
       fee: Number(fee),
@@ -483,10 +506,10 @@ export function BacktestWorkspace({
       min_oos_days: Number(pMinOos),
       price_limit_pct: asOptionalNum(pPriceLimit),
       primary_metric: pPrimary || DEFAULTS.primary_metric,
-    });
+    }));
 
   const buildOptimizePayload = () =>
-    mergeShared({
+    withReanchor(mergeShared({
       code: btCode.trim(),
       capital: Number(capital),
       fee: Number(fee),
@@ -506,7 +529,19 @@ export function BacktestWorkspace({
       price_limit_pct: asOptionalNum(oPriceLimit),
       start: startDate.trim() || null,
       end: endDate.trim() || null,
-    });
+    }));
+
+  const validateReanchor = (p: Record<string, any>) => {
+    if (!['none', 'breakout'].includes(String(p.reanchor_mode || 'none')))
+      return '移网模式只能是静态（none）或滚动再锚定（breakout）';
+    if (!Number.isInteger(p.reanchor_days) || p.reanchor_days < 1 || p.reanchor_days > 30)
+      return '移网触发连续天数需为 1–30 的整数';
+    if (!Number.isInteger(p.reanchor_cooldown_days) || p.reanchor_cooldown_days < 0 || p.reanchor_cooldown_days > 60)
+      return '移网冷却交易日需为 0–60 的整数';
+    if (p.reanchor_mode === 'breakout' && (p.lower != null || p.upper != null))
+      return '动态移网模式下请留空区间上下限，由区间算法滚动重算';
+    return '';
+  };
 
   const validateRun = (p: Record<string, any>) => {
     if (!p.code || p.code.length < 2 || p.code.length > 12) return '请输入 2–12 位代码';
@@ -519,6 +554,8 @@ export function BacktestWorkspace({
     if (!isNum(p.slippage_pct) || p.slippage_pct < 0) return '滑点不能为负';
     if (p.price_limit_pct != null && (!isNum(p.price_limit_pct) || p.price_limit_pct < 0 || p.price_limit_pct > 50))
       return '涨跌停阈值需在 0–50% 之间（留空 = 按标的自动，0 = 关闭）';
+    const reanchorMsg = validateReanchor(p);
+    if (reanchorMsg) return reanchorMsg;
     return '';
   };
 
@@ -538,6 +575,8 @@ export function BacktestWorkspace({
       return '启动随机试验数需为 1–200 的整数';
     if (p.price_limit_pct != null && (!isNum(p.price_limit_pct) || p.price_limit_pct < 0 || p.price_limit_pct > 50))
       return '涨跌停阈值需在 0–50% 之间（留空 = 按标的自动，0 = 关闭）';
+    const reanchorMsg = validateReanchor(p);
+    if (reanchorMsg) return reanchorMsg;
     return '';
   };
 
@@ -556,6 +595,8 @@ export function BacktestWorkspace({
     if (!['tpe', 'grid'].includes(p.sampler)) return '采样器只能是 TPE 或网格穷举';
     if (p.price_limit_pct != null && (!isNum(p.price_limit_pct) || p.price_limit_pct < 0 || p.price_limit_pct > 50))
       return '涨跌停阈值需在 0–50% 之间（留空 = 按标的自动，0 = 关闭）';
+    const reanchorMsg = validateReanchor(p);
+    if (reanchorMsg) return reanchorMsg;
     return '';
   };
 
@@ -655,6 +696,31 @@ export function BacktestWorkspace({
   const inputCls =
     'h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent';
   const labelCls = 'block text-[11px] font-medium text-ink-2 mb-1';
+
+  const renderReanchorFields = (prefix: string) => (
+    <>
+      <div>
+        <label htmlFor={`${prefix}-mode`} className={labelCls}>移网模式</label>
+        <select
+          id={`${prefix}-mode`}
+          value={reanchorMode}
+          onChange={(e) => { setReanchorMode(e.target.value === 'breakout' ? 'breakout' : 'none'); store.save('bt-reanchor-mode', e.target.value); }}
+          className={inputCls}
+        >
+          <option value="none">静态单次建网（默认）</option>
+          <option value="breakout">滚动再锚定（连续脱离区间触发）</option>
+        </select>
+      </div>
+      <div>
+        <label htmlFor={`${prefix}-days`} className={labelCls}>移网触发连续天数</label>
+        <input id={`${prefix}-days`} type="number" min="1" max="30" step="1" value={reanchorDays} onChange={(e) => { setReanchorDays(e.target.value); store.save('bt-reanchor-days', e.target.value); }} className={inputCls} />
+      </div>
+      <div>
+        <label htmlFor={`${prefix}-cooldown`} className={labelCls}>移网冷却交易日</label>
+        <input id={`${prefix}-cooldown`} type="number" min="0" max="60" step="1" value={reanchorCooldown} onChange={(e) => { setReanchorCooldown(e.target.value); store.save('bt-reanchor-cooldown', e.target.value); }} className={inputCls} />
+      </div>
+    </>
+  );
 
   return (
     <div id="bt-root" className="space-y-4">
@@ -809,6 +875,21 @@ export function BacktestWorkspace({
                     <label htmlFor="bt-end" className={labelCls}>结束日期（留空=全部）</label>
                     <input id="bt-end" type="date" value={endDate} onChange={(e) => { setEndDate(e.target.value); store.save('bt-end', e.target.value); }} className={inputCls} />
                   </div>
+                  <div>
+                    <label htmlFor="bt-reanchor-mode" className={labelCls}>移网模式</label>
+                    <select id="bt-reanchor-mode" value={reanchorMode} onChange={(e) => { setReanchorMode(e.target.value === 'breakout' ? 'breakout' : 'none'); store.save('bt-reanchor-mode', e.target.value); }} className={inputCls}>
+                      <option value="none">静态单次建网（默认）</option>
+                      <option value="breakout">滚动再锚定（连续脱离区间触发）</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="bt-reanchor-days" className={labelCls}>移网触发连续天数</label>
+                    <input id="bt-reanchor-days" type="number" min="1" max="30" step="1" value={reanchorDays} onChange={(e) => { setReanchorDays(e.target.value); store.save('bt-reanchor-days', e.target.value); }} className={inputCls} />
+                  </div>
+                  <div>
+                    <label htmlFor="bt-reanchor-cooldown" className={labelCls}>移网冷却交易日</label>
+                    <input id="bt-reanchor-cooldown" type="number" min="0" max="60" step="1" value={reanchorCooldown} onChange={(e) => { setReanchorCooldown(e.target.value); store.save('bt-reanchor-cooldown', e.target.value); }} className={inputCls} />
+                  </div>
                 </div>
               </details>
             </form>
@@ -843,6 +924,11 @@ export function BacktestWorkspace({
               const minFeeSurcharge = firstNum(summary, ['min_fee_surcharge']);
               const minFeeTrades = firstNum(summary, ['min_fee_trades']);
               const minFeeSurchargePct = firstNum(summary, ['min_fee_surcharge_pct']);
+              const reanchorCount = firstNum(summary, ['reanchor_count']) ?? firstNum(context, ['reanchor_count']);
+              const reanchorFees = firstNum(summary, ['reanchor_fees']) ?? firstNum(context, ['reanchor_fees']);
+              const reanchorTurnover = firstNum(summary, ['reanchor_turnover']) ?? firstNum(context, ['reanchor_turnover']);
+              const reanchorModeUsed = String(firstValue(config, ['reanchor_mode']) || firstValue(context, ['reanchor_mode']) || 'none');
+              const reanchorEvents = arr<Record<string, unknown>>(summary.reanchor_events);
 
               const tradeCols: TableColumn<Record<string, unknown>>[] = [
                 { key: 'time', label: '时间', render: (r) => <span className="font-mono">{String(r.ts || r.datetime || r.date || r.time || MISSING)}</span> },
@@ -917,6 +1003,39 @@ export function BacktestWorkspace({
                         补足差额 {money(minFeeSurcharge)} 元，占总费用 {pct(minFeeSurchargePct, 2)}。
                         建议提高单格金额（增加每格手数）或减少格数（减少网格总格数），使「单格成交额 × 佣金率」不低于最低佣金。
                       </InlineNotice>
+                    )}
+                  </div>
+
+                  {/* 移网（滚动再锚定）诊断：静态模式显示为关闭且计数为 0。 */}
+                  <div id="bt-reanchor-summary" className="rounded-[8px] border border-border bg-surface-2/30 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold text-ink">移网（滚动再锚定）诊断</h4>
+                      <span className="font-mono text-[11px] text-ink-3">
+                        {reanchorModeUsed === 'breakout' ? 'breakout · 日末确认 / 次日开盘前重算' : 'none · 静态单次建网'}
+                      </span>
+                    </div>
+                    <KpiGrid
+                      items={[
+                        { label: '移网次数', value: reanchorCount == null ? MISSING : int(reanchorCount), unit: reanchorCount == null ? '' : '次', sub: 'reanchor_count' },
+                        { label: '移网换手成交额', value: reanchorTurnover == null ? MISSING : money(reanchorTurnover), sub: 'reanchor_turnover' },
+                        { label: '移网换手费用', value: reanchorFees == null ? MISSING : money(reanchorFees), sub: 'reanchor_fees' },
+                      ]}
+                    />
+                    {reanchorModeUsed !== 'breakout' && (
+                      <p className="text-[11px] text-ink-3">当前为静态单次建网模式；开启「移网模式」后才会在连续脱离区间时滚动再锚定。</p>
+                    )}
+                    {reanchorEvents.length > 0 && (
+                      <div className="space-y-1">
+                        <h5 className="text-[11px] font-semibold text-ink-2">移网事件（触发日 → 执行日）</h5>
+                        <ul className="space-y-1 font-mono text-[11px] text-ink-2">
+                          {reanchorEvents.slice(0, 10).map((event, index) => (
+                            <li key={`reanchor-${index}`}>
+                              {String(event.trigger_day || MISSING)} → {String(event.exec_day || MISSING)} · {String(event.direction || '')} · 新区间 {num(event.new_lower, 3)} ~ {num(event.new_upper, 3)} · 换手 {money(event.turnover)} · 费用 {money(event.fees)}
+                              {String(event.status || 'executed') === 'skipped' ? ` · 跳过：${String(event.reason || '')}` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
                   </div>
 
@@ -1149,6 +1268,7 @@ export function BacktestWorkspace({
                     <label htmlFor="bt-plateau-price-limit" className={labelCls}>涨跌停阈值（%，留空自动）</label>
                     <input id="bt-plateau-price-limit" type="number" min="0" max="50" step="1" placeholder="自动" value={pPriceLimit} onChange={(e) => { setPPriceLimit(e.target.value); store.save('bt-plateau-price-limit', e.target.value); }} className={inputCls} />
                   </div>
+                  {renderReanchorFields('bt-plateau-reanchor')}
                 </div>
               </details>
             </form>
@@ -1392,6 +1512,7 @@ export function BacktestWorkspace({
                     <input id="bt-opt-compare" type="checkbox" checked={oCompare} onChange={(e) => { setOCompare(e.target.checked); store.saveChecked('bt-opt-compare', e.target.checked); }} />
                     <span>同时跑网格穷举对照</span>
                   </label>
+                  {renderReanchorFields('bt-opt-reanchor')}
                 </div>
               </details>
               <p className="text-[11px] text-ink-3">

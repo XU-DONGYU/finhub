@@ -484,3 +484,38 @@ def test_portfolio_backtest_ui_built_assets_and_zero_cdn():
         assert marker in built, f"src/finhub/web 构建产物缺少组合回测交互：{marker}"
     # 零外链 CSP 合规由 test_no_external_urls_or_cdn 统一锁定；这里额外确认新产物无 CDN。
     assert not any(marker in built for marker in CDN_MARKERS)
+
+
+def test_backtest_page_reanchor_controls():
+    """Stage B2：单次回测页支持可选移网参数与移网次数/换手成本展示。"""
+    page = _read(FE_PAGES / "BacktestWorkspace.tsx")
+
+    # 单次回测使用字面 id；另外两个页签复用带前缀的同一组控件。
+    for field_id in ("bt-reanchor-mode", "bt-reanchor-days", "bt-reanchor-cooldown"):
+        assert f'id="{field_id}"' in page, f"缺少移网参数控件 {field_id}"
+    for prefix in ("bt-plateau-reanchor", "bt-opt-reanchor"):
+        assert f"renderReanchorFields('{prefix}')" in page, f"缺少 {prefix} 移网控件"
+    for label in ("移网模式", "滚动再锚定", "移网触发连续天数", "移网冷却交易日"):
+        assert label in page, f"移网表单缺少中文标签：{label}"
+
+    # 三个 POST body 都携带移网参数；breakout 时清空手动上下限，避免与后端互斥规则冲突。
+    assert page.count("reanchor_mode: reanchorMode") == 1
+    assert page.count("reanchor_days: Number(reanchorDays)") == 1
+    assert page.count("reanchor_cooldown_days: Number(reanchorCooldown)") == 1
+    assert "withReanchor(mergeShared" in page
+    assert "lower: null, upper: null" in page
+    assert "动态移网模式下请留空区间上下限" in page
+
+    # 结果区展示移网次数、换手成交额、换手费用与事件列表。
+    assert 'id="bt-reanchor-summary"' in page
+    for key in ("reanchor_count", "reanchor_fees", "reanchor_turnover", "reanchor_events"):
+        assert key in page, f"结果区未消费移网诊断字段 {key}"
+    for label in ("移网次数", "移网换手成交额", "移网换手费用", "移网事件"):
+        assert label in page, f"移网结果区缺少文案：{label}"
+    assert "移网平旧仓" in page and "移网建新底仓" in page
+
+    # 离线构建产物包含同一组控件/文案，且不引入外链 CDN。
+    built = "\n".join(_read(path) for path in sorted(ASSETS_DIR.glob("*.js")))
+    for marker in ("bt-reanchor-mode", "移网模式", "移网次数", "移网换手费用", "reanchor_count"):
+        assert marker in built, f"src/finhub/web 构建产物缺少移网能力：{marker}"
+    assert not any(marker in built for marker in CDN_MARKERS)
