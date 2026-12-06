@@ -109,6 +109,7 @@ finhub/
 │  │  ├─ indicators.py     # ATR/HV/布林/ADF/Hurst/半衰期/ADX/通道
 │  │  ├─ grid.py           # 中轴、间距、主辅网格、资金约束
 │  │  ├─ backtest.py       # 事件驱动、T+1、现金约束、止损、权益曲线
+│  │  ├─ portfolio.py      # 2~3 只 ETF 组合：公共日对齐、资金分摊、联合净值/Sharpe/相关性
 │  │  ├─ plateau.py        # ATR 归一化参数高原（旧 grid 实验模块移植）
 │  │  ├─ metrics_canonical.py # 跨页面唯一指标口径（波动/ATR/涨跌幅）
 │  │  ├─ risk.py           # 风险提示
@@ -131,6 +132,7 @@ finhub/
 │  │  ├─ analysis.py       # 单票分析用例
 │  │  ├─ screening.py      # 全市场筛选用例
 │  │  ├─ tracking.py       # ETF 申赎 + 龙虎榜 + 重叠发布
+│  │  ├─ portfolio.py      # 组合回测编排：ETF 元数据 + bar_daily:qfq + 重叠诊断
 │  │  ├─ sync.py           # 行情/筛选/追踪同步管线
 │  │  ├─ jobs.py           # 后台任务、锁、状态机
 │  │  └─ ops.py            # 健康检查、源状态、备份
@@ -138,7 +140,7 @@ finhub/
 │  │  ├─ app.py            # create_app、中间件、异常处理
 │  │  ├─ deps.py           # 依赖注入
 │  │  ├─ schemas.py        # Pydantic 契约
-│  │  └─ routers/          # overview/screener/grid/track/overlap/ops
+│  │  └─ routers/          # overview/screener/grid/track/overlap/portfolio/ops
 │  └─ web/                 # Vite 预构建离线产物（index.html + static/assets/*，源码在 frontend/）
 ├─ scripts/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
@@ -265,6 +267,41 @@ finhub/
 `data.normalize_code` 与 `service._canonical_trade_rule_code` 共用裸代码号段规则：
 `11xxxx` → `sh`、`12xxxx` → `sz`、`92xxxx` → `bj`；缓存读取仍拒绝 `bj`。
 
+### 6.1 多标的 ETF 组合联合回测（Stage B3）
+
+`core/portfolio.py` 是纯计算模块，只依赖 `core` 内部实现（`grid_engine`、`backtest`、
+`indicators_vol`），不导入 FastAPI / sqlite3 / requests。口径：
+
+- 2~3 只 ETF 先取**公共交易日交集**，再按升序对齐；回测窗默认最近 120 日，
+  其前至少保留 60 根日线用于建格，网格区间/档位/每格份数只由这段历史决定，
+  窗口内日线仅用于撮合，`lookahead_free=true`；
+- 总资金按归一化权重分摊至各腿，分别 `grid_engine.build_grids` +
+  `core.backtest.run_backtest`；逐日聚合
+  `portfolio_equity = Σ leg_equity`、`portfolio_cash = Σ leg_cash`、
+  `portfolio_holdings = Σ leg_holdings`，并返回组合 `annual_pct`（`TRADING_DAYS=243`）、
+  `sharpe`、`calmar`、`max_drawdown_pct`、标的两两日收益相关系数矩阵与分散化回撤降幅；
+- ETF 腿显式传 `stamp_tax_rate=0.0`、`transfer_fee_pct=0.0`；`core/backtest.py::run_backtest`
+  新增的这两个**关键字参数**默认仍是 `STAMP_TAX` 与 `0.0`，因此股票单票回测逐笔结果不变。
+
+`services/portfolio.py` 负责编排：`repos.track.etf_universe()` 提供
+`etf_profile.group_id` 与 `MATRIX_CODES` 归属，日线优先读 `bar_daily(adjust="qfq")`；
+本地不足最小窗口时按 `prefer_live` 回退行情源并写库。重叠摘要取
+`repos.track.overlap_dates()/overlap_pair()`，空库或物化结果缺失时返回
+`overlap=null`，不阻断回测；高重叠（`sigma_min >= 0.60` 或 `jaccard >= 0.60`）
+附带中文分散度警示。
+
+`GET /api/v1/portfolio/etf-options` 返回 `items/etfs/indices/has_data`；
+`POST /api/v1/portfolio/backtest` 在 API 边界校验 2~3 只不重复代码、正权重且
+合计为 1（省略则等权）与费率范围，未知 ETF/非法参数统一 400 `INVALID_ARGUMENT`
+（中文 message；具体重复/权重原因由服务层返回）。`api/app.py::_FIELD_LABELS`
+新增「ETF 代码」「资金权重」「回测窗天数」「买卖价差」等标签。前端
+`#/overlap`（`OverlapPage.tsx`）新增「低重叠 ETF 组合回测」面板，并复用
+`frontend/src/components/charts/PortfolioEquityChart.tsx` 展示组合联合净值与单腿净值，构建产物提交至
+`src/finhub/web/`，仍为零外链 CDN / 零内联脚本。
+
+回归锚点：`tests/test_portfolio_core.py`、`tests/test_portfolio_service.py`、
+`tests/test_portfolio_api.py`、`tests/test_web_assets.py::test_portfolio_backtest_ui_built_assets_and_zero_cdn`。
+
 5 分钟回测的进程内任务边界：`api/routers/backtest.py::_ENSURE_LOCK` 保证
 `POST /backtest5m/ensure` 同一时刻只跑一个补数任务，重复请求返回 400
 「已有回测数据补数任务在运行，请稍后重试」；`backtest5m/router.py::_HEAVY_BACKTEST_LOCK`
@@ -288,6 +325,8 @@ finhub/
 | POST | `/grid/analyze` | 单票网格分析 + 回测 |
 | POST | `/grid/sweep` | 参数扫描（gap_scale × stop_loss），返回热力图 |
 | POST | `/grid/plateau` | ATR 归一化参数高原（实验）：k 扫描 + 5 分钟触线撮合 |
+| GET | `/portfolio/etf-options` | 可参与组合回测的追踪 ETF、`group_id` 指数归属与最小历史窗口 |
+| POST | `/portfolio/backtest` | 2~3 只 ETF 组合联合回测：公共日对齐、资金分摊、联合净值、Sharpe/回撤/相关性 + 重叠诊断 |
 | GET | `/backtest5m/options` | 独立 5 分钟回测可用代码/默认参数 |
 | GET | `/backtest5m/trade-rules` | 按代码解析涨跌停/费用规则（不读行情缓存，供冒烟/自检） |
 | POST | `/backtest5m/run` | 独立 5 分钟单次回测（T+1/费用/涨跌停/止损/权益；回显 `resolved`） |

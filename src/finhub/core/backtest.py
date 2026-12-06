@@ -102,6 +102,8 @@ def run_backtest(
     min_fee: float = 0.0,
     init_position_pct: float = 0.0,
     stop_loss_pct: float = 5.0,
+    stamp_tax_rate: float = STAMP_TAX,
+    transfer_fee_pct: float = 0.0,
 ) -> dict:
     """
     事件驱动回测，同时支持日线和 5 分钟 bar。
@@ -111,7 +113,13 @@ def run_backtest(
     - 跳空：以上一根 bar 收盘价为路径起点
     - 初始底仓：按首根 bar 开盘价真实扣款（默认 0）
     - 破网止损：价格击穿 lower×(1-stop_loss_pct%) 后清仓并停止交易
+
+    ``stamp_tax_rate`` 默认保留 A 股股票卖出单边印花税口径（``STAMP_TAX``）；
+    场内 ETF 免印花税，组合回测显式传 ``0.0``。``transfer_fee_pct`` 是**每边**
+    费率（%），买卖各计一次，默认 ``0.0`` 保持旧调用方逐笔结果不变。
     """
+    stamp_rate = max(float(stamp_tax_rate), 0.0)
+    transfer_rate = max(float(transfer_fee_pct), 0.0)
     out = _empty_backtest()
     if not klines:
         return out
@@ -181,12 +189,13 @@ def run_backtest(
         lv = buyable[idx]
         amount = lv * shares
         fee = commission(amount, fee_pct, min_fee)
-        cost = amount + fee
+        transfer = amount * transfer_rate / 100.0
+        cost = amount + fee + transfer
         if cost > cash + 1e-9:
             skipped_buys += 1
             return
         cash -= cost
-        total_fees += fee
+        total_fees += fee + transfer
         turnover += amount
         buy_count += 1
         positions[idx] = {
@@ -203,10 +212,11 @@ def run_backtest(
         pos = positions.pop(idx)
         amount = fill * pos["shares"]
         fee = commission(amount, fee_pct, min_fee)
-        stamp = amount * STAMP_TAX
-        proceeds = amount - fee - stamp
+        stamp = amount * stamp_rate
+        transfer = amount * transfer_rate / 100.0
+        proceeds = amount - fee - stamp - transfer
         cash += proceeds
-        total_fees += fee + stamp
+        total_fees += fee + stamp + transfer
         turnover += amount
         sell_count += 1
         rounds += 1
@@ -228,10 +238,11 @@ def run_backtest(
         lot = base_lot
         amount = fill * lot["shares"]
         fee = commission(amount, fee_pct, min_fee)
-        stamp = amount * STAMP_TAX
-        proceeds = amount - fee - stamp
+        stamp = amount * stamp_rate
+        transfer = amount * transfer_rate / 100.0
+        proceeds = amount - fee - stamp - transfer
         cash += proceeds
-        total_fees += fee + stamp
+        total_fees += fee + stamp + transfer
         turnover += amount
         sell_count += 1
         trade_pnl = proceeds - (lot["price"] * lot["shares"] + lot["buy_fee"])
@@ -261,10 +272,11 @@ def run_backtest(
         if init_shares > 0:
             amount = first_open * init_shares
             fee = commission(amount, fee_pct, min_fee)
-            cost = amount + fee
+            transfer = amount * transfer_rate / 100.0
+            cost = amount + fee + transfer
             if cost <= cash + 1e-9:
                 cash -= cost
-                total_fees += fee
+                total_fees += fee + transfer
                 turnover += amount
                 target = next(
                     (lv for lv in levels if lv >= first_open * (1 + gap_frac)),

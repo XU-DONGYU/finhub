@@ -457,3 +457,30 @@ def test_section_card_header_mobile_wrap_guard():
     card_tsx = _read(FE_SRC / "components" / "ui" / "Card.tsx")
     assert "min-w-[180px]" in card_tsx, "SectionCard 标题栏需保留最小宽度阈值，避免窄屏下操作区把标题挤成单字竖排"
     assert "max-w-full" in card_tsx, "SectionCard actions 容器需限制 max-w-full 支持窄屏折行"
+
+
+def test_portfolio_backtest_ui_built_assets_and_zero_cdn():
+    """Stage B3：重叠页组合回测入口、ECharts 联合净值与离线构建产物。"""
+    page = _read(FE_PAGES / "OverlapPage.tsx")
+    chart = _read(FE_SRC / "components" / "charts" / "PortfolioEquityChart.tsx")
+    api_ts = _read(API_TS)
+
+    for field_id in ("ov-portfolio", "ov-portfolio-run", "ov-portfolio-capital",
+                     "ov-portfolio-codes"):
+        assert f'id="{field_id}"' in page, f"组合回测面板缺少字段 {field_id}"
+    assert "data-portfolio-code=" in page
+    assert "data-portfolio-weight=" in page
+    for endpoint in ("portfolioEtfOptions", "portfolioBacktest"):
+        assert endpoint in api_ts, f"api.ts 缺少 {endpoint}"
+    assert "portfolio/etf-options" in api_ts and "portfolio/backtest" in api_ts
+    for wording in ("低重叠 ETF 组合回测", "组合联合净值", "ETF 印花税 0", "无未来函数"):
+        assert wording in page or wording in chart, f"缺少组合回测文案/口径：{wording}"
+    assert "PortfolioEquityChart" in page, "组合回测面板未接入 ECharts 联合净值图"
+    assert "BaseEChart" in chart and ("单腿" in chart or "legs.map" in chart)
+    assert "归一化净值" in chart
+
+    built = "\n".join(_read(path) for path in _built_text_files() if path.suffix == ".js")
+    for marker in ("低重叠 ETF 组合回测", "组合联合净值", "portfolio/backtest", "ov-portfolio"):
+        assert marker in built, f"src/finhub/web 构建产物缺少组合回测交互：{marker}"
+    # 零外链 CSP 合规由 test_no_external_urls_or_cdn 统一锁定；这里额外确认新产物无 CDN。
+    assert not any(marker in built for marker in CDN_MARKERS)
