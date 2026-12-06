@@ -1200,7 +1200,7 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 ## 15. 六角色多 Agent 协作与首席架构师机制
 
 系统从 5 角色升级为 6 角色，新增 **首席软件架构师**（`.agents/prompts/architect.md`，
-执行载体为 `wt-architect` 及手动兜底 `.github/workflows/agent-architect.yml`）：
+主执行载体为 Antigravity Remote Agent 云端自动化及手动兜底 `.github/workflows/agent-architect.yml`）：
 
 1. **职责边界（PM vs Architect）**：
    - PM 聚焦 What & Why（业务痛点、用户反馈裁决、`docs/product/` 与业务 AC）；
@@ -1222,7 +1222,7 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
    - 当架构师连续 2 次主动扫描输出 `NO_HIGH_IMPACT_PROPOSAL`、`Stage B` 已全部完成或均有 OPEN Issue/PR 推进、且不存在 High 级阻塞单时，联合输出 `[STRATEGIC-PROPOSAL]`（`rfc` + `needs-human-decision`）请维护者拍板下一阶段方向；三条件由 §15.2 的确定性函数判定，提示词只负责描述行为。
    - 契约锚点：`tests/test_pm_docs_contract.py::test_self_evolving_loop_contracts`、`tests/test_pm_docs_contract.py::test_architecture_lists_existing_self_evolving_test_anchors`。
 2. **只读运行态遥测采样器（`scripts/collect_telemetry.py`）**：
-   - `agent-architect.yml`（`rfc` 模式）及本地每周巡检前先运行 `scripts/collect_telemetry.py`（纯只读 SQLite 核查 + 离线 5m 引擎微基准 + `backtest5m` 隔离验证 + `Stage B` 进度统计），确保架构提案锚定真实运行压力与内存预算（`MemoryMax=700M`）。
+   - `agent-architect.yml`（`rfc` 模式）及 Antigravity Remote Agent 每周巡检前先运行 `scripts/collect_telemetry.py`（或 `.agents/scripts/fetch_prod_telemetry.sh` 经受限只读 SSH 采集生产主机遥测 + 离线 5m 引擎微基准 + `backtest5m` 隔离验证 + `Stage B` 进度统计），确保架构提案锚定真实运行压力与内存预算（`MemoryMax=700M`）。
    - 只读性由 SQLite 只读 URI 保证：库文件不存在时返回 `offline_no_db` 且不创建目录/空库；采样前后数据库字节与 mtime 必须不变，且不产生 `-wal`/`-shm` 附属文件。无附属文件时连接串叠加 `immutable=1`（避免 WAL 模式库被只读连接重新创建 `-wal`/`-shm`）；服务仍在运行、附属文件已存在时退回 `mode=ro` 以读取最新已提交数据。`backtest5m` 隔离检查覆盖绝对导入、`from finhub import core` 与 `from .. import services` 等相对导入形态。`source_status` 兼容真实 `schema.sql`（`source_id` / `data_date` / `stale` / `error`）并计算数据源滞后天数，大库跳过 `bar_daily` 全表慢计数；传入 `--include-host` 可选在 Linux 主机只读采集内存/Swap、磁盘、`systemd` 服务水位、24h 日志错误指纹及 `/hub/` 状态码分布（不泄漏 IP/密钥）。
    - 锚点：`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_offline_no_db_returns_clean_json`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_never_mutates_existing_sqlite_files`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_wal_mode_db_does_not_create_sidecars`、`tests/scripts/test_collect_telemetry.py::test_open_ro_connection_rejects_writes`、`tests/scripts/test_collect_telemetry.py::test_backtest5m_isolation_detector_catches_all_forbidden_forms`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_benchmark_and_markdown_output`、`tests/scripts/test_collect_telemetry.py::test_collect_telemetry_reads_real_production_schema_and_freshness_lag`、`tests/scripts/test_collect_telemetry.py::test_host_telemetry_parsers_meminfo_systemd_journal_nginx`。
 3. **四级渐进式虚拟用户（`L1~L4`）**：
@@ -1251,4 +1251,15 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 - `.github/workflows/agent-qa.yml` 先采集完整文件清单 `Changed Files (Complete List)` 与全量 Diff 提取的 `Test Functions Added/Modified in PR` 列表（不截断），再把正文 Diff 拆分为 `Tests Diff (Prioritized, up to 600 lines)` 与 `Non-Test Diff (up to 600 lines)`；
 - `.agents/prompts/qa-architect.md` 强制要求 QA 审查前先核对上述两张完整清单，禁止因正文超过 600 行被截断而将已存在测试误判为 `Blocker`；
 - 契约锁定：`tests/test_pm_docs_contract.py::test_qa_workflow_prioritizes_tests_diff_and_guards_truncation`。
+
+### 15.4 Antigravity Remote Agents 云端托管调度架构
+
+为消除本地 Windows 宿主机依赖，PM 反馈分诊/安全审计/架构把关（每小时）、PM 主动规划（每日 10:00 CST）与首席架构师 RFC 巡检（每周一 11:00 CST）均收敛至 **Antigravity Remote Agents** 云端隔离容器（规格见 `.agents/remote-automations/README.md`）：
+
+- **容器冷启动环境**：`.agents/environment.json` 触发 `.agents/scripts/remote_env_setup.sh`，自动安装 `finhub[dev]`、校验/补装 `gh` CLI 并配置默认 Git 提交身份；
+- **最小权限生产遥测**：`.agents/scripts/fetch_prod_telemetry.sh` 解码 `FINHUB_TELEMETRY_SSH_KEY_B64` 并校验 `FINHUB_TELEMETRY_HOST_KEY` 连接生产主机，远端 `/root/.ssh/authorized_keys` 通过 `ForceCommand` + `restrict` 锁死只读 `scripts/collect_telemetry.py --include-host`（SSH 不可用时自动降级本地离线遥测）；
+- **无状态休眠计数持久化**：`.agents/scripts/architect_sleep_state.py` 通过 GitHub Repository Variables（`ARCHITECT_SLEEP_STREAK` / `ARCHITECT_LAST_RUN`）跨无状态容器持久化连续休眠计数，衔接 §15.2 战略换挡判定；
+- **架构返工闭环**：`.github/workflows/agent-dev-rework.yml` 同步纳入 `<!-- [ARCH-REVIEW] -->` 意见识别，确保架构师在 PR 阶段退回修改时可自动驱动 Dev Agent 返工。
+- 锚点：`tests/scripts/test_remote_agent_helpers.py::test_remote_environment_manifest_and_setup_script`、`tests/scripts/test_remote_agent_helpers.py::test_architect_sleep_state_transitions_and_validation`、`tests/scripts/test_remote_agent_helpers.py::test_fetch_prod_telemetry_script_security_and_fallback`、`tests/scripts/test_remote_agent_helpers.py::test_remote_automations_spec_covers_all_three_schedules_without_windows_paths`、`tests/scripts/test_remote_agent_helpers.py::test_dev_rework_workflow_recognizes_arch_review_comments`。
+
 

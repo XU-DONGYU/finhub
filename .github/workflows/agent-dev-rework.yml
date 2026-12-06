@@ -88,9 +88,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,optimize]"
 
-          REWORK_CONTEXT="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [QA-REVIEW] -->") or contains("<!-- [SEC-AUDIT] -->") or contains("<!-- [CI-FAILED] -->"))] | last // ""')"
+          REWORK_CONTEXT="$(gh pr view "${PR_NUM}" --json comments --jq '[.comments[].body | select(contains("<!-- [QA-REVIEW] -->") or contains("<!-- [SEC-AUDIT] -->") or contains("<!-- [ARCH-REVIEW] -->") or contains("<!-- [CI-FAILED] -->"))] | last // ""')"
           if [ -z "${REWORK_CONTEXT}" ]; then
-            echo "[SKIP] 未找到 QA / Security / CI 返工意见，跳过返工。"
+            echo "[SKIP] 未找到 QA / Architect / Security / CI 返工意见，跳过返工。"
             exit 0
           fi
 
@@ -100,7 +100,7 @@ jobs:
             echo "=== 当前 PR #${PR_NUM}（分支 ${HEAD_REF}，第 $((REWORK_ROUNDS + 1))/${MAX_FIX_ROUNDS} 轮返工）==="
             gh pr view "${PR_NUM}" --json title,body
             echo ""
-            echo "=== 最新 QA / 安全审计 / CI 失败意见 ==="
+            echo "=== 最新 QA / 架构评审 / 安全审计 / CI 失败意见 ==="
             printf '%s\n' "${REWORK_CONTEXT}"
             echo ""
             echo "=== 当前 PR Diff 摘要 ==="

@@ -1,0 +1,3 @@
+{
+  "install": "bash .agents/scripts/remote_env_setup.sh"
+}
