@@ -306,10 +306,11 @@ def test_backtest_page_price_limit_report_and_tpe():
                   "baseline_grid", "matched_tpe_best", "n_trials", "sampler", "seed"):
         assert label in page, f"BacktestWorkspace 缺少参数搜索字段/文案：{label}"
 
-    for label in ("只读本地缓存", "不会在首次运行时自动联网补数", "涨跌停", "optuna",
+    for label in ("优先读取本地缓存", "按需", "backtest5m/ensure", "涨跌停", "optuna",
                   "不代表未来收益"):
         assert label in page, f"BacktestWorkspace 缺少说明文案：{label}"
-    assert "backtest5mEnsure" not in page
+    assert "api.backtest5mEnsure(" in page
+    assert "backtest5mEnsure(" in _read(API_TS)
 
 
 def test_backtest_workspace_min_fee_surcharge_warning():
@@ -439,9 +440,8 @@ def test_grid_page_embedded_5m_backtest():
 def test_plateau_error_copy_no_baostock_disabled_wording():
     sources = "\n".join(_read(path) for path in _frontend_source_files())
     assert "服务器未启用 BaoStock" not in sources
-    assert "缓存缺少该标的" in sources, "参数高原错误提示应说明缓存缺失"
-    assert "页面不会自动下载" in sources, "错误提示不得承诺自动补数"
-    assert "补充" in sources and "缓存" in sources
+    assert "缓存缺少该标的" in sources, "参数高原错误提示应说明缓存缺失与按需补数"
+    assert "按需" in sources and "backtest5mEnsure" in sources
 
 
 def test_screener_table_numeric_alignment():

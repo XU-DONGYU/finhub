@@ -369,7 +369,7 @@ def test_run_reanchor_params_validation_and_diagnostics(client):
 
 
 def test_production_heavy_backtest_guard_and_override(client, monkeypatch):
-    """APP_ENV=production 默认禁用 /plateau 与 /optimize（403），且可用环境变量覆写。"""
+    """APP_ENV=production 默认允许 /plateau 与 /optimize 且禁用 quantstats；设 0 可关闭重计算。"""
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.delenv("FINHUB_HEAVY_BACKTEST_ENABLED", raising=False)
     monkeypatch.delenv("FINHUB_QUANTSTATS_ENABLED", raising=False)
@@ -377,9 +377,9 @@ def test_production_heavy_backtest_guard_and_override(client, monkeypatch):
     opts = client.get("/api/v1/backtest5m/options")
     assert opts.status_code == 200
     caps = opts.json()["data"]["capabilities"]
-    assert caps["heavy_backtest_enabled"] is False
+    assert caps["heavy_backtest_enabled"] is True
     assert caps["quantstats_enabled"] is False
-    assert caps["heavy_backtest_note"]
+    assert caps["heavy_backtest_note"] is None
 
     run_res = client.post("/api/v1/backtest5m/run", json={"code": "600000"})
     assert run_res.status_code == 200
@@ -388,6 +388,13 @@ def test_production_heavy_backtest_guard_and_override(client, monkeypatch):
     rep_res = client.post("/api/v1/backtest5m/report", json={"code": "600000"})
     assert rep_res.status_code == 200
     assert rep_res.json()["data"]["engine"] == "builtin"
+
+    # 显式关闭后，/plateau 与 /optimize 返回 403
+    monkeypatch.setenv("FINHUB_HEAVY_BACKTEST_ENABLED", "0")
+    opts_disabled = client.get("/api/v1/backtest5m/options")
+    caps_disabled = opts_disabled.json()["data"]["capabilities"]
+    assert caps_disabled["heavy_backtest_enabled"] is False
+    assert caps_disabled["heavy_backtest_note"]
 
     plat_res = client.post("/api/v1/backtest5m/plateau", json={"code": "600000"})
     assert plat_res.status_code == 403
