@@ -330,6 +330,9 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 `/plateau` 与 `/optimize` 共用 `backtest5m/router.py::_HEAVY_BACKTEST_LOCK`：同一进程内
 同一时刻只允许 1 个重任务，重复请求返回 409，detail 为
 「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。该锁同样只在单进程内有效。
+此外，在 `APP_ENV=production`（或显式设置 `FINHUB_HEAVY_BACKTEST_ENABLED=0`）时，
+这两个接口会在入口直接返回 HTTP `403`，保护 2C2G 生产实例不被同步重计算打满；
+可通过 `GET /backtest5m/options` 的 `data.capabilities.heavy_backtest_enabled` 探测当前状态。
 
 ### `POST /backtest5m/optimize`
 
@@ -347,15 +350,16 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 
 ### `POST /backtest5m/report` 与 `GET /backtest5m/report/{file_name}`
 
-生成/下载绩效 HTML 报告（默认 `auto`：优先 quantstats，未安装时回退内置自包含渲染）：
+生成/下载绩效 HTML 报告（默认 `builtin` 零依赖内置自包含渲染；可选 `auto` / `quantstats`）：
 
 ```json
-{"code":"002541","engine":"auto","title":"鸿路钢构 5m 回测","max_trades":200}
+{"code":"002541","engine":"builtin","title":"鸿路钢构 5m 回测","max_trades":200}
 ```
 
 返回 `{path,file_name,engine,bytes,generated_at,summary,warnings}`；
-quantstats 可用时 `engine="quantstats"`（含 Sharpe/Sortino/Calmar、回撤曲线、月度热力），
-否则 `engine="builtin"` 并在 `warnings` 说明回退原因。
+当后端开启 `FINHUB_QUANTSTATS_ENABLED` 且已安装 `quantstats` 时，传 `engine="auto"` 或
+`"quantstats"` 会输出 quantstats 报告（含 Sharpe/Sortino/Calmar、回撤曲线、月度热力），
+否则回退 `engine="builtin"` 并在 `warnings` 说明回退原因。
 默认写到 `<数据目录>/reports/backtest5m-<code>-<start>-<end>.html`，下载接口对文件名做白名单校验。
 
 ### 客户端 429/5xx 退避（`finhub/utils/retry.py`）

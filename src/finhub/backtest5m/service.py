@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import statistics
 from collections.abc import Iterable, Mapping
@@ -28,12 +29,34 @@ RANGE_CONTEXT_MIN = 60
 K_MAX_POINTS = 101
 OPTIMIZE_MIN_IN_SAMPLE_DAYS = 40
 OPTIMIZE_MAX_GRID_COMPARE = 200
+ENV_APP_ENV = "APP_ENV"
+ENV_HEAVY_BACKTEST_ENABLED = "FINHUB_HEAVY_BACKTEST_ENABLED"
+ENV_QUANTSTATS_ENABLED = "FINHUB_QUANTSTATS_ENABLED"
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # 交易规则解析只校验「交易所前缀 + 6 位数字」，不要求行情缓存覆盖该标的。
 # ``/backtest5m/trade-rules`` 与冒烟脚本用它验证板块推导，不需要 5 分钟数据。
 _TRADE_RULE_CODE_RE = re.compile(
     r"^(?:(?P<prefix1>sh|sz|bj)[.\-]?)?(?P<digits>\d{6})(?:[.\-]?(?P<prefix2>sh|sz|bj))?$"
 )
+
+
+def _env_flag(name: str, *, default_in_prod: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    if os.environ.get(ENV_APP_ENV, "").strip().lower() == "production":
+        return default_in_prod
+    return True
+
+
+def is_heavy_backtest_enabled() -> bool:
+    """生产环境默认关闭参数高原与 TPE 寻优，避免 2C2G 同步重计算阻塞。"""
+    return _env_flag(ENV_HEAVY_BACKTEST_ENABLED, default_in_prod=False)
+
+
+def is_quantstats_enabled() -> bool:
+    """生产环境默认禁用 quantstats，避免拉起 matplotlib 全家桶及年化口径切换。"""
+    return _env_flag(ENV_QUANTSTATS_ENABLED, default_in_prod=False)
 
 DEFAULT_RUN_PARAMS: dict[str, Any] = {
     "capital": 100_000.0,
@@ -813,13 +836,15 @@ def _jsonable(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 def _quantstats_summary(equity_curve: list[dict]) -> dict[str, float] | None:
-    """用 quantstats 计算统一口径指标（可选依赖；未安装/数据不足返回 None）。
+    """用 quantstats 计算统一口径指标（可选依赖；未安装/已禁用/数据不足返回 None）。
 
     仅覆盖与 quantstats 同义的字段：sharpe / sortino / calmar /
     max_drawdown_pct / total_annual_pct / volatility_pct。
     quantstats 默认按 252 个交易日年化，与 ``metrics.py`` 的 243 天口径不同，
     因此 ``summary.metrics_engine`` 会标记实际口径（quantstats / builtin）。
     """
+    if not is_quantstats_enabled():
+        return None
     try:
         import pandas as pd  # 延迟导入：可选依赖
         import quantstats as qs  # 延迟导入：可选依赖

@@ -506,6 +506,17 @@ def test_run_single_falls_back_to_builtin_metrics(tmp_path, monkeypatch):
     assert result["summary"]["metrics_engine"] == "builtin"
 
 
+def test_run_single_respects_quantstats_disable_in_production(tmp_path, monkeypatch):
+    db, _daily, _bars = default_bundle(tmp_path / "cache.sqlite3")
+    _use(monkeypatch, db)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("FINHUB_QUANTSTATS_ENABLED", raising=False)
+    # 即使注入了 quantstats 替身也不应被调用
+    monkeypatch.setitem(sys.modules, "quantstats", object())
+    result = service.run_single("600000")
+    assert result["summary"]["metrics_engine"] == "builtin"
+
+
 def test_run_single_daily_equity_compression_and_5m_opt_in(monkeypatch, tmp_path):
     """默认按交易日压缩 equity；传 equity_granularity='5m' 可拿回全部 5 分钟点，summary 一致。"""
     db, _daily, _bars_5m = default_bundle(tmp_path / "cache.sqlite3")

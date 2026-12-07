@@ -108,7 +108,7 @@ finhub/
 │  ├─ core/
 │  │  ├─ indicators.py     # ATR/HV/布林/ADF/Hurst/半衰期/ADX/通道
 │  │  ├─ grid.py           # 中轴、间距、主辅网格、资金约束
-│  │  ├─ backtest.py       # 事件驱动、T+1、现金约束、止损、权益曲线
+│  │  ├─ backtest.py       # core 兼容层：单向委托 backtest5m.engine 与统一交易规则解析
 │  │  ├─ portfolio.py      # 2~3 只 ETF 组合：公共日对齐、资金分摊、联合净值/Sharpe/相关性
 │  │  ├─ plateau.py        # ATR 归一化参数高原（旧 grid 实验模块移植）
 │  │  ├─ metrics_canonical.py # 跨页面唯一指标口径（波动/ATR/涨跌幅）
@@ -327,12 +327,12 @@ finhub/
 | POST | `/grid/plateau` | ATR 归一化参数高原（实验）：k 扫描 + 5 分钟触线撮合 |
 | GET | `/portfolio/etf-options` | 可参与组合回测的追踪 ETF、`group_id` 指数归属与最小历史窗口 |
 | POST | `/portfolio/backtest` | 2~3 只 ETF 组合联合回测：公共日对齐、资金分摊、联合净值、Sharpe/回撤/相关性 + 重叠诊断 |
-| GET | `/backtest5m/options` | 独立 5 分钟回测可用代码/默认参数 |
+| GET | `/backtest5m/options` | 独立 5 分钟回测可用代码、默认参数与 `capabilities`（重计算/quantstats 开关） |
 | GET | `/backtest5m/trade-rules` | 按代码解析涨跌停/费用规则（不读行情缓存，供冒烟/自检） |
 | POST | `/backtest5m/run` | 独立 5 分钟单次回测（T+1/费用/涨跌停/止损/权益；回显 `resolved`） |
-| POST | `/backtest5m/plateau` | 独立 5 分钟滚动参数高原（k × 止损；默认 TPE 采样 / grid 穷举） |
-| POST | `/backtest5m/optimize` | 参数搜索（optuna TPE，缺包退化网格）+ 样本外验证 |
-| POST | `/backtest5m/report` | 生成绩效 HTML 报告（内置渲染 / quantstats） |
+| POST | `/backtest5m/plateau` | 独立 5 分钟滚动参数高原（受 `FINHUB_HEAVY_BACKTEST_ENABLED` 门禁保护，生产默认 403） |
+| POST | `/backtest5m/optimize` | 参数搜索（受 `FINHUB_HEAVY_BACKTEST_ENABLED` 门禁保护，生产默认 403） |
+| POST | `/backtest5m/report` | 生成绩效 HTML 报告（默认 `builtin` 自包含渲染；可选 `auto`/`quantstats`） |
 | GET | `/backtest5m/report/{file}` | 下载/预览报告（文件名白名单） |
 | GET | `/market/quote` | 实时快照 |
 | GET | `/track/main-force` | 四大主力驾驶舱；空库返回 `has_sync=false` 的 200 空态 |
@@ -544,6 +544,8 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | `/run` 移网参数中文 400 与 `reanchor_*` 诊断字段 | `tests/test_backtest5m_router.py::test_run_reanchor_params_validation_and_diagnostics` |
 | 前端移网控件、换手成本展示与离线构建产物 | `tests/test_web_assets.py::test_backtest_page_reanchor_controls` |
 | 参数高原 / 参数搜索窗口级预编译复用，结果组装零重复 `adjustflag_for` DB IO | `tests/test_backtest5m_prepared_service.py::test_plateau_precompiles_once_per_window_and_reuses_across_trials`、`::test_optimize_precompiles_in_sample_and_oos_once`、`::test_load_series_returns_adjustflags_without_extra_connection` |
+| 生产重计算门禁（`APP_ENV=production` / `FINHUB_HEAVY_BACKTEST_ENABLED=0` 下 `/plateau` 与 `/optimize` 返回 403）与 `FINHUB_QUANTSTATS_ENABLED=0` 禁用 | `tests/test_backtest5m_router.py::test_production_heavy_backtest_guard_and_override`、`tests/test_backtest5m_report.py::test_quantstats_disabled_by_env_never_imports`、`tests/test_backtest5m_service.py::test_run_single_respects_quantstats_disable_in_production` |
+| `core/backtest.py` 单向委托 `backtest5m/engine.py` 收敛双份引擎 | `tests/test_grid_backtest.py::test_core_backtest_converged_with_backtest5m_engine` |
 | §9.1 自身每条锚点都可解析到真实测试函数 | `tests/test_docs_evidence.py::test_architecture_evidence_ids_exist` |
 | 文档（technical/product/pm prompt）引用的测试文件与函数均真实存在 | `tests/test_docs_evidence.py::test_all_doc_test_references_exist` |
 

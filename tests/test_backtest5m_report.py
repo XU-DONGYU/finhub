@@ -438,6 +438,38 @@ def test_quantstats_missing_falls_back(tmp_path, monkeypatch):
     assert Path(explicit["path"]).is_file()
 
 
+def test_quantstats_disabled_by_env_never_imports(tmp_path, monkeypatch):
+    calls = _install_fake_quantstats(monkeypatch)
+    monkeypatch.setenv("FINHUB_QUANTSTATS_ENABLED", "0")
+
+    auto = report.build_report(
+        _synthetic_result(), out_dir=tmp_path / "auto-disabled", engine="auto"
+    )
+    assert auto["engine"] == "builtin"
+    assert auto["warnings"] == []
+    assert calls == {}
+
+    explicit = report.build_report(
+        _synthetic_result(), out_dir=tmp_path / "explicit-disabled", engine="quantstats"
+    )
+    assert explicit["engine"] == "builtin"
+    assert explicit["warnings"]
+    assert "FINHUB_QUANTSTATS_ENABLED=0" in explicit["warnings"][0]
+    assert calls == {}
+
+
+def test_quantstats_disabled_by_production_app_env(tmp_path, monkeypatch):
+    calls = _install_fake_quantstats(monkeypatch)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("FINHUB_QUANTSTATS_ENABLED", raising=False)
+
+    auto = report.build_report(
+        _synthetic_result(), out_dir=tmp_path / "prod-auto", engine="auto"
+    )
+    assert auto["engine"] == "builtin"
+    assert calls == {}
+
+
 # ---------------------------------------------------------------------------
 # HTML 转义与 max_trades
 # ---------------------------------------------------------------------------

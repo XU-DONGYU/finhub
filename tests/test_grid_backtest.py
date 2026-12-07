@@ -187,3 +187,15 @@ def test_stop_loss_disabled_never_triggers() -> None:
     assert bt["stop_triggered"] is False
     assert bt["stop_price"] == 0.0
     assert bt["end_holding"] == 1
+
+
+def test_core_backtest_converged_with_backtest5m_engine() -> None:
+    from finhub.backtest5m import engine as bt5m_engine
+    from finhub.core import backtest as core_bt
+
+    assert core_bt.commission is bt5m_engine.commission
+    assert core_bt.round_trip_cost_pct is bt5m_engine.round_trip_cost_pct
+    assert core_bt.STAMP_TAX == bt5m_engine.STAMP_TAX
+    rules = core_bt.resolve_trade_rules("300750")
+    assert rules["board"] == "chinext"
+    assert rules["price_limit_pct"] == 19.9
