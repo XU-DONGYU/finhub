@@ -171,13 +171,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 
 ## 自动部署（GitHub push → 云服务器）
 
-`main` 分支一有新提交，服务器会在 **1 分钟内**自动部署。实现方式是服务器侧轮询
-`origin/main`（复用已有的部署密钥），不需要 GitHub 回调地址，也不需要往仓库里放 Secret。
+`main` 分支一有新提交（排除 `[skip ci]` 与 `chore(release):` 自动升版提交），**GitHub Actions SSH Push**（`.github/workflows/deploy.yml`）会立即连接生产主机触发部署，并在 Actions 页面展示部署状态（绿灯/红灯）。
+
+- **安全与日志脱敏**：专用部署私钥与主机指纹存放在 GitHub Secrets（`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_HOST_KEY`、`DEPLOY_SSH_KEY`），服务端 `authorized_keys` 通过 `restrict,command="/srv/finhub/deploy/auto-deploy.sh --ci"` 锁死只能执行受控部署脚本；`--ci` 模式仅向 Actions 输出脱敏状态行（`DEPLOY_STATUS=OK/UP_TO_DATE/FAILED`），服务器路径、端口与详细堆栈只写入服务器本地 `autodeploy.log`。
+- **可选轮询兜底**：原 60 秒轮询定时器 `finhub-autodeploy.timer` 已停止并移除，如需恢复轮询可运行 `sudo bash /srv/finhub/deploy/install-autodeploy.sh`。
 
 | 组件 | 位置 |
 |---|---|
-| 轮询/部署脚本 | `/srv/finhub/deploy/auto-deploy.sh` |
-| 定时器 | `finhub-autodeploy.timer` → `finhub-autodeploy.service`（每 60 秒） |
+| GitHub Actions 发布流 | `.github/workflows/deploy.yml` |
+| 部署/回滚脚本 | `/srv/finhub/deploy/auto-deploy.sh`（CI 传 `--ci`） |
+| 轮询定时器（可选兜底） | `finhub-autodeploy.timer` → `finhub-autodeploy.service`（`install-autodeploy.sh --disable` 可移除） |
 | 安装脚本 | `/srv/finhub/deploy/install-autodeploy.sh` |
 | 日志 | `/srv/finhub/data/logs/autodeploy.log`（另见 `journalctl -u finhub-autodeploy`） |
 | 状态 | `/srv/finhub/data/autodeploy.state`（上次部署失败的提交） |
