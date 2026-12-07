@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Copy, Plus } from 'lucide-react';
 import { api, isAbortError } from '@/lib/api';
 import { arr, dateFull, days, firstNum, int, isNum, isObj, MISSING, money, num, obj, pct, price, ratioPct, signedPct } from '@/lib/format';
 import { saveValue } from '@/lib/memory';
 import { useGlobalState } from '@/hooks/useGlobalState';
 import { useToast } from '@/components/ToastProvider';
-import { Badge } from '@/components/ui/Badge';
+import { Badge, BadgeTone } from '@/components/ui/Badge';
 import { KpiGrid, SectionCard } from '@/components/ui/Card';
+import { RegimeBanner } from '@/components/ui/RegimeBanner';
 import { InlineNotice } from '@/components/ui/StatePanel';
 import { ActiveGridModal } from '@/components/ActiveGridModal';
 import { assetKindForCode, lotSizeForCode, minFeeErosion, summarizeGrid } from '@/lib/gridSummary';
-import { buildOrderLadderRows, formatBrokerParamsText, formatOrderLadderText } from '@/lib/liveOrderCard';
+import { formatBrokerParamsText, formatOrderLadderText } from '@/lib/liveOrderCard';
+import { applyRegimeToGrid, isRegimeApplicableAsset, MarketRegimeData } from '@/lib/regimeAdjust';
 import { GridLadderChart } from '@/components/charts/GridLadderChart';
 import { BacktestWorkspace, SharedGridParams } from './BacktestWorkspace';
 
@@ -143,6 +145,14 @@ export function GridPage(_props: Readonly<GridPageProps>) {
   const [showLadderTable, setShowLadderTable] = useState(false);
   const [addActiveOpen, setAddActiveOpen] = useState(false);
   const queryClient = useQueryClient();
+  const [applyRegime, setApplyRegime] = useState(false);
+
+  const regimeQuery = useQuery({
+    queryKey: ['market', 'regime'],
+    queryFn: ({ signal }) => api.marketRegime({ signal }),
+    staleTime: 300_000,
+  });
+  const regimeData = (isObj(regimeQuery.data?.data) ? regimeQuery.data?.data : null) as MarketRegimeData | null;
 
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -375,18 +385,62 @@ export function GridPage(_props: Readonly<GridPageProps>) {
   });
 
   const stopNum = Number(stopLossPct);
-  const stopPrice = isNum(effLower) && isNum(stopNum) && stopNum > 0 ? effLower * (1 - stopNum / 100) : null;
   const displayDigits = guessAsset(code) === 'stock' ? 2 : 3;
   const targetName = String(quote.name || row.name || '');
-  const ladderRows = useMemo(
-    () => buildOrderLadderRows(summary.levels, curPrice, lotSize),
-    [summary.levels, curPrice, lotSize],
+  const trimmedCode = code.trim();
+  const resolvedAsset =
+    String(row.asset || '').trim().toLowerCase() ||
+    (/^[A-Za-z][A-Za-z0-9.-]{0,9}$/.test(trimmedCode) && !/^(sh|sz|bj)/i.test(trimmedCode)
+      ? 'us_etf'
+      : guessAsset(trimmedCode));
+  const regimeApplicable = isRegimeApplicableAsset(resolvedAsset);
+  const canApplyRegime = regimeApplicable && Boolean(regimeData?.grid_adjustment?.has_adjustment);
+
+  const regimeResult = useMemo(
+    () =>
+      applyRegimeToGrid({
+        code,
+        asset: resolvedAsset,
+        lower: effLower,
+        upper: effUpper,
+        currentPrice: curPrice,
+        gapPct: gapPct ?? null,
+        feePct: Number(feePct),
+        minFee: Number(minFee),
+        transferFeePct: Number(transferFeePct),
+        rawBaseGrids: baseGrids,
+        rawLevels: summary.levels,
+        rawEstCapital: estCapital,
+        adjustment: applyRegime && regimeApplicable ? regimeData?.grid_adjustment : null,
+      }),
+    [
+      code,
+      effLower,
+      effUpper,
+      curPrice,
+      gapPct,
+      feePct,
+      minFee,
+      transferFeePct,
+      baseGrids,
+      summary.levels,
+      estCapital,
+      applyRegime,
+      regimeApplicable,
+      regimeData,
+    ],
   );
-  const baseShares = isNum(baseGrids) ? baseGrids * lotSize : null;
-  const baseEstCapital = useMemo(
-    () => ladderRows.filter((r) => r.isBase).reduce((acc, r) => acc + r.estAmount, 0),
-    [ladderRows],
-  );
+
+  const liveLower = regimeResult.lower;
+  const liveUpper = regimeResult.upper;
+  const liveGridCount = regimeResult.gridCount;
+  const liveBaseGrids = regimeResult.baseGrids;
+  const liveBaseShares = regimeResult.baseShares;
+  const liveEstCapital = regimeResult.estCapital;
+  const liveBaseEstCapital = regimeResult.baseEstCapital;
+  const ladderRows = regimeResult.ladderRows;
+  const stopPrice = isNum(liveLower) && isNum(stopNum) && stopNum > 0 ? liveLower * (1 - stopNum / 100) : null;
+  const regimeAppliedNote = regimeResult.applied && regimeData ? `${regimeData.label} · ${regimeData.grid_adjustment.note}` : null;
 
   const copyText = useCallback(
     async (text: string, okMsg: string) => {
@@ -437,6 +491,41 @@ export function GridPage(_props: Readonly<GridPageProps>) {
         <p className="text-xs text-ink-3">单网格 · 每次固定 1 手 · 真实税费测算与滚动样本外回测</p>
       </div>
 
+      {/* Market Regime Banner */}
+      <RegimeBanner
+        id="grid-regime-banner"
+        regime={regimeData}
+        loading={regimeQuery.isLoading}
+        applicable={regimeApplicable}
+        action={
+          regimeData ? (
+            <button
+              id="g-regime-toggle"
+              type="button"
+              disabled={!canApplyRegime}
+              aria-pressed={applyRegime && canApplyRegime}
+              title={
+                canApplyRegime
+                  ? `切换后联动调整实盘下单参数卡片：${regimeData.grid_adjustment.note}`
+                  : regimeData.grid_adjustment.note
+              }
+              onClick={() => setApplyRegime((v) => !v)}
+              className={`rounded-control border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+                applyRegime && canApplyRegime
+                  ? 'border-accent bg-accent text-white'
+                  : 'border-border-strong bg-surface text-ink hover:bg-surface-2'
+              }`}
+            >
+              {!canApplyRegime
+                ? '当前环境无需微调'
+                : applyRegime
+                  ? `已应用宏观微调（${regimeData.label}）`
+                  : `应用宏观微调（${regimeData.label}）`}
+            </button>
+          ) : null
+        }
+      />
+
       {/* Live Order Parameter Card */}
       <SectionCard
         id="grid-live-order-card"
@@ -448,13 +537,18 @@ export function GridPage(_props: Readonly<GridPageProps>) {
                 <span className="font-mono text-xs text-accent">{String(quote.code || code)}</span>
                 {targetName && <span className="text-xs font-medium text-ink-2">{targetName}</span>}
                 <Badge label={kSource} tone="info" />
+                {regimeResult.applied && regimeData && (
+                  <Badge label={`已应用宏观微调（${regimeData.label}）`} tone={(regimeData.tone || 'info') as BadgeTone} />
+                )}
               </>
             )}
           </div>
         }
         subtitle={
           result || btLatest
-            ? '可直接对照券商条件单 / 网格工具录入参数；运行 5 分钟回测后自动同步最新 K 与资金估算'
+            ? regimeResult.applied && regimeData
+              ? `宏观微调已生效：${regimeData.grid_adjustment.note}（仅作用于实盘参数卡片与挂单表，不改写 5 分钟回测参数）`
+              : '可直接对照券商条件单 / 网格工具录入参数；运行 5 分钟回测后自动同步最新 K 与资金估算'
             : undefined
         }
         actions={
@@ -463,7 +557,7 @@ export function GridPage(_props: Readonly<GridPageProps>) {
               <button
                 type="button"
                 id="grid-add-active"
-                disabled={!isNum(effLower) || !isNum(effUpper)}
+                disabled={!isNum(liveLower) || !isNum(liveUpper)}
                 onClick={() => setAddActiveOpen(true)}
                 className="inline-flex items-center gap-1.5 rounded-control border border-accent bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent hover:text-white disabled:opacity-50"
               >
@@ -479,20 +573,21 @@ export function GridPage(_props: Readonly<GridPageProps>) {
                       name: targetName,
                       currentPrice: curPrice,
                       midAxis,
-                      lower: effLower,
-                      upper: effUpper,
+                      lower: liveLower,
+                      upper: liveUpper,
                       stopPrice,
                       gapPct,
-                      gridCount,
+                      gridCount: liveGridCount,
                       lotSize,
                       lotUnit,
                       lotCost,
-                      baseGrids,
-                      baseShares,
-                      estCapital,
+                      baseGrids: liveBaseGrids,
+                      baseShares: liveBaseShares,
+                      estCapital: liveEstCapital,
                       minFee: Number(minFee),
                       suggestedLots: feeWarning?.suggestedLots ?? null,
                       digits: displayDigits,
+                      regimeNote: regimeAppliedNote,
                     }),
                     '已复制券商实盘参数',
                   )
@@ -552,12 +647,16 @@ export function GridPage(_props: Readonly<GridPageProps>) {
                 },
                 {
                   label: '网格运行区间',
-                  value: isNum(effLower) && isNum(effUpper) ? `${price(effLower, displayDigits)} ~ ${price(effUpper, displayDigits)}` : MISSING,
-                  sub: stopPrice != null ? `破网止损 ${price(stopPrice, displayDigits)}` : '未设止损',
+                  value: isNum(liveLower) && isNum(liveUpper) ? `${price(liveLower, displayDigits)} ~ ${price(liveUpper, displayDigits)}` : MISSING,
+                  sub: regimeResult.applied && isNum(effLower) && isNum(effUpper)
+                    ? `基准 ${price(effLower, displayDigits)} ~ ${price(effUpper, displayDigits)}${stopPrice != null ? ` · 止损 ${price(stopPrice, displayDigits)}` : ''}`
+                    : stopPrice != null
+                      ? `破网止损 ${price(stopPrice, displayDigits)}`
+                      : '未设止损',
                 },
                 {
                   label: '等比格距 / 总格数',
-                  value: `${isNum(gapPct) ? pct(gapPct, 2) : MISSING} · ${isNum(gridCount) ? `${int(gridCount)} 格` : MISSING}`,
+                  value: `${isNum(gapPct) ? pct(gapPct, 2) : MISSING} · ${isNum(liveGridCount) ? `${int(liveGridCount)} 格` : MISSING}`,
                   sub: isNum(kSummary) ? `K = ${num(kSummary, 2)} × ATR%` : kSource,
                 },
                 {
@@ -572,13 +671,21 @@ export function GridPage(_props: Readonly<GridPageProps>) {
                 },
                 {
                   label: '建议初始底仓',
-                  value: isNum(baseGrids) && isNum(baseShares) ? `${int(baseGrids)} 格（${int(baseShares)} ${lotUnit}）` : MISSING,
-                  sub: baseEstCapital > 0 ? `底仓约 ${money(baseEstCapital)}` : undefined,
+                  value: isNum(liveBaseGrids) && isNum(liveBaseShares) ? `${int(liveBaseGrids)} 格（${int(liveBaseShares)} ${lotUnit}）` : MISSING,
+                  sub: regimeResult.applied && isNum(baseGrids)
+                    ? `基准 ${int(baseGrids)} 格${liveBaseEstCapital > 0 ? ` · 底仓约 ${money(liveBaseEstCapital)}` : ''}`
+                    : liveBaseEstCapital > 0
+                      ? `底仓约 ${money(liveBaseEstCapital)}`
+                      : undefined,
                 },
                 {
                   label: '预计总资金上限',
-                  value: isNum(estCapital) ? money(estCapital) : MISSING,
-                  sub: summary.capitalSource === 'backtest' ? '来自 5 分钟回测资金占用' : '含佣金与过户费估算',
+                  value: isNum(liveEstCapital) ? money(liveEstCapital) : MISSING,
+                  sub: regimeResult.applied && isNum(estCapital)
+                    ? `基准 ${money(estCapital)}`
+                    : summary.capitalSource === 'backtest'
+                      ? '来自 5 分钟回测资金占用'
+                      : '含佣金与过户费估算',
                 },
               ]}
             />
@@ -900,8 +1007,8 @@ export function GridPage(_props: Readonly<GridPageProps>) {
           asset: guessAsset(String(quote.code || code)),
           name: targetName,
           status: 'active',
-          lower_price: isNum(effLower) ? Number(effLower.toFixed(displayDigits)) : null,
-          upper_price: isNum(effUpper) ? Number(effUpper.toFixed(displayDigits)) : null,
+          lower_price: isNum(liveLower) ? Number(liveLower.toFixed(displayDigits)) : null,
+          upper_price: isNum(liveUpper) ? Number(liveUpper.toFixed(displayDigits)) : null,
           step_pct: isNum(gapPct) && gapPct > 0 ? Math.round((gapPct / 100) * 1_000_000) / 1_000_000 : 0.025,
           base_price: isNum(curPrice) ? Number(curPrice.toFixed(displayDigits)) : null,
           lot_shares: lotSize,

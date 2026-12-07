@@ -113,6 +113,7 @@ finhub/
 │  │  ├─ plateau.py        # ATR 归一化参数高原（旧 grid 实验模块移植）
 │  │  ├─ metrics_canonical.py # 跨页面唯一指标口径（波动/ATR/涨跌幅）
 │  │  ├─ risk.py           # 风险提示
+│  │  ├─ market_regime.py  # 市场环境判定器（20日区间强弱 + 5日国家队资金流）
 │  │  ├─ screen.py         # 硬过滤、打分、网格建议、理由
 │  │  ├─ cb.py             # 可转债条款/债底/YTM/强赎进度/双低
 │  │  ├─ etf_flow.py       # 份额变化、z 值、P99、L1/L2 信号
@@ -129,6 +130,7 @@ finhub/
 │  ├─ services/
 │  │  ├─ cache.py
 │  │  ├─ market.py         # 行情读取（DB 优先 + 实时补）
+│  │  ├─ regime.py         # 市场环境判定编排与 300s TTL 缓存
 │  │  ├─ analysis.py       # 单票分析用例
 │  │  ├─ screening.py      # 全市场筛选用例
 │  │  ├─ tracking.py       # ETF 申赎 + 龙虎榜 + 重叠发布
@@ -319,7 +321,7 @@ finhub/
 | GET | `/health` | 存活 + DB + 最近任务 |
 | GET | `/overview` | 首页聚合 |
 | GET | `/screener/assets` | 四类资产统计与数据日期 |
-| GET | `/screener/items` | `asset/only_pass/q/sort/order/page/page_size/min_score` |
+| GET | `/screener/items` | `asset/only_pass/q/sort/order/page/page_size/min_score/waterline` |
 | GET | `/screener/items/{asset}/{code}` | 详情 + 250 日序列 |
 | GET | `/screener/export` | CSV |
 | POST | `/grid/analyze` | 单票网格分析 + 回测 |
@@ -335,6 +337,7 @@ finhub/
 | POST | `/backtest5m/report` | 生成绩效 HTML 报告（默认 `builtin` 自包含渲染；可选 `auto`/`quantstats`） |
 | GET | `/backtest5m/report/{file}` | 下载/预览报告（文件名白名单） |
 | GET | `/market/quote` | 实时快照 |
+| GET | `/market/regime` | A 股市场环境判定器（20 日区间对比 + 5 日国家队资金流 + 联动参数） |
 | GET | `/track/main-force` | 四大主力驾驶舱；空库返回 `has_sync=false` 的 200 空态 |
 | GET | `/track/etf/flow` | 某交易日 ETF 申赎明细 |
 | GET | `/track/etf/series` | 分组净申赎序列 |

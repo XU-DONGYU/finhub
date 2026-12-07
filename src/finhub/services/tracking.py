@@ -433,6 +433,9 @@ def rebuild_overlap(repos: Repos) -> dict:
 def rebuild_all(repos: Repos) -> dict:
     flow = rebuild_flow(repos)
     ov = rebuild_overlap(repos)
+    from . import regime
+
+    regime.invalidate_regime_cache()
     return {"flow": flow, "overlap": ov}
 
 
