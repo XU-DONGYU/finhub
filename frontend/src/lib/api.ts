@@ -250,6 +250,10 @@ export const api = {
     return get('backtest5m/options', null, { timeoutMs: 60000, ...options });
   },
 
+  backtest5mEnsure(payload: { code: string; start?: string | null }, options?: RequestOptions) {
+    return post('backtest5m/ensure', payload, { timeoutMs: 180000, ...options });
+  },
+
   backtest5mRun(payload: unknown, options?: RequestOptions) {
     return post('backtest5m/run', payload, { timeoutMs: 180000, ...options });
   },

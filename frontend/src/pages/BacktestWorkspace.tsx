@@ -47,7 +47,7 @@ export interface BacktestWorkspaceProps {
 }
 
 const DATA_NOTE =
-  '5 分钟数据只读本地缓存（data/intraday.sqlite3）；缓存里没有该代码时回测直接失败并列出已缓存代码，不会在首次运行时自动联网补数。日线用于计算网格区间与 ATR（无未来函数）。';
+  '5 分钟数据优先读取本地缓存（data/intraday.sqlite3）；首次回测未缓存标的时会自动按需调用 /backtest5m/ensure 拉取近 3 年 5 分钟历史与日线写入缓存（仅在点击运行时按需触发），后续回测直接秒级复用。日线用于计算网格区间与 ATR（无未来函数）。';
 const FEATURE_NOTE =
   '涨跌停阈值用于跳过开盘即封板、无法成交的 5 分钟 bar（0 = 关闭）；绩效报告默认内置（自包含）引擎（零依赖；后端开启且选择 auto / quantstats 时优先 quantstats，未安装或生成失败时自动回退内置）；参数搜索在样本内用 TPE（optuna 缺失时退化为网格穷举）选参，再到样本外验证；参数高原可选穷举（热力图完整）或 TPE（更快但热力图稀疏）。以上均为历史回测结果，不代表未来收益，也不构成任何投资建议。';
 
@@ -271,6 +271,17 @@ function asOptionalNum(raw: string): number | null {
   return s === '' ? null : Number(s);
 }
 
+function isCacheMissingError(error: unknown): boolean {
+  const msg = String((error as { message?: string })?.message || '');
+  return (
+    msg.includes('没有 5 分钟数据') ||
+    msg.includes('5 分钟历史仅') ||
+    msg.includes('缓存不存在') ||
+    msg.includes('没有日线数据') ||
+    msg.includes('缓存中没有')
+  );
+}
+
 function parseStops(raw: string): number[] {
   return raw
     .split(/[\s,，、;；]+/)
@@ -388,6 +399,7 @@ export function BacktestWorkspace({
     error: null,
     payload: null,
   });
+  const [ensuringMsg, setEnsuringMsg] = useState<string>('');
   const [reportState, setReportState] = useState<{
     engine: string;
     requested: string;
@@ -611,11 +623,34 @@ export function BacktestWorkspace({
     return '';
   };
 
+  async function ensureCodeCache(code: string): Promise<void> {
+    const clean = String(code || '').trim();
+    if (!clean) return;
+    setEnsuringMsg(`本地缓存缺少 ${clean} 的 5 分钟数据，正在按需拉取近 3 年历史并写入缓存（首次约 3–10 秒）…`);
+    try {
+      await api.backtest5mEnsure({ code: clean }, { signal: abortRef.current?.signal });
+      toast(`已补齐 ${clean} 的 5 分钟缓存，正在继续执行回测`, 'info');
+      optionsQuery.refetch();
+    } finally {
+      setEnsuringMsg('');
+    }
+  }
+
   async function runSingle(payload: Record<string, unknown>) {
     setRunState({ loading: true, data: null, error: null, payload });
     setReportState((prev) => ({ ...prev, data: null, error: null, loading: false }));
     try {
-      const res = await api.backtest5mRun(payload, { signal: abortRef.current?.signal });
+      let res;
+      try {
+        res = await api.backtest5mRun(payload, { signal: abortRef.current?.signal });
+      } catch (err) {
+        if (!isAbortError(err) && isCacheMissingError(err)) {
+          await ensureCodeCache(String(payload.code || ''));
+          res = await api.backtest5mRun(payload, { signal: abortRef.current?.signal });
+        } else {
+          throw err;
+        }
+      }
       const data = isObj(res.data) ? res.data : {};
       setRunState({ loading: false, data, error: null, payload });
       onResult?.({ kind: 'run', data });
@@ -633,16 +668,27 @@ export function BacktestWorkspace({
     setPlateauState({ loading: true, data: null, error: null, payload });
     try {
       let res;
+      const invokePlateau = async (payload: Record<string, unknown>) => {
+        try {
+          return await api.backtest5mPlateau(payload, { signal: abortRef.current?.signal });
+        } catch (err) {
+          const msg = String((err as { message?: string })?.message || '');
+          const m = msg.match(/(?:仅|只有)\s*(\d+)\s*个/);
+          const avail = m ? Number(m[1]) : NaN;
+          if (Number.isFinite(avail) && avail >= 10 && avail < Number(payload.min_oos_days || 0)) {
+            const nextMin = Math.max(10, Math.min(30, avail));
+            setPMinOos(String(nextMin));
+            return await api.backtest5mPlateau({ ...payload, min_oos_days: nextMin }, { signal: abortRef.current?.signal });
+          }
+          throw err;
+        }
+      };
       try {
-        res = await api.backtest5mPlateau(payload, { signal: abortRef.current?.signal });
+        res = await invokePlateau(payload);
       } catch (err) {
-        const msg = String((err as { message?: string })?.message || '');
-        const m = msg.match(/(?:仅|只有)\s*(\d+)\s*个/);
-        const avail = m ? Number(m[1]) : NaN;
-        if (Number.isFinite(avail) && avail >= 10 && avail < Number(payload.min_oos_days || 0)) {
-          const nextMin = Math.max(10, Math.min(30, avail));
-          setPMinOos(String(nextMin));
-          res = await api.backtest5mPlateau({ ...payload, min_oos_days: nextMin }, { signal: abortRef.current?.signal });
+        if (!isAbortError(err) && isCacheMissingError(err)) {
+          await ensureCodeCache(String(payload.code || ''));
+          res = await invokePlateau(payload);
         } else {
           throw err;
         }
@@ -664,16 +710,27 @@ export function BacktestWorkspace({
     setOptimizeState({ loading: true, data: null, error: null, payload });
     try {
       let res;
+      const invokeOptimize = async (payload: Record<string, unknown>) => {
+        try {
+          return await api.backtest5mOptimize(payload, { signal: abortRef.current?.signal });
+        } catch (err) {
+          const msg = String((err as { message?: string })?.message || '');
+          const m = msg.match(/(?:仅|只有)\s*(\d+)\s*个/);
+          const avail = m ? Number(m[1]) : NaN;
+          if (Number.isFinite(avail) && avail >= 10 && avail < Number(payload.min_oos_days || 0)) {
+            const nextMin = Math.max(10, Math.min(30, avail));
+            setOMinOos(String(nextMin));
+            return await api.backtest5mOptimize({ ...payload, min_oos_days: nextMin }, { signal: abortRef.current?.signal });
+          }
+          throw err;
+        }
+      };
       try {
-        res = await api.backtest5mOptimize(payload, { signal: abortRef.current?.signal });
+        res = await invokeOptimize(payload);
       } catch (err) {
-        const msg = String((err as { message?: string })?.message || '');
-        const m = msg.match(/(?:仅|只有)\s*(\d+)\s*个/);
-        const avail = m ? Number(m[1]) : NaN;
-        if (Number.isFinite(avail) && avail >= 10 && avail < Number(payload.min_oos_days || 0)) {
-          const nextMin = Math.max(10, Math.min(30, avail));
-          setOMinOos(String(nextMin));
-          res = await api.backtest5mOptimize({ ...payload, min_oos_days: nextMin }, { signal: abortRef.current?.signal });
+        if (!isAbortError(err) && isCacheMissingError(err)) {
+          await ensureCodeCache(String(payload.code || ''));
+          res = await invokeOptimize(payload);
         } else {
           throw err;
         }
@@ -845,12 +902,12 @@ export function BacktestWorkspace({
             </details>
           </form>
 
-          {plateauState.loading && <StateLoading mode="cards" text="正在按窗口扫描 k × 止损…5 分钟数据较长，可能需要数分钟。" />}
+          {plateauState.loading && <StateLoading mode="cards" text={ensuringMsg || '正在按窗口扫描 k × 止损…5 分钟数据较长，可能需要数分钟。'} />}
           {Boolean(plateauState.error) && (
             <StateError
               error={plateauState.error}
               title="参数高原计算失败"
-              hint="5 分钟历史不足或缓存缺少该标的；请先离线补充缓存，页面不会自动下载。"
+              hint="缓存缺少该标的时会自动按需联网补数；若仍失败，可能是外网/BaoStock 不可达、北交所暂不支持或上市交易日不足 2000 根 5m K 线，可点击重试。"
               onRetry={() => plateauState.payload && runPlateau(plateauState.payload)}
             />
           )}
@@ -1093,7 +1150,7 @@ export function BacktestWorkspace({
             </p>
           </form>
 
-          {optimizeState.loading && <StateLoading mode="cards" text="正在样本内搜索 k × 止损并做样本外验证…TPE 会重复跑回测，可能需要数分钟。" />}
+          {optimizeState.loading && <StateLoading mode="cards" text={ensuringMsg || '正在样本内搜索 k × 止损并做样本外验证…TPE 会重复跑回测，可能需要数分钟。'} />}
           {Boolean(optimizeState.error) && (
             <StateError
               error={optimizeState.error}
@@ -1382,12 +1439,12 @@ export function BacktestWorkspace({
               </details>
             </form>
 
-            {runState.loading && <StateLoading mode="cards" text="正在读取本地 5 分钟 K 线并逐笔撮合…" />}
+            {runState.loading && <StateLoading mode="cards" text={ensuringMsg || '正在读取本地 5 分钟 K 线并逐笔撮合…'} />}
             {Boolean(runState.error) && (
               <StateError
                 error={runState.error}
                 title="单次回测失败"
-                hint="请确认本地 5 分钟缓存已包含该标的；页面只读本地缓存，不会自动下载。"
+                hint="缓存缺少该标的时会自动按需拉取近 3 年 5 分钟数据；若仍失败，请检查网络/BaoStock 连通性，或确认标的上市时间及沪深支持情况。"
                 onRetry={() => runState.payload && runSingle(runState.payload)}
               />
             )}

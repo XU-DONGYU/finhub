@@ -115,9 +115,9 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 可把 `FINHUB_INTRADAY_CACHE` 指向已有缓存文件；否则 `/options` 返回空列表，
 `/run` 会返回“缓存不存在”的错误。**
 
-未缓存标的只有在 `/grid/plateau` 或显式运维接口 `/backtest5m/ensure` 成功拉取
-BaoStock 后才会出现在本模块的 `/options` 中；直接在独立回测页输入未缓存代码会因
-缓存缺失/bar 数不足被拒绝，页面与 `/run` 都不会自动下载或补数。
+未缓存标的在运维接口 `/backtest5m/ensure` 成功拉取 BaoStock 后即会出现在本模块的 `/options` 中；
+`/run` 后端接口本身只读不联网，前端工作台在用户点击回测遇到未缓存标的时会自动按需调用一次
+`/backtest5m/ensure` 拉取近 3 年数据后再继续回测。
 
 ---
 
@@ -565,7 +565,7 @@ curl -o report.html http://127.0.0.1:8200/api/v1/backtest5m/report/<file_name>
 - `POST /backtest5m/plateau` 与 `/backtest5m/optimize` 共用
   `backtest5m/router.py::_HEAVY_BACKTEST_LOCK`，同一时刻只允许 1 个重任务；重复请求
   返回 409，detail 为「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。
-  在 `APP_ENV=production`（或 `FINHUB_HEAVY_BACKTEST_ENABLED=0`）下，两接口直接返回 403 门禁响应。
+  当显式设置 `FINHUB_HEAVY_BACKTEST_ENABLED=0` 关闭重计算门禁时，两接口直接返回 403 门禁响应（默认开启并由单任务锁串行保护）。
 - 以上都是 `threading.Lock`，只在**单进程**内生效；多 worker 必须由外部脚本串行化，
   或只保留一个 worker 负责补数。
 - 客户端被 nginx 限流返回 429 时，使用 `finhub/utils/retry.py::post_with_backoff`：
