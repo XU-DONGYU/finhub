@@ -209,6 +209,14 @@ function post<T = any>(path: string, body?: unknown, options: RequestOptions = {
   return request<T>(path, { ...options, method: 'POST', body: body || {} });
 }
 
+function patch<T = any>(path: string, body?: unknown, options: RequestOptions = {}) {
+  return request<T>(path, { ...options, method: 'PATCH', body: body || {} });
+}
+
+function del<T = any>(path: string, options: RequestOptions = {}) {
+  return request<T>(path, { ...options, method: 'DELETE' });
+}
+
 export const api = {
   health(options?: RequestOptions) {
     return get('health', null, options);
@@ -345,6 +353,30 @@ export const api = {
 
   opsNotifySend(payload: unknown = {}, options?: RequestOptions) {
     return post('ops/notify/send', payload, { timeoutMs: 30000, ...options });
+  },
+
+  opsDailyNotifyPreview(date?: string, options?: RequestOptions) {
+    return get('ops/notify/daily/preview', date ? { date } : null, { timeoutMs: 30000, ...options });
+  },
+
+  opsDailyNotifySend(payload: { force?: boolean; date?: string } = {}, options?: RequestOptions) {
+    return post('ops/notify/daily/send', payload, { timeoutMs: 30000, ...options });
+  },
+
+  myGridsList(status?: string, options?: RequestOptions) {
+    return get('my-grids', status ? { status } : null, { timeoutMs: 15000, ...options });
+  },
+
+  myGridsCreate(payload: unknown, options?: RequestOptions) {
+    return post('my-grids', payload, { timeoutMs: 15000, ...options });
+  },
+
+  myGridsUpdate(id: number, payload: unknown, options?: RequestOptions) {
+    return patch('my-grids/' + encodeURIComponent(String(id)), payload, { timeoutMs: 15000, ...options });
+  },
+
+  myGridsDelete(id: number, options?: RequestOptions) {
+    return del('my-grids/' + encodeURIComponent(String(id)), { timeoutMs: 15000, ...options });
   },
 
   backup(options?: RequestOptions) {

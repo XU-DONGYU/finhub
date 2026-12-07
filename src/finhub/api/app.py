@@ -18,7 +18,7 @@ from ..logging import configure_logging
 from .deps import get_db, get_repos
 from ..backtest5m import router as backtest5m_router
 from .routers import backtest as backtest_ensure
-from .routers import grid, ops, overlap, overview, portfolio, screener, track
+from .routers import active_grid, grid, ops, overlap, overview, portfolio, screener, track
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +104,15 @@ _FIELD_LABELS: dict[str, str] = {
     "backtest_days": "回测窗天数",
     "spread_pct": "买卖价差",
     "init_position_pct": "初始仓位",
+    "lower_price": "网格下沿",
+    "upper_price": "网格上沿",
+    "step_pct": "等比格距",
+    "base_price": "基准价格",
+    "lot_shares": "每格股数",
+    "avg_cost": "参考成本价",
+    "status": "运行状态",
+    "note": "策略备注",
+    "force": "强制发送",
 }
 
 _LOCATION_LABELS = {
@@ -279,7 +288,7 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
         # CSRF：写接口必须带页面下发的 token
-        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/v1/ops"):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith(("/api/v1/ops", "/api/v1/my-grids")):
             token = request.headers.get("X-CSRF-Token", "")
             try:
                 ok = get_repos().ops.check_csrf(token)
@@ -329,6 +338,7 @@ def create_app() -> FastAPI:
     app.include_router(track.router, prefix="/api/v1")
     app.include_router(overlap.router, prefix="/api/v1")
     app.include_router(portfolio.router, prefix="/api/v1")
+    app.include_router(active_grid.router, prefix="/api/v1")
     app.include_router(ops.router, prefix="/api/v1")
     app.include_router(backtest_ensure.router, prefix="/api/v1")
     app.include_router(backtest5m_router.router, prefix="/api/v1")

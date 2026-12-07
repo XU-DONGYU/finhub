@@ -134,6 +134,18 @@ def main(argv: list[str] | None = None) -> int:
     p_notify.add_argument("--top-n", type=int, default=5)
     p_notify.add_argument("--dry-run", action="store_true")
 
+    p_daily = sub.add_parser("daily-notify")
+    p_daily.add_argument("--webhook", default=None)
+    p_daily.add_argument("--dry-run", action="store_true")
+    p_daily.add_argument("--force", action="store_true")
+    p_daily.add_argument("--date", default=None)
+
+    p_nat = sub.add_parser("national-alert")
+    p_nat.add_argument("--webhook", default=None)
+    p_nat.add_argument("--dry-run", action="store_true")
+    p_nat.add_argument("--force", action="store_true")
+    p_nat.add_argument("--date", default=None)
+
     args = parser.parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -185,6 +197,52 @@ def main(argv: list[str] | None = None) -> int:
         except ValidationError as exc:
             print(exc.message, file=sys.stderr)
             return 1
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "daily-notify":
+        import os
+        from .errors import ValidationError
+        from .services import daily_brief
+        webhook = args.webhook or os.environ.get("FINHUB_NOTIFY_WEBHOOK", "")
+        hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
+        try:
+            res = daily_brief.dispatch_daily_brief(
+                repos,
+                webhook_url=webhook,
+                dry_run=args.dry_run or not webhook,
+                force=args.force,
+                target_date=args.date,
+                hub_url=hub_url,
+            )
+        except ValidationError as exc:
+            print(exc.message, file=sys.stderr)
+            return 1
+        if args.dry_run or not webhook:
+            print(res.get("text", ""))
+            return 0
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "national-alert":
+        import os
+        from .errors import ValidationError
+        from .services import daily_brief
+        webhook = args.webhook or os.environ.get("FINHUB_NOTIFY_WEBHOOK", "")
+        hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
+        try:
+            res = daily_brief.dispatch_national_alert(
+                repos,
+                webhook_url=webhook,
+                dry_run=args.dry_run or not webhook,
+                force=args.force,
+                target_date=args.date,
+                hub_url=hub_url,
+            )
+        except ValidationError as exc:
+            print(exc.message, file=sys.stderr)
+            return 1
+        if args.dry_run or not webhook:
+            print(res.get("text", ""))
+            return 0
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 1
     return 2

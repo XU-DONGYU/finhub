@@ -33,7 +33,7 @@ export const PRIMARY_NAV_ITEMS: readonly NavRouteItem[] = [
 ];
 
 export const SECONDARY_NAV_ITEMS: readonly NavRouteItem[] = [
-  { key: 'overview', path: '/overview', label: '市场总览', icon: LayoutGrid },
+  { key: 'overview', path: '/overview', label: '总览', icon: LayoutGrid },
   { key: 'overlap', path: '/overlap', label: 'ETF 重叠', icon: Layers },
   { key: 'wiki', path: '/wiki', label: '网格百科', icon: BookOpen },
 ];

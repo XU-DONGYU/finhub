@@ -1,0 +1,10 @@
+[Unit]
+Description=Send finhub daily grid decision brief after market close
+
+[Timer]
+OnCalendar=Mon..Fri 17:10
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

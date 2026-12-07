@@ -27,7 +27,7 @@ const queryClient = new QueryClient({
 
 const ROUTE_TITLES: Record<string, string> = {
   home: '主页',
-  overview: '市场总览',
+  overview: '总览',
   compare: '区间对比',
   screener: '网格筛选',
   grid: '单票网格',

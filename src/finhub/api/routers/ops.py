@@ -7,11 +7,13 @@ from ...config import Settings
 from ...db.connection import Database
 from ...db.repositories import Repos
 from ...errors import ConflictError, ValidationError
+from ...services import daily_brief as daily_brief_service
 from ...services import jobs as job_service
 from ...services import notify as notify_service
 from ...services import ops as ops_service
 from ..deps import get_db, get_repos, get_settings_dep
 from ..helpers import envelope
+from ..schemas import DailyNotifySendRequest
 
 router = APIRouter(tags=["ops"])
 
@@ -100,6 +102,82 @@ def notify_send(request: Request, body: dict | None = Body(default=None),
     result = notify_service.send_webhook(webhook_url, digest)
     repos.ops.audit(client_host(request), "notify.send", {"ok": result.get("ok"), "status_code": result.get("status_code")})
     return envelope(result)
+
+
+@router.get("/ops/notify/daily/preview")
+def daily_notify_preview(
+    date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    import os
+    hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
+    brief = daily_brief_service.build_daily_brief(repos, target_date=date)
+    trade_date = str(brief["trade_date"])
+    title = f"FinHub 盘后决策简报 ({trade_date})"
+    text = daily_brief_service.format_daily_brief_markdown(brief, hub_url=hub_url)
+    template = daily_brief_service.choose_feishu_template(brief)
+    feishu_card = notify_service.build_feishu_card(title, text, template=template, hub_url=hub_url)
+    has_env = bool(os.environ.get("FINHUB_NOTIFY_WEBHOOK", "").strip())
+    already_sent = repos.ops.has_notify_sent("daily", trade_date)
+    return envelope({
+        "title": title,
+        "template": template,
+        "trade_date": trade_date,
+        "text": text,
+        "brief": brief,
+        "feishu_card": feishu_card,
+        "env_configured": has_env,
+        "already_sent": already_sent,
+    })
+
+
+@router.post("/ops/notify/daily/send")
+def daily_notify_send(
+    request: Request,
+    req: DailyNotifySendRequest | None = Body(default=None),
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    import os
+    webhook_url = os.environ.get("FINHUB_NOTIFY_WEBHOOK", "").strip()
+    if not webhook_url:
+        raise ValidationError("未配置 FINHUB_NOTIFY_WEBHOOK")
+    hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
+    force = bool(req.force) if req else False
+    target_date = req.date if req else None
+    result = daily_brief_service.dispatch_daily_brief(
+        repos,
+        webhook_url=webhook_url,
+        dry_run=False,
+        force=force,
+        target_date=target_date,
+        hub_url=hub_url,
+    )
+    repos.ops.audit(
+        client_host(request),
+        "notify.daily.send",
+        {"ok": result.get("ok"), "skipped": result.get("skipped"), "trade_date": result.get("trade_date")},
+    )
+    return envelope(result)
+
+
+@router.get("/ops/notify/national/preview")
+def national_alert_preview(
+    date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    import os
+    hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
+    alert = daily_brief_service.build_national_team_alert(repos, target_date=date)
+    text = daily_brief_service.format_national_alert_markdown(alert, hub_url=hub_url)
+    has_env = bool(os.environ.get("FINHUB_NOTIFY_WEBHOOK", "").strip())
+    return envelope({
+        "should_send": bool(alert.get("should_send")),
+        "reason": alert.get("reason"),
+        "date": alert.get("date"),
+        "text": text,
+        "alert": alert,
+        "env_configured": has_env,
+    })
 
 
 def client_host(request: Request) -> str:
