@@ -206,3 +206,27 @@ def test_national_team_alert_triggers_only_on_anomaly(tmp_path, monkeypatch):
     assert len(captured) == 1
     assert captured[0]["msg_type"] == "interactive"
     assert "逆势护盘" in captured[0]["card"]["elements"][0]["content"]
+
+
+def test_webhook_host_check_does_not_match_path_substring(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        notify.requests,
+        "post",
+        lambda url, json=None, timeout=None, allow_redirects=None: (
+            sent.append(json) or SimpleNamespace(status_code=200)
+        ),
+    )
+    monkeypatch.setattr(
+        notify.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443))],
+    )
+    res = notify.send_markdown_webhook(
+        "https://evil.example/feishu.cn/larksuite.com/hook",
+        title="test",
+        text="body",
+    )
+    assert res["ok"] is True
+    assert res["channel"] == "webhook_text"
+    assert sent[0].get("msg_type") != "interactive"

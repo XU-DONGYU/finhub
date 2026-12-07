@@ -141,13 +141,19 @@ def format_digest_markdown(digest: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _is_host_in_domains(url: str, domains: tuple[str, ...]) -> bool:
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == d or host.endswith(f".{d}") for d in domains)
+
+
 def _build_webhook_payload(url: str, text: str) -> dict[str, Any]:
-    lower = url.lower()
-    if "feishu.cn" in lower or "larksuite.com" in lower:
+    if _is_host_in_domains(url, ("feishu.cn", "larksuite.com")):
         return {"msg_type": "text", "content": {"text": text}}
-    if "qyapi.weixin.qq.com" in lower:
+    if _is_host_in_domains(url, ("qyapi.weixin.qq.com",)):
         return {"msgtype": "text", "text": {"content": text}}
-    if "oapi.dingtalk.com" in lower:
+    if _is_host_in_domains(url, ("oapi.dingtalk.com",)):
         return {"msgtype": "text", "text": {"content": text}}
     return {"title": "finhub 每周网格与异常巡检", "text": text}
 
@@ -285,8 +291,7 @@ def send_markdown_webhook(
     if not url or not url.strip():
         return {"ok": False, "skipped": True, "reason": "webhook url empty"}
     target = check_webhook_url(url)
-    lower = target.lower()
-    is_feishu = "feishu.cn" in lower or "larksuite.com" in lower
+    is_feishu = _is_host_in_domains(target, ("feishu.cn", "larksuite.com"))
     if is_feishu:
         payload = build_feishu_card(title, text, template=template, hub_url=hub_url)
     else:
