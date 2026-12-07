@@ -87,10 +87,14 @@ const COLUMN_TIPS: Record<string, string> = {
   rating: '信用评级，要求 AA- 及以上。评级越低，债底折现率越高、保护越薄。',
   redeem: '强赎进度：近 30 日收盘价 ≥ 转股价 × 130% 的天数（需 15 天）。进度 < 10/15 且未触发才安全。',
   ytm: '按税后现金流计算的到期收益率。> −3% 为硬过滤门槛，越高债底保护越厚。',
+  plan_band: '建议网格运行区间 [下沿, 上沿] 及参考止损价，来自后端筛选方案（plan）。',
+  plan_step: '建议单格等比间距及双边交易成本覆盖倍数；不足 1 手时会标出提醒。',
+  price_level: '现价在近 250 日 P20–P80 箱体（或建议区间）中的相对水位：≤30% 低位建仓区、30%–70% 中位震荡区、≥70% 高位防追高。',
   action: '「分析」会打开网格分析页并自动填代码、自动跑一次分析（不会自动跑参数高原）。',
 };
 
 const COL_GROUPS = [
+  { key: 'decision', label: '精简决策' },
   { key: 'all', label: '全部列' },
   { key: 'core', label: '核心' },
   { key: 'reversion', label: '均值回归' },
@@ -100,6 +104,7 @@ const COL_GROUPS = [
 type ColGroup = (typeof COL_GROUPS)[number]['key'];
 
 const GROUP_KEYS: Record<Exclude<ColGroup, 'all'>, Set<string>> = {
+  decision: new Set(['code', 'name', 'score', 'close', 'cb_price', 'plan_band', 'plan_step', 'price_level', 'action']),
   core: new Set(['code', 'name', 'score', 'close', 'change_pct', 'vol_ann', 'atr_pct', 'cb_price', 'double_low', 'premium_rate', 'status', 'action']),
   reversion: new Set(['code', 'name', 'score', 'adf_p', 'hurst', 'half_life', 'adx', 'ch_width', 'crossings', 'slope_ann', 'status', 'action']),
   vol_liq: new Set(['code', 'name', 'score', 'vol_ann', 'atr_pct', 'avg_amount', 'turnover', 'limit_ratio', 'suspend_ratio', 'issue_scale', 'status', 'action']),
@@ -153,7 +158,7 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(() => ([25, 50, 100].includes(savedSize) ? savedSize : 50));
   const [density, setDensity] = useState<'compact' | 'standard'>(() => (store.text('sc-density', 'compact') === 'standard' ? 'standard' : 'compact'));
-  const [colGroup, setColGroup] = useState<ColGroup>('all');
+  const [colGroup, setColGroup] = useState<ColGroup>('decision');
   const [drawerCode, setDrawerCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -253,6 +258,108 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
       <PassBadge passed={Boolean(row.passed)} reasons={arr(row.fail_reasons)} />
     );
 
+    const decisionCols: TableColumn<Record<string, unknown>>[] = [
+      {
+        key: 'plan_band',
+        label: '建议区间',
+        sortable: false,
+        tip: COLUMN_TIPS.plan_band,
+        render: (r) => {
+          const plan = obj(r.plan);
+          if (!isNum(plan.lower) || !isNum(plan.upper)) return <span className="text-ink-3">{MISSING}</span>;
+          return (
+            <div className="leading-tight">
+              <div className="font-mono text-xs font-medium text-ink">
+                {price(plan.lower, meta.digits)} ~ {price(plan.upper, meta.digits)}
+              </div>
+              {isNum(plan.stop_loss) && (
+                <div className="font-mono text-[10px] text-ink-3">止损 {price(plan.stop_loss, meta.digits)}</div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        key: 'plan_step',
+        label: '格距与费率',
+        sortable: false,
+        tip: COLUMN_TIPS.plan_step,
+        render: (r) => {
+          const plan = obj(r.plan);
+          if (!isNum(plan.step_pct)) return <span className="text-ink-3">{MISSING}</span>;
+          const cover = isNum(plan.cost_cover) ? Number(plan.cost_cover) : null;
+          return (
+            <div className="leading-tight">
+              <div className="flex items-center gap-1.5 font-mono text-xs text-ink">
+                <span>{ratioPct(plan.step_pct, 2)}</span>
+                {plan.lot_affordable === false && <Badge label="不足1手" tone="warn" />}
+              </div>
+              {cover != null && (
+                <div className={`font-mono text-[10px] ${cover < 3 ? 'text-warn' : 'text-ink-3'}`}>
+                  覆盖 {num(cover, 1)}×
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        key: 'price_level',
+        label: '当前水位',
+        sortable: false,
+        tip: COLUMN_TIPS.price_level,
+        render: (r) => {
+          const plan = obj(r.plan);
+          const lo = isNum(r.p20) ? Number(r.p20) : isNum(plan.lower) ? Number(plan.lower) : null;
+          const hi = isNum(r.p80) ? Number(r.p80) : isNum(plan.upper) ? Number(plan.upper) : null;
+          const cur = isNum(r.close) ? Number(r.close) : null;
+          if (lo == null || hi == null || cur == null || hi <= lo) {
+            return <span className="text-ink-3">{MISSING}</span>;
+          }
+          const pos = (cur - lo) / (hi - lo);
+          const pctText = `${Math.round(pos * 100)}%`;
+          if (pos < 0) {
+            return (
+              <div className="inline-flex items-center gap-1.5">
+                <Badge label="破下轨" tone="bad" />
+                <span className="font-mono text-[11px] text-ink-3">{pctText}</span>
+              </div>
+            );
+          }
+          if (pos <= 0.3) {
+            return (
+              <div className="inline-flex items-center gap-1.5">
+                <Badge label="低位建仓" tone="good" />
+                <span className="font-mono text-[11px] text-ink-3">{pctText}</span>
+              </div>
+            );
+          }
+          if (pos < 0.7) {
+            return (
+              <div className="inline-flex items-center gap-1.5">
+                <Badge label="中位震荡" tone="info" />
+                <span className="font-mono text-[11px] text-ink-3">{pctText}</span>
+              </div>
+            );
+          }
+          if (pos <= 1) {
+            return (
+              <div className="inline-flex items-center gap-1.5">
+                <Badge label="高位慎追" tone="warn" />
+                <span className="font-mono text-[11px] text-ink-3">{pctText}</span>
+              </div>
+            );
+          }
+          return (
+            <div className="inline-flex items-center gap-1.5">
+              <Badge label="破上轨" tone="warn" />
+              <span className="font-mono text-[11px] text-ink-3">{pctText}</span>
+            </div>
+          );
+        },
+      },
+    ];
+
     const commonEnd: TableColumn<Record<string, unknown>>[] = [
       { key: 'status', label: '状态', sortable: false, tip: COLUMN_TIPS.status, render: renderStatus },
       { key: 'action', label: '操作', sortable: false, sticky: 'right', width: '116px', tip: COLUMN_TIPS.action, render: renderAction },
@@ -265,6 +372,7 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
         { key: 'score', label: '评分', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
         { key: 'cb_price', label: '转债价', sortKey: 'cb_price', tip: COLUMN_TIPS.cb_price, render: (r) => price(isNum(r.cb_price) ? r.cb_price : r.close, 3) },
         { key: 'change_pct', label: '涨跌幅', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
+        ...decisionCols,
         { key: 'premium_rate', label: '转股溢价率', sortKey: 'premium_rate', tip: COLUMN_TIPS.premium_rate, render: (r) => ratioPct(r.premium_rate, 2) },
         { key: 'pure_bond_premium', label: '纯债溢价率', sortKey: 'pure_bond_premium', tip: COLUMN_TIPS.pure_bond_premium, render: (r) => ratioPct(r.pure_bond_premium, 2) },
         { key: 'double_low', label: '双低', sortKey: 'double_low', tip: COLUMN_TIPS.double_low, render: (r) => num(r.double_low, 1) },
@@ -296,6 +404,7 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
         { key: 'score', label: '评分', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
         { key: 'close', label: '收盘价', sortKey: 'close', tip: COLUMN_TIPS.close, render: (r) => price(r.close, meta.digits) },
         { key: 'change_pct', label: '涨跌幅', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
+        ...decisionCols,
         { key: 'vol_ann', label: '年化波动', sortKey: 'vol_ann', tip: COLUMN_TIPS.vol_ann, render: (r) => pctField(r, 'vol_ann', 1) },
         { key: 'atr_pct', label: 'ATR%', sortKey: 'atr_pct', tip: COLUMN_TIPS.atr_pct, render: (r) => pctField(r, 'atr_pct', 2) },
         { key: 'half_life', label: '半衰期', sortKey: 'half_life', tip: COLUMN_TIPS.half_life, render: (r) => days(r.half_life) },
@@ -313,6 +422,7 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
       { key: 'score', label: '评分', sortKey: 'score', tip: COLUMN_TIPS.score, render: renderScore },
       { key: 'close', label: '收盘价', sortKey: 'close', tip: COLUMN_TIPS.close, render: (r) => price(r.close, meta.digits) },
       { key: 'change_pct', label: '涨跌幅', sortKey: 'change_pct', tip: COLUMN_TIPS.change_pct, render: renderChange },
+      ...decisionCols,
       { key: 'vol_ann', label: '年化波动', sortKey: 'vol_ann', tip: COLUMN_TIPS.vol_ann, render: (r) => pctField(r, 'vol_ann', 1) },
       { key: 'atr_pct', label: 'ATR%', sortKey: 'atr_pct', tip: COLUMN_TIPS.atr_pct, render: (r) => pctField(r, 'atr_pct', 2) },
       { key: 'adf_p', label: 'ADF p', sortKey: 'adf_p', tip: COLUMN_TIPS.adf_p, render: (r) => num(r.adf_p, 3) },

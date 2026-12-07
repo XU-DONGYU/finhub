@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutGrid,
@@ -9,6 +9,7 @@ import {
   Layers,
   Database,
   BookOpen,
+  ChevronDown,
   Sun,
   Moon,
   Menu,
@@ -24,15 +25,30 @@ export interface NavRouteItem {
   readonly icon: React.ComponentType<{ className?: string }>;
 }
 
-export const NAV_ITEMS: readonly NavRouteItem[] = [
-  { key: 'overview', path: '/overview', label: '总览', icon: LayoutGrid },
-  { key: 'compare', path: '/compare', label: '区间复盘', icon: ArrowLeftRight },
+export const PRIMARY_NAV_ITEMS: readonly NavRouteItem[] = [
   { key: 'screener', path: '/screener', label: '网格筛选', icon: Filter },
-  { key: 'grid', path: '/grid', label: '网格分析', icon: SlidersHorizontal },
-  { key: 'track', path: '/track', label: '主力追踪', icon: Radar },
+  { key: 'grid', path: '/grid', label: '单票网格', icon: SlidersHorizontal },
+  { key: 'compare', path: '/compare', label: '区间对比', icon: ArrowLeftRight },
+  { key: 'track', path: '/track', label: '国家队资金', icon: Radar },
+];
+
+export const SECONDARY_NAV_ITEMS: readonly NavRouteItem[] = [
+  { key: 'overview', path: '/overview', label: '市场总览', icon: LayoutGrid },
   { key: 'overlap', path: '/overlap', label: 'ETF 重叠', icon: Layers },
-  { key: 'ops', path: '/ops', label: '数据与任务', icon: Database },
   { key: 'wiki', path: '/wiki', label: '网格百科', icon: BookOpen },
+];
+
+export const OPS_NAV_ITEM: NavRouteItem = {
+  key: 'ops',
+  path: '/ops',
+  label: '数据与任务',
+  icon: Database,
+};
+
+export const NAV_ITEMS: readonly NavRouteItem[] = [
+  ...PRIMARY_NAV_ITEMS,
+  ...SECONDARY_NAV_ITEMS,
+  OPS_NAV_ITEM,
 ];
 
 export interface AppShellProps {
@@ -45,15 +61,38 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
   const { service } = useGlobalState();
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
 
   const activeRoute = (() => {
     const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'home';
     return seg === 'backtest' ? 'grid' : seg;
   })();
 
+  const isSecondaryActive = SECONDARY_NAV_ITEMS.some((item) => item.key === activeRoute);
+
   useEffect(() => {
     setMobileOpen(false);
+    setMoreOpen(false);
   }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen]);
 
   const dotCls =
     service.tone === 'ok'
@@ -95,13 +134,13 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             </Link>
           </div>
 
-          {/* Center: Clean horizontal text navigation with active underline */}
+          {/* Center: Clean 4-tab primary navigation + "更多" dropdown */}
           <nav
             id="main-nav"
             aria-label="主导航"
-            className="hidden lg:flex items-center gap-4 xl:gap-6 h-full whitespace-nowrap"
+            className="hidden lg:flex items-center gap-5 xl:gap-7 h-full whitespace-nowrap"
           >
-            {NAV_ITEMS.map((item) => {
+            {PRIMARY_NAV_ITEMS.map((item) => {
               const isActive = activeRoute === item.key;
               return (
                 <Link
@@ -119,9 +158,56 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                 </Link>
               );
             })}
+
+            <div ref={moreRef} className="relative h-full flex items-center">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen((v) => !v)}
+                className={`h-full inline-flex items-center gap-1 border-b-2 text-[13px] transition-colors ${
+                  isSecondaryActive
+                    ? 'border-ink text-ink font-semibold'
+                    : 'border-transparent text-ink-3 hover:text-ink font-medium'
+                }`}
+              >
+                <span>更多</span>
+                <ChevronDown className={`h-3.5 w-3.5 transition-transform ${moreOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+              {moreOpen && (
+                <div
+                  role="menu"
+                  aria-label="更多工具"
+                  className="absolute left-0 top-[calc(100%-2px)] z-50 w-44 rounded-card border border-border-strong bg-surface p-1.5 shadow-drawer"
+                >
+                  {SECONDARY_NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeRoute === item.key;
+                    return (
+                      <Link
+                        key={item.key}
+                        to={item.path}
+                        role="menuitem"
+                        data-route={item.key}
+                        aria-current={isActive ? 'page' : undefined}
+                        onClick={() => setMoreOpen(false)}
+                        className={`flex items-center gap-2 rounded-[6px] px-2.5 py-2 text-xs font-medium transition-colors hover:no-underline ${
+                          isActive
+                            ? 'bg-accent-soft text-accent font-semibold'
+                            : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{item.label}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </nav>
 
-          {/* Right: Health dot, theme toggle, and primary CTA pill */}
+          {/* Right: Health dot, ops icon, theme toggle, and primary CTA pill */}
           <div className="flex items-center gap-2.5 shrink-0">
             <div
               id="header-status"
@@ -135,6 +221,21 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                 {service.text}
               </span>
             </div>
+
+            <Link
+              to={OPS_NAV_ITEM.path}
+              data-route={OPS_NAV_ITEM.key}
+              aria-label={OPS_NAV_ITEM.label}
+              title={OPS_NAV_ITEM.label}
+              aria-current={activeRoute === OPS_NAV_ITEM.key ? 'page' : undefined}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors hover:no-underline ${
+                activeRoute === OPS_NAV_ITEM.key
+                  ? 'border-accent bg-accent-soft text-accent'
+                  : 'border-border bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink'
+              }`}
+            >
+              <Database className="h-4 w-4" aria-hidden="true" />
+            </Link>
 
             <button
               type="button"
@@ -184,7 +285,28 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                 </button>
               </div>
               <nav aria-label="移动端导航" className="p-2.5 space-y-1">
-                {NAV_ITEMS.map((item) => {
+                {PRIMARY_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeRoute === item.key;
+                  return (
+                    <Link
+                      key={item.key}
+                      to={item.path}
+                      className={`flex items-center gap-2.5 rounded-[7px] px-3 py-2 text-[13px] font-medium transition-colors hover:no-underline ${
+                        isActive
+                          ? 'bg-accent-soft text-accent font-semibold'
+                          : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+                <div className="pt-2 pb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-ink-3 border-t border-border/60">
+                  更多工具
+                </div>
+                {[...SECONDARY_NAV_ITEMS, OPS_NAV_ITEM].map((item) => {
                   const Icon = item.icon;
                   const isActive = activeRoute === item.key;
                   return (

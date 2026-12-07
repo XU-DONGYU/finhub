@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { ChevronDown, ChevronUp, Copy } from 'lucide-react';
 import { api, isAbortError } from '@/lib/api';
 import { arr, dateFull, days, firstNum, int, isNum, isObj, MISSING, money, num, obj, pct, price, ratioPct, signedPct } from '@/lib/format';
 import { saveValue } from '@/lib/memory';
@@ -9,6 +10,7 @@ import { Badge } from '@/components/ui/Badge';
 import { KpiGrid, SectionCard } from '@/components/ui/Card';
 import { InlineNotice } from '@/components/ui/StatePanel';
 import { assetKindForCode, lotSizeForCode, minFeeErosion, summarizeGrid } from '@/lib/gridSummary';
+import { buildOrderLadderRows, formatBrokerParamsText, formatOrderLadderText } from '@/lib/liveOrderCard';
 import { GridLadderChart } from '@/components/charts/GridLadderChart';
 import { BacktestWorkspace, SharedGridParams } from './BacktestWorkspace';
 
@@ -136,6 +138,7 @@ export function GridPage(_props: Readonly<GridPageProps>) {
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
   const [screenRow, setScreenRow] = useState<Record<string, unknown> | null>(null);
   const [btLatest, setBtLatest] = useState<{ kind: 'run' | 'plateau' | 'optimize'; data: Record<string, unknown> } | null>(null);
+  const [showLadderTable, setShowLadderTable] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -369,6 +372,40 @@ export function GridPage(_props: Readonly<GridPageProps>) {
 
   const stopNum = Number(stopLossPct);
   const stopPrice = isNum(effLower) && isNum(stopNum) && stopNum > 0 ? effLower * (1 - stopNum / 100) : null;
+  const displayDigits = guessAsset(code) === 'stock' ? 2 : 3;
+  const targetName = String(quote.name || row.name || '');
+  const ladderRows = useMemo(
+    () => buildOrderLadderRows(summary.levels, curPrice, lotSize),
+    [summary.levels, curPrice, lotSize],
+  );
+  const baseShares = isNum(baseGrids) ? baseGrids * lotSize : null;
+  const baseEstCapital = useMemo(
+    () => ladderRows.filter((r) => r.isBase).reduce((acc, r) => acc + r.estAmount, 0),
+    [ladderRows],
+  );
+
+  const copyText = useCallback(
+    async (text: string, okMsg: string) => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        toast(okMsg, 'success');
+      } catch {
+        toast('复制失败，请检查浏览器剪贴板权限', 'warn');
+      }
+    },
+    [toast],
+  );
 
   let expectedAnnualPct: number | null = null;
   let returnLabel = '预计年化收益';
@@ -395,6 +432,186 @@ export function GridPage(_props: Readonly<GridPageProps>) {
         <h1 className="text-lg font-bold tracking-tight text-ink">网格分析与 5 分钟回测工作台</h1>
         <p className="text-xs text-ink-3">单网格 · 每次固定 1 手 · 真实税费测算与滚动样本外回测</p>
       </div>
+
+      {/* Live Order Parameter Card */}
+      <SectionCard
+        id="grid-live-order-card"
+        title={
+          <div className="flex flex-wrap items-center gap-2">
+            <span>实盘下单参数卡片</span>
+            {(result || btLatest) && (
+              <>
+                <span className="font-mono text-xs text-accent">{String(quote.code || code)}</span>
+                {targetName && <span className="text-xs font-medium text-ink-2">{targetName}</span>}
+                <Badge label={kSource} tone="info" />
+              </>
+            )}
+          </div>
+        }
+        subtitle={
+          result || btLatest
+            ? '可直接对照券商条件单 / 网格工具录入参数；运行 5 分钟回测后自动同步最新 K 与资金估算'
+            : undefined
+        }
+        actions={
+          (result || btLatest) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(
+                    formatBrokerParamsText({
+                      code: String(quote.code || code),
+                      name: targetName,
+                      currentPrice: curPrice,
+                      midAxis,
+                      lower: effLower,
+                      upper: effUpper,
+                      stopPrice,
+                      gapPct,
+                      gridCount,
+                      lotSize,
+                      lotUnit,
+                      lotCost,
+                      baseGrids,
+                      baseShares,
+                      estCapital,
+                      minFee: Number(minFee),
+                      suggestedLots: feeWarning?.suggestedLots ?? null,
+                      digits: displayDigits,
+                    }),
+                    '已复制券商实盘参数',
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                复制券商参数
+              </button>
+              <button
+                type="button"
+                disabled={ladderRows.length === 0}
+                onClick={() =>
+                  copyText(
+                    formatOrderLadderText(
+                      String(quote.code || code),
+                      targetName,
+                      ladderRows,
+                      lotUnit,
+                      displayDigits,
+                    ),
+                    `已复制 ${ladderRows.length} 档挂单表`,
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-control border border-border-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-2 disabled:opacity-50"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                复制挂单表
+              </button>
+              <button
+                type="button"
+                disabled={ladderRows.length === 0}
+                aria-expanded={showLadderTable}
+                onClick={() => setShowLadderTable((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-control border border-border-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface-2 disabled:opacity-50"
+              >
+                <span>{showLadderTable ? '收起挂单表' : `展开挂单表 (${ladderRows.length} 档)`}</span>
+                {showLadderTable ? <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
+              </button>
+            </div>
+          )
+        }
+      >
+        {!result && !btLatest ? (
+          <p className="text-xs text-ink-3">
+            输入标的代码并点击下方「获取标的」后，此处自动生成可直接录入券商 APP 的实盘网格参数与挂单价位表。
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <KpiGrid
+              className="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6"
+              items={[
+                {
+                  label: '基准价（现价）',
+                  value: isNum(curPrice) ? price(curPrice, displayDigits) : MISSING,
+                  sub: isNum(midAxis) ? `参考中轴 ${price(midAxis, displayDigits)}` : undefined,
+                },
+                {
+                  label: '网格运行区间',
+                  value: isNum(effLower) && isNum(effUpper) ? `${price(effLower, displayDigits)} ~ ${price(effUpper, displayDigits)}` : MISSING,
+                  sub: stopPrice != null ? `破网止损 ${price(stopPrice, displayDigits)}` : '未设止损',
+                },
+                {
+                  label: '等比格距 / 总格数',
+                  value: `${isNum(gapPct) ? pct(gapPct, 2) : MISSING} · ${isNum(gridCount) ? `${int(gridCount)} 格` : MISSING}`,
+                  sub: isNum(kSummary) ? `K = ${num(kSummary, 2)} × ATR%` : kSource,
+                },
+                {
+                  label: '每格委托数量',
+                  value: `1 手（${lotSize} ${lotUnit}）`,
+                  tone: feeWarning ? 'warn' : '',
+                  sub: feeWarning
+                    ? `低于 ${num(Number(minFee), 1)} 元最低佣金，建议 ≥ ${feeWarning.suggestedLots ?? 2} 手`
+                    : isNum(lotCost)
+                      ? `单格约 ${money(lotCost)}`
+                      : undefined,
+                },
+                {
+                  label: '建议初始底仓',
+                  value: isNum(baseGrids) && isNum(baseShares) ? `${int(baseGrids)} 格（${int(baseShares)} ${lotUnit}）` : MISSING,
+                  sub: baseEstCapital > 0 ? `底仓约 ${money(baseEstCapital)}` : undefined,
+                },
+                {
+                  label: '预计总资金上限',
+                  value: isNum(estCapital) ? money(estCapital) : MISSING,
+                  sub: summary.capitalSource === 'backtest' ? '来自 5 分钟回测资金占用' : '含佣金与过户费估算',
+                },
+              ]}
+            />
+
+            {feeWarning && (
+              <InlineNotice tone="warn">
+                单格 1 手金额约 <span className="font-mono">{money(feeWarning.lotCost)}</span> 元，按最低佣金{' '}
+                <span className="font-mono">{money(Number(minFee))}</span> 元折算双边总成本约{' '}
+                <span className="font-mono">{pct(feeWarning.roundTripCostPct, 2)}</span>；建议每格提高至{' '}
+                <span className="font-mono">{feeWarning.suggestedLots ?? 2}</span> 手或将格距放宽至{' '}
+                <span className="font-mono">≥ {pct(feeWarning.suggestedGapPct, 2)}</span>。
+              </InlineNotice>
+            )}
+
+            {showLadderTable && ladderRows.length > 0 && (
+              <div className="max-h-72 overflow-y-auto rounded-[8px] border border-border">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="sticky top-0 border-b border-border bg-surface-2 text-[11px] text-ink-2">
+                    <tr>
+                      <th className="px-3 py-2 font-semibold">档位</th>
+                      <th className="px-3 py-2 font-semibold">买入价</th>
+                      <th className="px-3 py-2 font-semibold">对应卖出价</th>
+                      <th className="px-3 py-2 font-semibold">每格数量</th>
+                      <th className="px-3 py-2 font-semibold">单格参考金额</th>
+                      <th className="px-3 py-2 font-semibold">建仓状态</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70">
+                    {ladderRows.map((item) => (
+                      <tr key={item.index} className={item.isBase ? 'bg-accent-soft/20' : 'bg-surface'}>
+                        <td className="px-3 py-1.5 font-mono text-ink-3">#{item.index}</td>
+                        <td className="px-3 py-1.5 font-mono font-medium text-ink">{price(item.buyPrice, displayDigits)}</td>
+                        <td className="px-3 py-1.5 font-mono text-ink">{price(item.sellPrice, displayDigits)}</td>
+                        <td className="px-3 py-1.5 font-mono text-ink-2">{item.shares} {lotUnit}</td>
+                        <td className="px-3 py-1.5 font-mono text-ink-2">{money(item.estAmount)}</td>
+                        <td className="px-3 py-1.5">
+                          <Badge label={item.isBase ? '建议底仓(挂卖)' : '下方挂买'} tone={item.isBase ? 'info' : 'idle'} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </SectionCard>
 
       {/* Top Hero Split: Sidebar Form + Stock Card */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[360px_1fr] items-start">
