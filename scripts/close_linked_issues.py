@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """关闭 PR 关联 Issue 的 CLI 入口（供 GitHub Actions 或本地排障调用）。
 
-实现位于 ``src/finhub/ci/close_linked_issues.py``，本文件只做 ``sys.path``
+实现位于 ``tools/ci/close_linked_issues.py``，本文件只做 ``sys.path``
 引导，保证在未执行 ``pip install -e .`` 的 CI checkout 中也能直接运行::
 
     PR_NUM=38 HEAD_REF=issue-42-fix PR_TITLE=... PR_BODY=... \
@@ -16,11 +16,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from finhub.ci.close_linked_issues import (  # noqa: E402
+from tools.ci.close_linked_issues import (  # noqa: E402
     AUTO_CLOSE_LABEL,
     CloseAuthorization,
     IssueView,

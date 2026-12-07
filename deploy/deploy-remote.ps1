@@ -18,6 +18,10 @@ $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $Tgz = Join-Path $env:TEMP "finhub-deploy-$Stamp.tgz"
+$WebIndex = Join-Path $Root "src\finhub\web\index.html"
+if (-not (Test-Path $WebIndex)) {
+    throw "缺少前端构建产物 $WebIndex，请先运行 cd frontend && npm run build"
+}
 
 Write-Host "== 1. 本地打包 ==" -ForegroundColor Cyan
 Write-Host "   root=$Root"

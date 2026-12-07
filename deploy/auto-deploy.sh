@@ -46,6 +46,22 @@ for arg in "$@"; do
   esac
 done
 
+# 若通过 SSH stdin 传入预构建前端静态压缩包（如 GitHub Actions 流水线），
+# 先完整接住 stdin 再进入锁/分支判断，避免早退触发调用方 SIGPIPE。
+WEB_ARCHIVE=""
+HAS_WEB_ARCHIVE=0
+cleanup_web_archive() {
+  [ -n "$WEB_ARCHIVE" ] && rm -f "$WEB_ARCHIVE" 2>/dev/null || true
+}
+trap cleanup_web_archive EXIT
+if [ "$MODE" = "deploy" ] && [ ! -t 0 ]; then
+  WEB_ARCHIVE="$(mktemp /tmp/finhub-web-XXXXXX.tgz)"
+  cat > "$WEB_ARCHIVE" || true
+  if [ -s "$WEB_ARCHIVE" ] && { tar -tzf "$WEB_ARCHIVE" ./index.html >/dev/null 2>&1 || tar -tzf "$WEB_ARCHIVE" index.html >/dev/null 2>&1; }; then
+    HAS_WEB_ARCHIVE=1
+  fi
+fi
+
 mkdir -p "$LOG_DIR" || { echo "无法创建日志目录 $LOG_DIR" >&2; exit 1; }
 log() {
   if [ "$CI_MODE" = 1 ]; then
@@ -118,6 +134,37 @@ sync_units() {
     systemctl daemon-reload || log "warn: systemctl daemon-reload 失败"
     log "units synced:$synced"
   fi
+}
+
+resolve_web_root() {
+  local root=""
+  if [ -x "$REPO/.venv/bin/python" ]; then
+    root="$(set -a; . /etc/finhub/finhub.env 2>/dev/null || true; set +a; \
+      PYTHONPATH="$REPO/src" "$REPO/.venv/bin/python" \
+      -c 'from finhub.config import Settings; print(Settings.from_env().web_root)' 2>/dev/null || true)"
+  fi
+  [ -n "$root" ] || root="$REPO/src/finhub/web"
+  printf '%s\n' "$root"
+}
+
+extract_web_archive() {
+  local target="$1"
+  local parent stage
+  parent="$(dirname "$target")"
+  mkdir -p "$parent" || return 1
+  stage="${target}.staging.$$"
+  rm -rf "$stage"
+  mkdir -p "$stage" || return 1
+  if ! tar -xzf "$WEB_ARCHIVE" -C "$stage" >>"$LOG" 2>&1 || [ ! -f "$stage/index.html" ]; then
+    rm -rf "$stage"
+    return 1
+  fi
+  rm -rf "$target"
+  mv "$stage" "$target" || { rm -rf "$stage"; return 1; }
+  if [ "$(id -u)" = "0" ] && id -u ubuntu >/dev/null 2>&1; then
+    chown -R ubuntu:ubuntu "$target" || true
+  fi
+  return 0
 }
 
 print_status() {
@@ -265,19 +312,23 @@ fi
 # 单元里的 PYTHONPATH 指向源码目录，目录结构变化后必须同步，否则重启即 import 失败
 sync_units
 
-# ---- 5. 重启 + 健康检查 + 冒烟 ----
+# ---- 5. 解压前端静态包（若传入）+ 重启 + 健康检查 + 冒烟 ----
 FAILED=0
+WEB_ROOT="$(resolve_web_root)"
+if [ "$HAS_WEB_ARCHIVE" = 1 ]; then
+  if extract_web_archive "$WEB_ROOT"; then
+    log "web bundle extracted to $WEB_ROOT"
+  else
+    log "ERROR: 前端静态包解压失败（目标：$WEB_ROOT）"
+    FAILED=1
+  fi
+fi
 
 # 5.1 环境变量与代码布局一致性：FINHUB_WEB_ROOT 仍指向迁移前路径时，
 #     静态资源会 404（health 仍是 ok），表现为冒烟里前端 token 全部缺失。
-if [ -x "$REPO/.venv/bin/python" ]; then
-  WEB_ROOT="$(set -a; . /etc/finhub/finhub.env 2>/dev/null; set +a; \
-    PYTHONPATH="$REPO/src" "$REPO/.venv/bin/python" \
-    -c 'from finhub.config import Settings; print(Settings.from_env().web_root)' 2>/dev/null || true)"
-  if [ -n "$WEB_ROOT" ] && [ ! -f "$WEB_ROOT/index.html" ]; then
-    log "ERROR: FINHUB_WEB_ROOT=$WEB_ROOT 下没有 index.html（/etc/finhub/finhub.env 与代码目录不匹配）"
-    FAILED=1
-  fi
+if [ "$FAILED" = 0 ] && [ -n "$WEB_ROOT" ] && [ ! -f "$WEB_ROOT/index.html" ]; then
+  log "ERROR: FINHUB_WEB_ROOT=$WEB_ROOT 下没有 index.html（/etc/finhub/finhub.env 与代码目录不匹配）"
+  FAILED=1
 fi
 
 if [ "$FAILED" = 0 ] && ! systemctl restart finhub >>"$LOG" 2>&1; then
@@ -316,6 +367,12 @@ else
   log "!! 回滚到 $(short "$CUR") $(git log -1 --format=%s "$CUR")"
   if ! git reset --hard "$CUR" >>"$LOG" 2>&1; then
     log "ERROR: 回滚 git reset 失败，需要人工介入（备份：$BK）"
+  fi
+  if [ -n "${WEB_ROOT:-}" ] && [ ! -f "$WEB_ROOT/index.html" ] && [ -f "$BK" ]; then
+    tar -xzf "$BK" -C "$REPO" ./src/finhub/web >>"$LOG" 2>&1 || log "warn: 从备份恢复 web 静态资源失败"
+    if [ "$(id -u)" = "0" ] && id -u ubuntu >/dev/null 2>&1 && [ -d "$WEB_ROOT" ]; then
+      chown -R ubuntu:ubuntu "$WEB_ROOT" || true
+    fi
   fi
   sync_units
   systemctl restart finhub >>"$LOG" 2>&1 || log "ERROR: 回滚后重启 finhub 失败"

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from finhub.ci.close_linked_issues import close_linked_issues, main
+from tools.ci.close_linked_issues import close_linked_issues, main
 
 
 def completed(returncode: int = 0, stdout: str = "", stderr: str = ""):

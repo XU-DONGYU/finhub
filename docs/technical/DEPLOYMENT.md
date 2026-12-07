@@ -164,7 +164,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 
 `main` 分支一有新提交（排除 `[skip ci]` 与 `chore(release):` 自动升版提交），**GitHub Actions SSH Push**（`.github/workflows/deploy.yml`）会立即连接生产主机触发部署，并在 Actions 页面展示部署状态（绿灯/红灯）。
 
-- **安全与日志脱敏**：专用部署私钥与主机指纹存放在 GitHub Secrets（`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_HOST_KEY`、`DEPLOY_SSH_KEY`），服务端 `authorized_keys` 通过 `restrict,command="/srv/finhub/deploy/auto-deploy.sh --ci"` 锁死只能执行受控部署脚本；`--ci` 模式仅向 Actions 输出脱敏状态行（`DEPLOY_STATUS=OK/UP_TO_DATE/FAILED`），服务器路径、端口与详细堆栈只写入服务器本地 `autodeploy.log`。
+- **安全与日志脱敏**：专用部署私钥与主机指纹存放在 GitHub Secrets（`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_HOST_KEY`、`DEPLOY_SSH_KEY`），服务端 `authorized_keys` 通过 `restrict,command="/srv/finhub/deploy/auto-deploy.sh --ci"` 锁死只能执行受控部署脚本；`--ci` 模式仅向 Actions 输出脱敏状态行（`DEPLOY_STATUS=OK/UP_TO_DATE/FAILED`），服务器路径、端口与详细堆栈只写入服务器本地 `autodeploy.log`。`auto-deploy.sh` 已支持从 SSH stdin 流式接收预构建前端静态压缩包并原子解压至 `FINHUB_WEB_ROOT`（未传入时向后兼容，直接复用仓库内静态目录）；PR 门禁 `multi-agent-gate.yml` 已接入 Node 22 自动执行 `npm ci && npm run typecheck && npm run build`。
 - **可选轮询兜底**：原 60 秒轮询定时器 `finhub-autodeploy.timer` 已停止并移除，如需恢复轮询可运行 `sudo bash /srv/finhub/deploy/install-autodeploy.sh`。
 
 | 组件 | 位置 |
@@ -179,8 +179,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 
 一次部署的顺序：`git fetch` → 比对 `HEAD` 与 `origin/main` → 备份代码（整仓快照）→ `git reset --hard` →
 `pip install --no-deps -e .` → 同步 `deploy/*.service|*.timer` 到 `/etc/systemd/system` 并
-`daemon-reload` → 校验 `FINHUB_WEB_ROOT` 下存在 `index.html` → `systemctl restart finhub` →
-等 `/api/v1/health` 通过 → `deploy/smoke-deploy.sh` 冒烟。
+`daemon-reload` → 若通过 stdin 传入前端压缩包则原子解压至 `FINHUB_WEB_ROOT` → 校验 `FINHUB_WEB_ROOT` 下存在 `index.html` → `systemctl restart finhub` →
+等 `/api/v1/health` 通过 → `deploy/smoke-deploy.sh` 冒烟（失败时若回滚后缺失 `index.html` 会从备份包恢复）。
 
 ### 代码目录结构变更（如 `finhub/` → `src/finhub/`）
 

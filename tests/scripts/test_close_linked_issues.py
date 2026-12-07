@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 import pytest
 
-from finhub.ci.close_linked_issues import (
+from tools.ci.close_linked_issues import (
     AUTO_CLOSE_LABEL,
     authorize_close,
     close_linked_issues,
@@ -147,7 +147,7 @@ def test_workflow_referenced_script_exists() -> None:
     assert SCRIPT.is_file(), "workflow 引用的 scripts/close_linked_issues.py 不存在"
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "python3 scripts/close_linked_issues.py" in workflow
-    assert "finhub.ci.close_linked_issues" in SCRIPT.read_text(encoding="utf-8")
+    assert "tools.ci.close_linked_issues" in SCRIPT.read_text(encoding="utf-8")
 
 
 def test_script_wrapper_exposes_authorization_api() -> None:
@@ -515,7 +515,7 @@ def test_checkout_matches_script_repository_dependency() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     script = SCRIPT.read_text(encoding="utf-8")
 
-    needs_repo_files = "Path(__file__)" in script and "finhub.ci.close_linked_issues" in script
+    needs_repo_files = "Path(__file__)" in script and "tools.ci.close_linked_issues" in script
     has_checkout = "actions/checkout@v4" in workflow
 
     assert needs_repo_files is True

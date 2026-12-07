@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dev 返工分支安全推送的 CLI 入口（供 GitHub Actions 或本地排障调用）。
 
-实现位于 ``src/finhub/ci/rework_push.py``，本文件只做 ``sys.path`` 引导，
+实现位于 ``tools/ci/rework_push.py``，本文件只做 ``sys.path`` 引导，
 保证在未执行 ``pip install -e .`` 的 CI checkout 中也能直接运行::
 
     PR_NUM=65 HEAD_REF=fix/rework-push-rebase MAX_PUSH_RETRIES=2 \
@@ -17,11 +17,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from finhub.ci.rework_push import (  # noqa: E402
+from tools.ci.rework_push import (  # noqa: E402
     CONFLICT_COMMENT_MARKER,
     DEFAULT_MAX_PUSH_RETRIES,
     MAX_PUSH_RETRIES_ENV,

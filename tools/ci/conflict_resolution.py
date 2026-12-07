@@ -1382,7 +1382,7 @@ def main(
 
     用法（维护者接线可先跑这一步 fail-fast）::
 
-        python -m finhub.ci.conflict_resolution
+        python -m tools.ci.conflict_resolution
     """
     del argv
     env = os.environ if environ is None else environ

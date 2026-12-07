@@ -89,6 +89,9 @@ def test_index_and_assets_exist():
     assert js_files, "构建产物缺少 JS bundle"
     assert css_files, "构建产物缺少 CSS bundle"
     assert woff2_files, "构建产物缺少离线打包的本地字体 (.woff2)"
+    assert 1 <= len(woff2_files) <= 4, f"只应打包 Latin 子集 woff2 字体，实际 {len(woff2_files)} 个"
+    assert not list(ASSETS_DIR.glob("*.woff")), "不应打包旧版 .woff 字体"
+    assert all("latin" in p.name and "latin-ext" not in p.name for p in woff2_files), "不应包含非 latin 多语种字体子集"
 
     for path in [APP_TSX, FE_SRC / "main.tsx", API_TS, MEMORY_TS, APP_SHELL_TSX, GRID_CHART_TSX]:
         assert path.is_file(), f"缺少核心前端源码 {path.name}"

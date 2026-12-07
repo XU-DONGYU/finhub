@@ -10,7 +10,7 @@
   remote hook 拒绝不重试、``PR_NUM`` 缺失时只打日志。
 
 ``.github/workflows/`` 受仓库宪法保护，开发 Agent 不修改；本 PR 把编排抽到
-``src/finhub/ci/rework_push.py`` + ``scripts/rework_push.py``。P1/P2 在生产
+``tools/ci/rework_push.py`` + ``scripts/rework_push.py``。P1/P2 在生产
 workflow 生效仍需维护者接线，测试只对模块自身行为负责。
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Callable
 
 import pytest
 
-from finhub.ci.rework_push import (
+from tools.ci.rework_push import (
     CONFLICT_COMMENT_MARKER,
     DEFAULT_MAX_PUSH_RETRIES,
     PushFailure,
@@ -38,7 +38,7 @@ from finhub.ci.rework_push import (
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "agent-dev-rework.yml"
-ENGINE = ROOT / "src" / "finhub" / "ci" / "rework_push.py"
+ENGINE = ROOT / "tools" / "ci" / "rework_push.py"
 SCRIPT = ROOT / "scripts" / "rework_push.py"
 ARCHITECTURE = ROOT / "docs" / "technical" / "ARCHITECTURE.md"
 
@@ -178,7 +178,7 @@ def test_conflict_comment_contract_lives_outside_protected_workflow() -> None:
     assert '["gh", "pr", "comment"' in engine
     assert "git rebase --abort" in engine
     wrapper = SCRIPT.read_text(encoding="utf-8")
-    assert "finhub.ci.rework_push" in wrapper
+    assert "tools.ci.rework_push" in wrapper
     assert "rebase_and_push" in wrapper
 
 
@@ -186,7 +186,7 @@ def test_docs_state_wiring_is_pending_not_claimed_fixed() -> None:
     """P1/P2 尚未接入生产 workflow，文档必须如实标注，不能声称已修复。"""
     docs = ARCHITECTURE.read_text(encoding="utf-8")
     assert "scripts/rework_push.py" in docs
-    assert "src/finhub/ci/rework_push.py" in docs
+    assert "tools/ci/rework_push.py" in docs
     assert "DEV-REWORK-CONFLICT" in docs
     assert "尚未接入生产 workflow" in docs
     assert "P1/P2" in docs
