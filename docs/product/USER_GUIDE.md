@@ -416,6 +416,18 @@ if __name__ == "__main__":
   python -m finhub.cli weekly-notify --webhook "https://open.feishu.cn/open-apis/bot/v2/hook/..."
   ```
 
+### 6.1 实盘网格账本 & 每日飞书决策简报
+
+- **一键入账**：在 `#/grid` 顶部的「实盘下单参数卡片」点击「加入我的实盘网格」，自动带入当前标的区间、格距与每格股数并持久化到 `active_grid`。
+- **总览决策驾驶舱**：前往「总览」（`#/overview`）最上方查看今日宏观水温（护盘筑底 / 箱体震荡 / 弱势阴跌 / 单边过热）及每只实盘网格的区间水位进度条、破网预警、下买/上卖挂单参考，支持一键预览或测试发送飞书交互卡片。
+- **每日自动推送**：
+  - 交易日 `17:10`（`finhub-daily-notify.timer`）：发送《盘后决策简报》（含宏观水温 + 实盘网格体检 + 候选池低位机会），按交易日幂等去重；
+  - 次日 `08:55`（`finhub-national-alert.timer`）：仅当国家队资金触发「逆势护盘」或「放量脉冲」时推送 3 行快讯，无异动静默跳过。
+  ```bash
+  python -m finhub.cli daily-notify --dry-run
+  python -m finhub.cli national-alert --dry-run
+  ```
+
 ---
 
 ## 7. 风险提示与使用建议

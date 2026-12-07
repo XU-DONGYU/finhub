@@ -1251,6 +1251,118 @@ class OpsRepository:
             except ValueError:
                 return False
 
+    def has_notify_sent(self, kind: str, trade_date: str) -> bool:
+        with self.db.read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM notify_log WHERE kind=? AND trade_date=? AND status='sent' LIMIT 1",
+                (kind, trade_date),
+            ).fetchone()
+            return row is not None
+
+    def record_notify(self, kind: str, trade_date: str, status: str,
+                      summary: str | None = None) -> int:
+        with self.db.write() as conn:
+            cur = conn.execute(
+                "INSERT INTO notify_log(kind, trade_date, status, summary, created_at) VALUES(?,?,?,?,?)",
+                (kind, trade_date, status, summary, now_iso()),
+            )
+            return int(cur.lastrowid)
+
+    def recent_notifies(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self.db.read() as conn:
+            rows = conn.execute(
+                "SELECT id, kind, trade_date, status, summary, created_at "
+                "FROM notify_log ORDER BY id DESC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+
+class ActiveGridRepository:
+    _STATUS_ORDER = (
+        "CASE status "
+        "WHEN 'active' THEN 0 "
+        "WHEN 'watch' THEN 1 "
+        "WHEN 'paused' THEN 2 "
+        "ELSE 3 END"
+    )
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def list(self, status: str | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM active_grid"
+        args: list[Any] = []
+        if status:
+            sql += " WHERE status=?"
+            args.append(status)
+        sql += f" ORDER BY {self._STATUS_ORDER}, updated_at DESC, id DESC"
+        with self.db.read() as conn:
+            return [dict(r) for r in conn.execute(sql, args)]
+
+    def get(self, grid_id: int) -> dict[str, Any] | None:
+        with self.db.read() as conn:
+            row = conn.execute("SELECT * FROM active_grid WHERE id=?", (int(grid_id),)).fetchone()
+            return row_to_dict(row)
+
+    def create(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = now_iso()
+        with self.db.write() as conn:
+            cur = conn.execute(
+                """INSERT INTO active_grid(
+                       code, asset, name, status, lower_price, upper_price, step_pct,
+                       base_price, lot_shares, avg_cost, note, created_at, updated_at
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    str(data["code"]),
+                    str(data.get("asset") or "etf"),
+                    str(data.get("name") or ""),
+                    str(data.get("status") or "active"),
+                    float(data["lower_price"]),
+                    float(data["upper_price"]),
+                    float(data["step_pct"]),
+                    float(data["base_price"]) if data.get("base_price") is not None else None,
+                    int(data.get("lot_shares") or 100),
+                    float(data["avg_cost"]) if data.get("avg_cost") is not None else None,
+                    str(data.get("note") or ""),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM active_grid WHERE id=?", (int(cur.lastrowid),)).fetchone()
+            return dict(row)
+
+    def update(self, grid_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = (
+            "code", "asset", "name", "status", "lower_price", "upper_price",
+            "step_pct", "base_price", "lot_shares", "avg_cost", "note",
+        )
+        updates: list[str] = []
+        args: list[Any] = []
+        for col in allowed:
+            if col in patch:
+                updates.append(f"{col}=?")
+                args.append(patch[col])
+        if not updates:
+            return self.get(grid_id)
+        updates.append("updated_at=?")
+        args.append(now_iso())
+        args.append(int(grid_id))
+        with self.db.write() as conn:
+            cur = conn.execute(
+                f"UPDATE active_grid SET {', '.join(updates)} WHERE id=?",
+                args,
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM active_grid WHERE id=?", (int(grid_id),)).fetchone()
+            return row_to_dict(row)
+
+    def delete(self, grid_id: int) -> bool:
+        with self.db.write() as conn:
+            cur = conn.execute("DELETE FROM active_grid WHERE id=?", (int(grid_id),))
+            return cur.rowcount > 0
+
 
 @dataclass
 class Repos:
@@ -1260,3 +1372,8 @@ class Repos:
     screen: ScreenRepository
     track: TrackRepository
     ops: OpsRepository
+    active_grid: ActiveGridRepository | None = None
+
+    def __post_init__(self) -> None:
+        if self.active_grid is None and hasattr(self.ops, "db"):
+            self.active_grid = ActiveGridRepository(self.ops.db)

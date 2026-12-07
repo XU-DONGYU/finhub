@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ChevronDown, ChevronUp, Copy } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, ChevronUp, Copy, Plus } from 'lucide-react';
 import { api, isAbortError } from '@/lib/api';
 import { arr, dateFull, days, firstNum, int, isNum, isObj, MISSING, money, num, obj, pct, price, ratioPct, signedPct } from '@/lib/format';
 import { saveValue } from '@/lib/memory';
@@ -9,6 +10,7 @@ import { useToast } from '@/components/ToastProvider';
 import { Badge } from '@/components/ui/Badge';
 import { KpiGrid, SectionCard } from '@/components/ui/Card';
 import { InlineNotice } from '@/components/ui/StatePanel';
+import { ActiveGridModal } from '@/components/ActiveGridModal';
 import { assetKindForCode, lotSizeForCode, minFeeErosion, summarizeGrid } from '@/lib/gridSummary';
 import { buildOrderLadderRows, formatBrokerParamsText, formatOrderLadderText } from '@/lib/liveOrderCard';
 import { GridLadderChart } from '@/components/charts/GridLadderChart';
@@ -139,6 +141,8 @@ export function GridPage(_props: Readonly<GridPageProps>) {
   const [screenRow, setScreenRow] = useState<Record<string, unknown> | null>(null);
   const [btLatest, setBtLatest] = useState<{ kind: 'run' | 'plateau' | 'optimize'; data: Record<string, unknown> } | null>(null);
   const [showLadderTable, setShowLadderTable] = useState(false);
+  const [addActiveOpen, setAddActiveOpen] = useState(false);
+  const queryClient = useQueryClient();
 
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -456,6 +460,16 @@ export function GridPage(_props: Readonly<GridPageProps>) {
         actions={
           (result || btLatest) && (
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                id="grid-add-active"
+                disabled={!isNum(effLower) || !isNum(effUpper)}
+                onClick={() => setAddActiveOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-control border border-accent bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent hover:text-white disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                加入我的实盘网格
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -878,6 +892,26 @@ export function GridPage(_props: Readonly<GridPageProps>) {
           ]}
         />
       </SectionCard>
+
+      <ActiveGridModal
+        open={addActiveOpen}
+        initial={{
+          code: String(quote.code || code),
+          asset: guessAsset(String(quote.code || code)),
+          name: targetName,
+          status: 'active',
+          lower_price: isNum(effLower) ? Number(effLower.toFixed(displayDigits)) : null,
+          upper_price: isNum(effUpper) ? Number(effUpper.toFixed(displayDigits)) : null,
+          step_pct: isNum(gapPct) && gapPct > 0 ? Math.round((gapPct / 100) * 1_000_000) / 1_000_000 : 0.025,
+          base_price: isNum(curPrice) ? Number(curPrice.toFixed(displayDigits)) : null,
+          lot_shares: lotSize,
+        }}
+        onClose={() => setAddActiveOpen(false)}
+        onSaved={() => {
+          queryClient.invalidateQueries({ queryKey: ['my-grids'] });
+          queryClient.invalidateQueries({ queryKey: ['notify-daily-preview'] });
+        }}
+      />
     </div>
   );
 }

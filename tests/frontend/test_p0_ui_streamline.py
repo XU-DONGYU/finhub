@@ -33,7 +33,7 @@ def test_app_shell_streamlined_to_four_primary_tabs_and_keeps_home_animation():
     assert "OPS_NAV_ITEM" in shell
     for label in ("网格筛选", "单票网格", "区间对比", "国家队资金"):
         assert label in shell
-    for label in ("市场总览", "ETF 重叠", "网格百科"):
+    for label in ("总览", "ETF 重叠", "网格百科"):
         assert label in shell
     assert "更多" in shell
 
@@ -76,3 +76,28 @@ def test_built_assets_contain_p0_streamline_markers():
     built_js = "\n".join(_read(p) for p in sorted(ASSETS_DIR.glob("*.js")))
     for marker in ("实盘下单参数卡片", "精简决策", "国家队资金流向", "展开其余主力与龙虎榜"):
         assert marker in built_js, f"离线构建产物缺少文案：{marker}"
+
+
+def test_p0_active_grid_and_overview_integration():
+    grid = _read(GRID_PAGE)
+    overview = _read(FE_SRC / "pages" / "OverviewPage.tsx")
+    panel = _read(FE_SRC / "components" / "MyGridsPanel.tsx")
+    modal = _read(FE_SRC / "components" / "ActiveGridModal.tsx")
+    api_ts = _read(FE_SRC / "lib" / "api.ts")
+
+    assert 'id="grid-add-active"' in grid
+    assert "加入我的实盘网格" in grid
+    assert "<ActiveGridModal" in grid
+
+    assert ">总览</h1>" in overview
+    assert "<MyGridsPanel" in overview
+    assert "我的实盘网格" in panel
+    assert "预览飞书简报" in panel
+    assert "今日宏观水温" in panel
+    assert "ensureCsrf" in modal and "ensureCsrf" in panel
+    for endpoint in ("myGridsList", "myGridsCreate", "myGridsUpdate", "myGridsDelete", "opsDailyNotifyPreview", "opsDailyNotifySend"):
+        assert endpoint in api_ts
+
+    built_js = "\n".join(_read(p) for p in sorted(ASSETS_DIR.glob("*.js")))
+    for marker in ("加入我的实盘网格", "预览飞书简报", "今日宏观水温", "my-grids"):
+        assert marker in built_js, f"离线构建产物缺少实盘网格闭环文案：{marker}"
