@@ -31,12 +31,6 @@ else
   chmod 600 "$ENV_FILE"
 fi
 
-# 旧 grid 实验项目的 5 分钟缓存可以直接复用，避免重新登录 BaoStock 拉长历史
-if [ ! -f "$APP_DIR/data/intraday.sqlite3" ] && [ -f /home/ubuntu/grid/.cache/intraday.sqlite3 ]; then
-  cp /home/ubuntu/grid/.cache/intraday.sqlite3 "$APP_DIR/data/intraday.sqlite3"
-  chown ubuntu:ubuntu "$APP_DIR/data/intraday.sqlite3"
-fi
-
 echo "== 4. systemd =="
 for u in finhub.service finhub-screen.service finhub-screen.timer \
          finhub-track.service finhub-track.timer \
@@ -78,7 +72,7 @@ set +a
 "$VENV/bin/python" -m finhub.cli initdb
 
 if [ "$WITH_MIGRATE" = "1" ]; then
-  echo "== 6.1 迁移旧数据（可能数分钟）=="
+  echo "== 6.1 历史旧库单次导入（仅用于初始化迁移）=="
   "$VENV/bin/python" -m finhub.cli migrate \
     --screener-db /srv/grid-screener/data/grid_screener.db \
     --ashare-db /srv/ashare/state/ashare.db \
