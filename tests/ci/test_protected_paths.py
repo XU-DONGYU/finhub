@@ -5,7 +5,7 @@ import unicodedata
 
 import pytest
 
-from finhub.ci.conflict_resolution import (
+from tools.ci.conflict_resolution import (
     is_protected_path,
     normalize_repo_path,
     protected_paths,

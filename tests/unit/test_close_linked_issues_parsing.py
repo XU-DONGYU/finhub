@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from finhub.ci.close_linked_issues import (
+from tools.ci.close_linked_issues import (
     extract_candidates,
     is_not_found_error,
     is_pr_not_found_error,

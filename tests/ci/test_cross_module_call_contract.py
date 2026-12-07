@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from finhub.ci.conflict_resolution import (
+from tools.ci.conflict_resolution import (
     find_cross_module_call_arity_issues,
     validate_resolution,
 )

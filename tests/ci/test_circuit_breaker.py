@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from finhub.ci.conflict_resolution import (
+from tools.ci.conflict_resolution import (
     CIRCUIT_COMMENT_MARKER,
     DEFAULT_MAX_CONFLICT_ROUNDS,
     HUMAN_DECISION_LABEL,

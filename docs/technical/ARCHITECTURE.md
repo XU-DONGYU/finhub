@@ -37,16 +37,16 @@ Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
 > `backtest5m/` 是独立包，不在主依赖链上，在图中右列中部单独绘制。
 `core` 不导入 FastAPI、requests、sqlite3；`api` 不写 SQL；`web` 不复制业务公式。
 
-`ci/` 是**工程基建辅助包**（当前为 PR 合并后关闭关联 Issue 的解析与 `gh` 编排），
-只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services` 引用；
+`tools/ci/` 是**工程基建辅助包**（当前为 PR 合并后关闭关联 Issue 的解析与 `gh` 编排），
+只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services` 引用，不随 `finhub` 业务包打包发布；
 它不操作数据库、不读取业务配置。GitHub Actions 的 YAML 仍由维护者维护，开发 Agent
 按仓库宪法不得修改 `.github/workflows/`。
 
-`pm/` 是 **PM 工作流辅助包**（Issue 拆单判据的机械校验 + 反馈裁决关闭门禁），
-与 `ci/` 同类：只依赖 Python 标准库，不在上述运行时依赖链上，也不被
+`tools/pm/` 是 **PM 工作流辅助包**（Issue 拆单判据的机械校验 + 反馈裁决关闭门禁），
+与 `tools/ci/` 同类：只依赖 Python 标准库，不在上述运行时依赖链上，也不被
 `web` / `api` / `services` 引用。它只处理 Issue 正文与事件标签（纯字符串/元组），
 不读写数据库、不访问网络。PM 提示词 `.agents/prompts/pm.md` 是规则文字来源，
-`finhub/pm/issue_lint.py` 与 `finhub/pm/triage.py` 是可执行契约；两者由
+`tools/pm/issue_lint.py` 与 `tools/pm/triage.py` 是可执行契约；两者由
 `tests/test_pm_docs_contract.py` 同时锁定，避免“提示词写了、实际 Issue 仍可
 超限 / 无证据关闭”的漂移。详见 §13、§14。
 
@@ -71,15 +71,16 @@ Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
 ```
 finhub/
 ├─ pyproject.toml
-├─ finhub/
-│  ├─ config.py            # 环境变量、路径、阈值、数据源开关
+├─ tools/                  # 工程基建辅助包（不随业务 wheel/sdist 打包发布）
 │  ├─ ci/
 │  │  ├─ close_linked_issues.py # PR 合并后关闭关联 Issue（纯解析 + gh 编排，标准库）
 │  │  ├─ conflict_resolution.py # Dev 冲突解决：标记/保护路径/熔断/lease/输入校验
 │  │  └─ rework_push.py    # Dev 返工：fetch/rebase/非 force push + 冲突回写（标准库）
-│  ├─ pm/
-│  │  ├─ issue_lint.py     # PM Issue 拆单判据：AC≤5/映射/跨层测试清单/回归影响面（标准库）
-│  │  └─ triage.py         # 反馈裁决关闭门禁 + Dev 派单门禁（标准库）
+│  └─ pm/
+│     ├─ issue_lint.py     # PM Issue 拆单判据：AC≤5/映射/跨层测试清单/回归影响面（标准库）
+│     └─ triage.py         # 反馈裁决关闭门禁 + Dev 派单门禁（标准库）
+├─ src/finhub/
+│  ├─ config.py            # 环境变量、路径、阈值、数据源开关
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
 │  ├─ utils/
@@ -145,8 +146,8 @@ finhub/
 │  │  └─ routers/          # overview/screener/grid/track/overlap/portfolio/ops
 │  └─ web/                 # Vite 预构建离线产物（index.html + static/assets/*，源码在 frontend/）
 ├─ scripts/
-│  ├─ close_linked_issues.py # CI 入口：环境变量 → finhub.ci.close_linked_issues
-│  ├─ rework_push.py       # CI 入口：HEAD_REF → finhub.ci.rework_push
+│  ├─ close_linked_issues.py # CI 入口：环境变量 → tools.ci.close_linked_issues
+│  ├─ rework_push.py       # CI 入口：HEAD_REF → tools.ci.rework_push
 │  ├─ migrate_legacy.py    # 迁移旧 screener/ashare 数据
 │  ├─ seed_offline_demo.py # 无外网生成最小演示库（finhub.db + intraday.sqlite3）
 │  ├─ sync.py              # CLI 同步入口
@@ -382,7 +383,7 @@ finhub/
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
 - 所有页面共享 `AppShell`：桌面端为顶部固定单行导航栏（`56px`，左上角 `reversion` 作为独立主页 `#/` 按钮，居中 8 个主导航带下划线指示，右侧服务健康状态、日/夜主题切换与「开始分析」入口），移动端保留含汉堡抽屉按钮与 `reversion` 标识的抽屉导航；独立主页 `#/`（`HomePage`）仅渲染全幅 3D 透视地形等高线 `ReversionKeyVisual`（HTML5 Canvas 44 层钴蓝—板岩灰回归波场与发光均衡脊，自适应浅/深色主题）与左下角定位简介，`#/overview` 保持独立的市场总览仪表盘；
-  `Inter` + `tabular-nums` 等宽数字排版（`@fontsource/inter` 离线打包）、健康检查版本与 `finhub.__version__` 同步、
+  `Inter` + `tabular-nums` 等宽数字排版（`@fontsource/inter` 仅打包 Latin 400/500/600/700 四个 `.woff2` 文件，约 96 KB，剔除无用多语种与 `.woff` 子集）、健康检查版本与 `finhub.__version__` 同步、
   加载骨架、错误提示与空状态引导。空态引导与错误态严格分离：筛选页用 `has_run`、
   主力追踪页与 ETF 重叠页用 `has_sync`；空库提示「尚未执行/同步」并给出入口（`#/ops` 或重新加载），
   真实异常才显示红色错误态与重试。`#/overlap` 必须先完成 `/overlap/indices` 判定再通过
@@ -558,7 +559,7 @@ ROADMAP 的「已完成」项、`BACKLOG.md` 的「已合入项」都必须引�
 
 ## 10. CI 辅助：PR 合并后关闭关联 Issue
 
-实现：`src/finhub/ci/close_linked_issues.py`；CLI 包装：`scripts/close_linked_issues.py`；
+实现：`tools/ci/close_linked_issues.py`；CLI 包装：`scripts/close_linked_issues.py`；
 工作流：`.github/workflows/close-linked-issues.yml`（维护者维护，开发 Agent 不修改）。
 PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不再内联 Python；
 授权护栏（owner / `auto-close` 标签）位于脚本侧，因此无需改动受保护的 workflow 即可生效。
@@ -630,7 +631,7 @@ PR #47 起 workflow 直接执行 `python3 scripts/close_linked_issues.py`，不�
 - `close-linked-issues.yml` 的最小权限：`contents: read`（checkout）、
   `issues: write`（关闭/改标签）、`pull-requests: read`（读取标签与 mergedBy）。
   **checkout 是必需的**：workflow 执行的是仓库内的 `scripts/close_linked_issues.py`，
-  且该脚本通过 `Path(__file__)` 定位并导入 `src/finhub/ci/close_linked_issues.py`；
+  且该脚本通过 `Path(__file__)` 定位并导入 `tools/ci/close_linked_issues.py`；
   不 checkout 时 runner 上没有这两个文件，直接 `FileNotFoundError`。这与旧版内联
   Python（无需 checkout）不同。
 - `auto-merge.yml` 需要 `contents: write` + `pull-requests: write` 才能开启
@@ -705,9 +706,9 @@ owner / `mergedBy` / `auto-close` 校验，由
 
 ## 11. CI 辅助：Dev 返工分支的安全 rebase + 非 force push
 
-实现：`src/finhub/ci/rework_push.py`；CLI 包装：`scripts/rework_push.py`。
+实现：`tools/ci/rework_push.py`；CLI 包装：`scripts/rework_push.py`。
 
-**接线状态（PR #65 第 2/3 轮返工）**：本模块与测试已在 `src/`、`tests/`
+**接线状态（PR #65 第 2/3 轮返工）**：本模块与测试已在 `tools/ci/`、`tests/`
 落地，但**尚未接入生产 workflow**。`.github/workflows/agent-dev-rework.yml`
 受 `.github/CODEOWNERS` 保护，开发 Agent 不修改；第 1 轮返工曾在其中内联
 fetch/rebase 循环，本轮已将其**恢复为 `origin/main` 原状**（仅保留
@@ -828,7 +829,7 @@ python3 scripts/rework_push.py
 
 ## 12. CI 辅助：Dev 冲突解决的可测核心
 
-实现：`src/finhub/ci/conflict_resolution.py`；测试：`tests/ci/`。本 PR 关联并关闭 Issue #72。
+实现：`tools/ci/conflict_resolution.py`；测试：`tests/ci/`。本 PR 关联并关闭 Issue #72。
 
 **接线状态（PR #73 第 1/3 轮返工，承接 PR #68 QA 意见）**：生产工作流
 `.github/workflows/agent-dev-conflict.yml` 受 `.github/CODEOWNERS` 与仓库宪法
@@ -997,19 +998,19 @@ python -m pytest -q
 
 ## 13. 工程辅助：PM Issue 拆单的机械校验
 
-实现：`src/finhub/pm/issue_lint.py`；测试：`tests/test_pm_docs_contract.py`。
+实现：`tools/pm/issue_lint.py`；测试：`tests/test_pm_docs_contract.py`。
 本模块承接 PR #99 的 QA 返工：原实现只断言 PM 提示词里“出现过”判据字样，
 无法拦截一个写了 8 条 AC 的 Issue；现在把判据落成纯函数，测试针对函数行为，
 而不是提示词文本。
 
-`pm/` 与 `ci/` 一样属于工程基建：只依赖 Python 标准库，不在
+`tools/pm/` 与 `tools/ci/` 一样属于工程基建：只依赖 Python 标准库，不在
 `api -> services -> core -> parsing/sources -> db` 运行时依赖链上，不读写
 数据库、不访问网络，也不被 `web` / `api` / `services` 引用。
 
 ### 13.1 API
 
 ```python
-from finhub.pm.issue_lint import lint_issue_body
+from tools.pm.issue_lint import lint_issue_body
 
 result = lint_issue_body(issue_body)   # issue_body: str
 result.ok          # bool
@@ -1114,7 +1115,7 @@ Issue 已被强制拦截。
 
 ## 14. 工程辅助：PM 反馈裁决与 Dev 派单门禁
 
-实现：`src/finhub/pm/triage.py`；测试：`tests/test_pm_docs_contract.py`。
+实现：`tools/pm/triage.py`；测试：`tests/test_pm_docs_contract.py`。
 本模块把 `.agents/prompts/pm.md` 第 1 条落成可执行契约，承接 PR #116 的 QA
 返工：原改动在引入「情况 A/B 立即关闭」时删除了「每条 AC 须有测试证据」的
 关闭门槛。现在把两类关闭显式区分，并用行为测试锁定：
@@ -1130,7 +1131,7 @@ Issue 已被强制拦截。
 ### 14.1 API
 
 ```python
-from finhub.pm.triage import (
+from tools.pm.triage import (
     AcceptanceEvidence,
     ClosureKind,
     can_close_feedback,

@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from finhub.pm.issue_lint import lint_issue_body
-from finhub.pm.triage import (
+from tools.pm.issue_lint import lint_issue_body
+from tools.pm.triage import (
     AcceptanceEvidence,
     ClosureKind,
     can_close_feedback,
@@ -483,7 +483,7 @@ def test_feedback_close_rejects_unclosed_child_issue_or_pr():
 def test_already_implemented_without_test_evidence_must_not_close():
     denied = can_close_feedback(
         ClosureKind.ALREADY_IMPLEMENTED,
-        source_evidence=("src/finhub/pm/triage.py::can_close_feedback",),
+        source_evidence=("tools/pm/triage.py::can_close_feedback",),
         evidence=[AcceptanceEvidence("AC1")],
     )
     assert denied.allowed is False
@@ -492,7 +492,7 @@ def test_already_implemented_without_test_evidence_must_not_close():
 
     allowed = can_close_feedback(
         ClosureKind.ALREADY_IMPLEMENTED,
-        source_evidence=("src/finhub/pm/triage.py::can_close_feedback",),
+        source_evidence=("tools/pm/triage.py::can_close_feedback",),
         evidence=[
             AcceptanceEvidence(
                 "AC1",
@@ -1108,7 +1108,7 @@ def test_subheading_regression_not_counted_as_ac():
 def test_technical_docs_document_pm_issue_lint_contract():
     text = _read(TECHNICAL / "ARCHITECTURE.md")
 
-    assert "src/finhub/pm/issue_lint.py" in text
+    assert "tools/pm/issue_lint.py" in text
     assert "lint_issue_body" in text
     assert "ac-limit" in text
     assert "回归影响面" in text

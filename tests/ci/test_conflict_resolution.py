@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from finhub.ci.conflict_resolution import (
+from tools.ci.conflict_resolution import (
     DEFAULT_DSH_VERSION,
     ResolutionRejected,
     assert_resolution_clean,

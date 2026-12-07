@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from finhub.ci.conflict_resolution import (
+from tools.ci.conflict_resolution import (
     PUSH_COMMENT_MARKER,
     classify_lease_failure,
     lease_failure_comment,
