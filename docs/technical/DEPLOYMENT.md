@@ -2,8 +2,8 @@
 
 ## 访问
 
-- 新工作台：`http://139.224.231.53/hub/`（**需要登录**，未登录会 302 到 `/kb/login?next=/hub/`）
-- 旧入口保持不动：`/`（旧 grid 分析器）、`/screener/`（旧筛选器）、`/ashare/`（旧看板）
+- 主工作台：`https://reversion.top/`（复用 `/_kb_check` 登录；未登录自动回落中性页）
+- 旧入口 `/screener/`、`/ashare/`、`/app` 已下线并 302 重定向至 FinHub 对应页面
 - 健康检查（服务器本机）：`curl http://127.0.0.1:8200/api/v1/health`
 
 ## 服务与定时器
@@ -17,8 +17,8 @@ systemctl list-timers --all 'finhub*'
 
 | 单元 | 时间 | 内容 |
 |---|---|---|
-| `finhub-screen.timer` | 周一至周五 16:52 | 回填旧筛选器日K + 腾讯补新K线 → 重算四类资产筛选 |
-| `finhub-track.timer` | 周二至周六 08:45 | 旧 ashare 份额/净值/权重 → 重建 ETF 申赎信号与指数重叠 |
+| `finhub-screen.timer` | 周一至周五 16:52 | 腾讯批量快照+日K同步 & fuyao 真实成交额补齐 → 重算四类资产筛选 |
+| `finhub-track.timer` | 周二至周六 08:45 | 交易所份额/天天基金净值/指数权重 → 重建 ETF 申赎信号与指数重叠 |
 | `finhub-dragon.timer` | 周一至周五 18:30 | fuyao 龙虎榜（全部/机构/游资） |
 | `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3） |
 
@@ -93,19 +93,11 @@ CHECK
   `etf_share/etf_nav`、`index_weight/index_member`、`etf_flow_signal/etf_flow_day`、
   `overlap_pair/overlap_matrix`、`dragon_tiger_*`、`job_run`、`source_status`
 
-旧库仍被同步管线读取（过渡期）：
-`/srv/grid-screener/data/grid_screener.db`、`/srv/ashare/state/ashare.db`。
-旧服务停掉后，`sync screen` 的日K回填会失效，需改为 fuyao Market Dumps / iFinD 批量接口（架构已预留 `sources` 适配层）。
+同步管线已完全脱离旧系统运行，不再读取任何外部过渡期旧库。
 
 ## 回滚
 
-新应用只占用 `/hub/`，旧应用全部保留。回滚只需：
-
-```bash
-systemctl stop finhub.service finhub-screen.timer finhub-track.timer finhub-dragon.timer finhub-backup.timer
-# 如需彻底移除 nginx 入口，注释 /etc/nginx/sites-available/grid 里的 finhub include
-# 旧入口 /、/screener/、/ashare/ 未改动，仍然可用
-```
+代码回滚：使用 `/srv/finhub/backup/code-<时间戳>.tgz`（或 `auto-deploy.sh` 自动回滚至上一可用提交）后重启 `finhub.service`。
 
 数据库回滚：把 `/srv/finhub/backup/` 中对应时间的文件复制回 `data/finhub.db`，再 `systemctl restart finhub`。
 
@@ -121,7 +113,7 @@ systemctl stop finhub.service finhub-screen.timer finhub-track.timer finhub-drag
 ## 已知限制
 
 1. 全市场筛选（约 8,700 标的）完整重算约 1.5 分钟，计算在独立 systemd 单元中执行，不阻塞 Web。
-2. 腾讯日 K 不含成交额：新交易日成交额用 `成交量×收盘价` 估算，旧 screener 次日写入真实值后由 30 天回填覆盖。
+2. 腾讯日 K 不含成交额：`sync_live_bars` 对当日新交易日直接合并腾讯批量实时快照的真实成交额（`tencent:quote`，与市值同步共用一次拉取），历史缺失真实成交额的估算行（`tencent:est_amount`）由 `backfill_real_amounts` 通过 `fuyao.bars_batch`（每批 10 只、遇限流早停）自动补齐，且 `upsert_prefer_real_many` 保证估算行绝不覆盖已有真实成交额。
 3. ETF 份额、指数权重仍来自交易所/指数公司公开文件，T+1 定稿；页面会显示每类资产自己的 `as_of`。
 4. iFinD quantapi 仅作为单票行情/日K 的降级源，不做全市场批量（按单元格计费）。
 5. **ATR 归一化参数高原**的 5 分钟数据优先使用旧项目缓存，缺长历史时由 BaoStock 拉取并写入

@@ -213,7 +213,7 @@ finhub/
 |---|---|---|---|
 | 实时快照 | 腾讯 `qt.gtimg.cn` | fuyao `prices/snapshot` | 腾讯批量、低延迟；fuyao 约 0.3–5s |
 | 日 K（单票分析） | 腾讯前复权 | fuyao `prices/historical` | 本地 DB 有则先用，缺失才拉 |
-| 全市场日 K（筛选） | 本地 DB（迁移自旧 screener） | fuyao `historical-batch` / iFinD `cmd_history_quotation` | 批量限速、失败隔离 |
+| 全市场日 K（筛选） | 本地 DB + 腾讯日 K/批量快照真实成交额 | fuyao `historical-batch` / iFinD `cmd_history_quotation` | `sync_live_bars` 优先合并快照/数据源真实成交额，`backfill_real_amounts` 通过 `fuyao.bars_batch` 自动回补历史估算行，`BarRepository.upsert_prefer_real_many` 保证不逆向覆盖 |
 | ETF 份额 | 上交所 `COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L` / 深交所 `scsj_fund_jjgm` | — | T+1 08:30 后定稿，自动补齐缺失交易日 |
 | ETF 净值与指数收盘 | 天天基金 `lsjz` / 腾讯日 K | 腾讯不复权收盘兜底 | `upsert_navs` 用 `COALESCE` 合并，避免收盘覆盖单位净值；`index_close` 同步 7 大宽基与 `trade_calendar` |
 | 指数成分/权重 | 中证 `closeweight.xls` / 国证 `sample-detail/detail`（`399006` 等） | — | `load_weights_as_of` 兼容不同指数最新权重日期错期 |
@@ -425,7 +425,7 @@ finhub/
 - `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`。
 - nginx `location /hub/` 反代并剥前缀；复用 `/_kb_check` 登录。
 - 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。
-- 旧服务（grid / screener / ashare）保留不动，作为回滚路径。
+- 已完全脱离旧服务独立运行（不再依赖 `grid` / `screener` / `ashare` 旧库或定时任务）。
 
 ### 8.1 CLI 同步与任务命令
 
@@ -435,7 +435,7 @@ finhub/
 
 | `what` | 调用链 |
 |---|---|
-| `screen` | `sync.sync_live_bars(db, repos)`（含核心指数日线与交易日历） → `screening.run_screen(repos, trigger="cli")`，结果附 `live_bars` |
+| `screen` | `sync.sync_live_bars(db, repos)`（含腾讯批量快照真实成交额合并、核心指数日线与交易日历、市值与股本同步及 `backfill_real_amounts` 历史估算行补齐） → `screening.run_screen(repos, trigger="cli")`，结果附 `live_bars` |
 | `track` | `tracking.sync_track_data(repos)` → `tracking.sync_overlap_weights(repos)` → `tracking.rebuild_all(repos)`，结果附 `track_data` 与 `overlap_weights` |
 | `overlap` | `tracking.sync_overlap_weights(repos)` → `tracking.rebuild_overlap(repos)`，结果附 `overlap_weights` |
 | `dragon` | `tracking.dragon_tiger_sync(repos)` |

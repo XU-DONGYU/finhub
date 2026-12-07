@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Iterator, Sequence
 
 from .connection import Database
@@ -240,6 +240,111 @@ class BarRepository:
                        close, volume, amount, adjust, source, ingested_at)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""", rows)
         return len(rows)
+
+    def upsert_prefer_real_many(self, instrument_id: int, bars: Sequence[dict], *,
+                                adjust: str = "qfq", source: str = "") -> int:
+        """插入新日 K；若遇冲突且新行带真实成交额，仅升级估算/缺失行，绝不用估算行覆盖真实成交额。"""
+        if not bars:
+            return 0
+        now = now_iso()
+        rows = [
+            (
+                instrument_id,
+                b["date"],
+                b.get("open"),
+                b.get("high"),
+                b.get("low"),
+                b.get("close"),
+                b.get("volume") or 0,
+                b.get("amount") or 0,
+                adjust,
+                str(b.get("source") or source),
+                now,
+            )
+            for b in bars
+        ]
+        with self.db.write() as conn:
+            before = conn.total_changes
+            conn.executemany(
+                """INSERT INTO bar_daily(instrument_id, date, open, high, low, close,
+                       volume, amount, adjust, source, ingested_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(instrument_id, date, adjust) DO UPDATE SET
+                       open=excluded.open,
+                       high=excluded.high,
+                       low=excluded.low,
+                       close=excluded.close,
+                       volume=excluded.volume,
+                       amount=excluded.amount,
+                       source=excluded.source,
+                       ingested_at=excluded.ingested_at
+                   WHERE excluded.source != 'tencent:est_amount'
+                     AND excluded.amount > 0
+                     AND (bar_daily.source = 'tencent:est_amount'
+                          OR bar_daily.amount IS NULL
+                          OR bar_daily.amount <= 0)""",
+                rows,
+            )
+            return conn.total_changes - before
+
+    def upgrade_est_amounts(self, rows: Sequence[tuple[int, str, str, float, str]]) -> int:
+        """用真实成交额批量升级仍为估算/缺失的 bar_daily 行。
+
+        rows 每项为 (instrument_id, date, adjust, amount, source)。
+        """
+        now = now_iso()
+        payload = [
+            (float(amount), str(src), now, int(iid), str(date), str(adjust))
+            for iid, date, adjust, amount, src in rows
+            if amount is not None and float(amount) > 0 and src and src != "tencent:est_amount"
+        ]
+        if not payload:
+            return 0
+        with self.db.write() as conn:
+            before = conn.total_changes
+            conn.executemany(
+                """UPDATE bar_daily
+                   SET amount=?, source=?, ingested_at=?
+                   WHERE instrument_id=? AND date=? AND adjust=?
+                     AND (source='tencent:est_amount' OR amount IS NULL OR amount <= 0)""",
+                payload,
+            )
+            return conn.total_changes - before
+
+    def list_est_amount_instruments(
+        self,
+        assets: Sequence[str] = ("stock", "etf"),
+        *,
+        lookback_days: int = 30,
+        limit: int = 0,
+    ) -> list[dict[str, Any]]:
+        """列出近 N 天内仍存在估算/缺失成交额日 K 的活跃标的。"""
+        clean_assets = [str(a) for a in assets if str(a).strip()]
+        if not clean_assets:
+            return []
+        cutoff = (
+            datetime.now(timezone.utc).astimezone().date()
+            - timedelta(days=max(int(lookback_days), 1))
+        ).isoformat()
+        placeholders = ",".join("?" for _ in clean_assets)
+        sql = f"""
+            SELECT i.id, i.asset, i.code, COUNT(*) AS est_days, MAX(b.date) AS latest_est_date
+            FROM bar_daily b
+            JOIN instrument i ON i.id = b.instrument_id
+            WHERE i.is_active = 1
+              AND i.asset IN ({placeholders})
+              AND b.adjust = CASE WHEN i.asset = 'cb' THEN 'none' ELSE 'qfq' END
+              AND b.date >= ?
+              AND (b.source = 'tencent:est_amount' OR b.amount IS NULL OR b.amount <= 0)
+            GROUP BY i.id, i.asset, i.code
+            ORDER BY latest_est_date DESC, i.code ASC
+        """
+        params: list[Any] = [*clean_assets, cutoff]
+        if limit and int(limit) > 0:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        with self.db.read() as conn:
+            return [dict(r) for r in conn.execute(sql, params)]
 
     def load(self, instrument_id: int, days: int = 750, adjust: str = "qfq") -> list[dict]:
         with self.db.read() as conn:
@@ -1134,7 +1239,7 @@ class OpsRepository:
                          (token, now.isoformat(), (now + timedelta(seconds=ttl_seconds)).isoformat()))
 
     def check_csrf(self, token: str) -> bool:
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         if not token:
             return False
         with self.db.read() as conn:
