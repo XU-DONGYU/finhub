@@ -230,6 +230,10 @@ export const api = {
     return get('compare', params || null, { timeoutMs: 30000, ...options });
   },
 
+  marketRegime(options?: RequestOptions) {
+    return get('market/regime', null, { timeoutMs: 20000, ...options });
+  },
+
   screenerAssets(options?: RequestOptions) {
     return get('screener/assets', null, options);
   },

@@ -175,7 +175,7 @@ export function buyCommission(amount: number, feePct: number, minFee: number): n
   return Math.max(amount * rate, floor);
 }
 
-function estimateCapitalForLevels(
+export function estimateCapitalForLevels(
   buyLevels: readonly number[],
   code: string,
   feePct: number,

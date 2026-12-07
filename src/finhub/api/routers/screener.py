@@ -22,6 +22,17 @@ def _asset(asset: str) -> str:
     return asset
 
 
+def _waterline(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned not in ("low", "not_high"):
+        raise ValidationError("价格水位筛选仅支持 low 或 not_high")
+    return cleaned
+
+
 @router.get("/screener/assets")
 def assets(repos: Repos = Depends(get_repos)) -> dict:
     run = repos.screen.latest_run() or {}
@@ -64,11 +75,13 @@ def items(asset: str = Query("stock"), only_pass: bool = Query(True),
           order: str = Query("desc"), page: int = Query(1, ge=1),
           page_size: int = Query(50, ge=10, le=200),
           min_score: float | None = Query(None, ge=0, le=100),
+          waterline: str | None = Query(None),
           repos: Repos = Depends(get_repos)) -> dict:
     asset = _asset(asset)
+    wl = _waterline(waterline)
     total, rows = repos.screen.list_items(
         asset, only_pass=only_pass, q=q, sort=sort, order=order,
-        page=page, page_size=page_size, min_score=min_score)
+        page=page, page_size=page_size, min_score=min_score, waterline=wl)
     state = repos.screen.state(asset) or {}
     data = {
         "asset": asset, "label": screen_config.ASSET_LABELS[asset],

@@ -30,6 +30,7 @@ export interface BrokerParamsSnapshot {
   readonly minFee: number;
   readonly suggestedLots: number | null;
   readonly digits: number;
+  readonly regimeNote?: string | null;
 }
 
 function fmtPrice(v: number | null | undefined, digits: number): string {
@@ -87,6 +88,9 @@ export function formatBrokerParamsText(p: BrokerParamsSnapshot): string {
     }`,
     `预计总资金上限：${fmtMoney(p.estCapital)}`,
   ];
+  if (p.regimeNote) {
+    lines.push(`宏观微调：${p.regimeNote}`);
+  }
   if (p.suggestedLots != null) {
     lines.push(`费率提醒：单格金额低于最低佣金 ${p.minFee} 元门槛，建议每格 ≥ ${p.suggestedLots} 手`);
   }

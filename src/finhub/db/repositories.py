@@ -682,7 +682,8 @@ class ScreenRepository:
 
     def list_items(self, asset: str, *, only_pass: bool = True, q: str = "",
                    sort: str = "score", order: str = "desc", page: int = 1,
-                   page_size: int = 50, min_score: float | None = None
+                   page_size: int = 50, min_score: float | None = None,
+                   waterline: str | None = None
                    ) -> tuple[int, list[dict]]:
         where: list[str] = []
         args: list[Any] = [asset, asset]
@@ -695,6 +696,16 @@ class ScreenRepository:
         if min_score is not None:
             where.append("sr.score >= ?")
             args.append(min_score)
+        if waterline == "low":
+            where.append(
+                "m.close IS NOT NULL AND m.p20 IS NOT NULL AND m.p80 IS NOT NULL "
+                "AND m.p80 > m.p20 AND ((m.close - m.p20) / (m.p80 - m.p20)) <= 0.30"
+            )
+        elif waterline == "not_high":
+            where.append(
+                "m.close IS NOT NULL AND m.p20 IS NOT NULL AND m.p80 IS NOT NULL "
+                "AND m.p80 > m.p20 AND ((m.close - m.p20) / (m.p80 - m.p20)) < 0.70"
+            )
         base = self._base_sql(asset)
         if where:
             base += " AND " + " AND ".join(where)

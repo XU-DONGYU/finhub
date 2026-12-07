@@ -227,10 +227,13 @@ def _trigger_stock_cap_backfill_async(repos: Repos) -> bool:
 
 
 def invalidate_compare_cache() -> None:
-    """日线同步或测试变更数据后失效区间复盘三级缓存。"""
+    """日线同步或测试变更数据后失效区间复盘三级缓存及市场环境缓存。"""
     _COMPARE_DATES_CACHE.clear()
     _COMPARE_CACHE.clear()
     _COMPARE_JSON_CACHE.clear()
+    from . import regime
+
+    regime.invalidate_regime_cache()
 
 
 def _db_identity(repos: Repos) -> tuple[int, str]:

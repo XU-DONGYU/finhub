@@ -43,6 +43,7 @@ HTTP 400 + `INVALID_ARGUMENT`：
 | GET | `/csrf` | 签发写操作 CSRF token（页面也会注入 meta） |
 | GET | `/overview` | 首页聚合 |
 | GET | `/compare?start=&end=` | 全市场双时点区间涨跌对比（`qfq` 前复权；省略起止日期默认近 20 个股票交易日；非交易日向前对齐，停牌回溯上限 15 个交易日；结合 `stock_cap` 股本快照计算 `end_market_cap` 映射 Treemap 面积；依托 `idx_bar_date_adj_cov` 覆盖索引、跳跃扫描日历与预序列化 JSON 缓存加速）。空库返回 `has_data: false`，但仍保留 11 档全零 `buckets`、零值 `summary` 与空 `items`/`presets`。`start==end` 单日窗口、非法日期格式、起止倒挂、早于本地起始日或结束日不足两个交易日均返回 400 `INVALID_ARGUMENT` |
+| GET | `/market/regime` | A 股市场环境判定器（300s TTL 缓存，日线或 ETF 追踪同步后自动失效）。融合近 20 个交易日全市场区间强弱（`median_return_pct`、`up_ratio_pct`）与近 5 个交易日国家队宽基 ETF 资金流（`net_amount`、`has_counter`、`has_signal`、`max_z`），输出 5 档状态 `code`（`support_bottom` 护盘筑底 / `range_bound` 箱体震荡 / `weak_downtrend` 弱势阴跌 / `overheated` 单边过热 / `unknown` 数据待同步）、`grid_adjustment`（上下沿非对称偏移与底仓倍率）与 `screener_filter`（推荐水位 `low` / `not_high`）；`applicable_assets` 为 `["stock","etf","cb"]` |
 | GET | `/market/quote?code=&asset=` | 实时快照（腾讯优先，fuyao/iFinD 降级） |
 | GET | `/market/bars?code=&days=&asset=` | 日 K（本地 DB） |
 | GET | `/ops/notify/preview` | 周报预览；`digest.screen_has_run` 与 `/health.last_screen_run` 同口径（空库为 false，此时正文写「尚未执行筛选」）；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK` |
@@ -64,7 +65,7 @@ HTTP 400 + `INVALID_ARGUMENT`：
 | 方法 | 路径 | 参数 |
 |---|---|---|
 | GET | `/screener/assets` | — |
-| GET | `/screener/items` | `asset=stock|etf|cb|us_etf`、`only_pass=true`、`q`、`sort`、`order`、`page`、`page_size`、`min_score` |
+| GET | `/screener/items` | `asset=stock|etf|cb|us_etf`、`only_pass=true`、`q`、`sort`、`order`、`page`、`page_size`、`min_score`、`waterline=low|not_high`（可选价格水位过滤：`low` 为当前收盘在近 250 日 P20~P80 水位 ≤30%，`not_high` 为 <70%，非法值返回 400 `INVALID_ARGUMENT`） |
 | GET | `/screener/items/{asset}/{code}` | 详情 + 250 日序列 |
 | GET | `/screener/export` | 同列表参数，返回 CSV（UTF-8 BOM） |
 
