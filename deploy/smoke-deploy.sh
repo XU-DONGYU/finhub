@@ -40,7 +40,7 @@ PY
 
 step "options"
 curl -s --max-time 30 "$BASE/api/v1/backtest5m/options" -o "$TMP/options.json"
-"$PY" - "$TMP/options.json" <<'PY'
+"$PY" - "$TMP/options.json" "$TMP" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d["ok"], d
@@ -53,6 +53,10 @@ defaults = d["data"]["defaults"]
 assert defaults["price_limit_pct"] is None, defaults
 assert defaults["plateau"]["price_limit_pct"] is None, defaults["plateau"]
 assert defaults["plateau"]["sampler"] == "tpe", defaults["plateau"]
+caps = d["data"].get("capabilities")
+assert isinstance(caps, dict) and "heavy_backtest_enabled" in caps, d["data"]
+open(sys.argv[2] + "/heavy_enabled.txt", "w").write("1" if caps["heavy_backtest_enabled"] else "0")
+print("capabilities", caps)
 PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
@@ -124,16 +128,16 @@ print("bars", r["context"]["bars_5m"], "days", r["context"]["trading_days"],
 PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
-step "report (auto → quantstats if installed)"
+step "report (builtin zero-dep)"
 curl -s --max-time 180 -X POST "$BASE/api/v1/backtest5m/report" \
   -H 'Content-Type: application/json' \
-  -d '{"code":"600000","engine":"auto","title":"部署冒烟"}' -o "$TMP/report.json"
+  -d '{"code":"600000","engine":"builtin","title":"部署冒烟"}' -o "$TMP/report.json"
 "$PY" - "$TMP/report.json" "$TMP" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d["ok"], d
 r = d["data"]
-assert r["engine"] in {"builtin", "quantstats"}, r
+assert r["engine"] == "builtin", r
 assert r["bytes"] > 10000, r
 print("file", r["file_name"], "engine", r["engine"], "bytes", r["bytes"])
 open(sys.argv[2] + "/file_name.txt", "w").write(r["file_name"])
@@ -227,8 +231,16 @@ print("folds", len(r["folds"]), "cells", s["cells_evaluated"], "/", s["cells_tot
 PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 else
-  step "optimize / plateau [SKIP]"
+  step "optimize / plateau [SKIP / GUARD CHECK]"
   echo "[SKIP] 默认轻量冒烟跳过高 CPU 的 optimize/plateau，传 --full 可完整回归。"
+  if [ "$(cat "$TMP/heavy_enabled.txt" 2>/dev/null || echo 1)" = "0" ]; then
+    GUARD_CODE=$(curl -s -o "$TMP/guard.json" -w '%{http_code}' --max-time 15 -X POST "$BASE/api/v1/backtest5m/plateau" -H 'Content-Type: application/json' -d '{"code":"600000"}')
+    if [ "$GUARD_CODE" = "403" ]; then
+      echo "[PASS] 生产重计算门禁生效 (/plateau -> HTTP 403)"
+    else
+      echo "[FAIL] 生产重计算门禁异常 (/plateau -> HTTP $GUARD_CODE)"; FAIL=$((FAIL+1))
+    fi
+  fi
 fi
 
 step "frontend assets"

@@ -330,5 +330,5 @@ def test_report_request_inherits_run_constraints():
         ReportRequest(code="600000", stop_loss_pct=-1)
 
     valid = ReportRequest(code="600000")
-    assert valid.engine == "auto"
+    assert valid.engine == "builtin"
     assert valid.max_trades == 200

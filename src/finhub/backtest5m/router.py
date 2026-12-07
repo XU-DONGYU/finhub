@@ -154,13 +154,28 @@ class OptimizeRequest(_CommonRequest):
 class ReportRequest(RunRequest):
     """绩效报告：复用单次回测参数，额外指定渲染引擎。
 
-    ``auto`` 优先 quantstats（HTML 自带回撤曲线与月度热力），
-    未安装或生成失败时自动回退内置自包含渲染。
+    默认 ``builtin``（纯标准库自包含渲染，零绘图依赖）；
+    ``auto`` / ``quantstats`` 在开启 ``FINHUB_QUANTSTATS_ENABLED`` 且已安装时尝试 quantstats，
+    否则自动回退内置自包含渲染。
     """
 
-    engine: str = "auto"
+    engine: str = "builtin"
     title: str | None = None
     max_trades: int = Field(200, ge=1, le=2000)
+
+
+def _capabilities() -> dict[str, Any]:
+    heavy_enabled = service.is_heavy_backtest_enabled()
+    qs_enabled = service.is_quantstats_enabled()
+    return {
+        "heavy_backtest_enabled": heavy_enabled,
+        "quantstats_enabled": qs_enabled,
+        "heavy_backtest_note": (
+            None
+            if heavy_enabled
+            else "当前为轻量生产模式（2C2G），已关闭在线参数高原与 TPE 寻优；请在本地开发机运行，或设置 FINHUB_HEAVY_BACKTEST_ENABLED=1 开启。"
+        ),
+    }
 
 
 def _run_defaults() -> dict[str, Any]:
@@ -180,6 +195,7 @@ def _run_defaults() -> dict[str, Any]:
 def options() -> dict:
     """可用标的与默认参数；缓存缺失时返回空列表而不是让页面整体失败。"""
     defaults = _run_defaults()
+    caps = _capabilities()
     status = data.database_status()
     if status["error"]:
         return {
@@ -187,6 +203,7 @@ def options() -> dict:
             "data": {
                 "codes": [],
                 "defaults": defaults,
+                "capabilities": caps,
                 "cache_available": False,
                 "cache_path": status["path"],
                 "message": _cache_error_message(status),
@@ -200,6 +217,7 @@ def options() -> dict:
             "data": {
                 "codes": [],
                 "defaults": defaults,
+                "capabilities": caps,
                 "cache_available": False,
                 "cache_path": status["path"],
                 "message": _cache_error_message(
@@ -218,6 +236,7 @@ def options() -> dict:
         "data": {
             "codes": codes,
             "defaults": defaults,
+            "capabilities": caps,
             "cache_available": bool(status["exists"] and not status["error"]),
             "cache_path": status["path"],
             "message": message,
@@ -255,6 +274,11 @@ def run(request: RunRequest) -> dict:
 @router.post("/backtest5m/plateau")
 def plateau(request: PlateauRequest) -> dict:
     """滚动窗口参数高原（K × 破网止损）。"""
+    if not service.is_heavy_backtest_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="当前环境已关闭在线参数高原/参数搜索（重计算），请在本地开发机运行或设置 FINHUB_HEAVY_BACKTEST_ENABLED=1",
+        )
     if not _HEAVY_BACKTEST_LOCK.acquire(blocking=False):
         raise HTTPException(
             status_code=409,
@@ -272,6 +296,11 @@ def plateau(request: PlateauRequest) -> dict:
 @router.post("/backtest5m/optimize")
 def optimize(request: OptimizeRequest) -> dict:
     """参数搜索：样本内 TPE（缺 optuna 时退化为网格穷举），样本外验证。"""
+    if not service.is_heavy_backtest_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="当前环境已关闭在线参数高原/参数搜索（重计算），请在本地开发机运行或设置 FINHUB_HEAVY_BACKTEST_ENABLED=1",
+        )
     if not _HEAVY_BACKTEST_LOCK.acquire(blocking=False):
         raise HTTPException(
             status_code=409,
@@ -288,7 +317,7 @@ def optimize(request: OptimizeRequest) -> dict:
 
 @router.post("/backtest5m/report")
 def create_report(request: ReportRequest) -> dict:
-    """生成绩效 HTML 报告：默认内置自包含渲染，quantstats 可用时优先。"""
+    """生成绩效 HTML 报告：默认内置自包含渲染（零绘图依赖）。"""
     params = request.model_dump(exclude={"engine", "title", "max_trades"})
     try:
         result = service.run_single(request.code, params)

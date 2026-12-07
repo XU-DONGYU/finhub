@@ -58,7 +58,7 @@ def test_report_engine_and_panel_are_wired():
     assert "API_BASE + '/backtest5m/report/'" in api_ts
     assert "encodeURIComponent(String(fileName" in api_ts
 
-    for option in ("['builtin', '内置（自包含）']", "['quantstats'", "['auto'"):
+    for option in ("['builtin', '内置（自包含，默认）']", "['quantstats'", "['auto'"):
         assert option in page, f"缺少报告引擎选项 {option}"
     assert 'id="bt-report-submit"' in page
     assert 'id="bt-report-engine"' in page
@@ -124,7 +124,7 @@ def test_tpe_optimize_form_and_result_sections():
     assert "baseline_grid" in page
 
     assert "搜索中…" in page
-    assert "disabled={optimizeState.loading}" in page
+    assert "disabled={optimizeState.loading || !heavyEnabled}" in page
     assert 'title="参数搜索失败"' in page
 
 
@@ -184,19 +184,21 @@ def test_plateau_scan_mode_controls_payload_and_stats():
 # 绩效报告默认 auto
 # ---------------------------------------------------------------------------
 
-def test_report_default_engine_is_auto():
+def test_report_default_engine_is_builtin_and_heavy_folded():
     page = _read(PAGE)
-    assert "report_engine: 'auto'" in page, "DEFAULTS.report_engine 应改为 auto"
+    assert "report_engine: 'builtin'" in page, "DEFAULTS.report_engine 应改为 builtin"
     assert "engine: DEFAULTS.report_engine" in page
     assert "requested: DEFAULTS.report_engine" in page
+    builtin = page.index("['builtin', '内置（自包含，默认）']")
     auto = page.index("['auto', '自动（优先 quantstats）']")
-    builtin = page.index("['builtin', '内置（自包含）']")
-    quantstats = page.index("['quantstats', 'quantstats（需后端安装）']")
-    assert auto < builtin < quantstats, "报告引擎下拉应把「自动（优先 quantstats）」放第一"
-    assert "默认 auto：优先 quantstats" in page
+    quantstats = page.index("['quantstats', 'quantstats（需后端开启）']")
+    assert builtin < auto < quantstats, "报告引擎下拉应把「内置（自包含，默认）」放第一"
+    assert "默认内置（自包含）引擎" in page
     assert "已自动回退内置自包含引擎" in page
-    assert "auto 优先 quantstats" in page
+    assert "auto / quantstats" in page
     assert "未安装或生成失败时自动回退内置" in page
+    assert 'id="bt-advanced-verify"' in page
+    assert "heavy_backtest_enabled" in page
 
 
 # ---------------------------------------------------------------------------

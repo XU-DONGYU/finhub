@@ -135,10 +135,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 
 脚本做四件事：本地打包（排除 `data/`、`.venv/`、缓存）→ `scp` 到 `/tmp` →
 服务器备份现有代码到 `/srv/finhub/backup/code-<时间戳>.tgz` 后覆盖 →
-`pip install --no-deps -e .`（可选装 `optuna`）→ `systemctl restart finhub` →
+`pip install --no-deps -e .` → `systemctl restart finhub` →
 运行 `deploy/smoke-deploy.sh` 冒烟。
 
-- **冒烟内容**：默认运行轻量冒烟（`health` / `screener/assets` / `options` / `trade-rules` 板块阈值 / 单次 `run` 含 `resolved` 与涨跌停诊断 / `report` 生成与下载 / 前端资源 token / `systemd active`），避免每次自动发版在 2C2G 上拉满 CPU；传入 `bash deploy/smoke-deploy.sh --full` 可额外回归 `optimize (TPE)` 与 `plateau (grid/tpe)`；
+- **冒烟内容**：默认运行轻量冒烟（`health` / `screener/assets` / `options` 含 `capabilities` / `trade-rules` 板块阈值 / 单次 `run` 含 `resolved` 与涨跌停诊断 / `report` 内置生成与下载 / 生产重计算 403 门禁校验 / 前端资源 token / `systemd active`），避免每次自动发版在 2C2G 上拉满 CPU；传入 `bash deploy/smoke-deploy.sh --full` 可额外回归 `optimize (TPE)` 与 `plateau (grid/tpe)`；
   输出 `SMOKE OK` 才算成功。
   `options` 的默认 `price_limit_pct` 必须是 `null`（按板块自动推导）。
   `trade-rules` 不读 5 分钟缓存，断言 `600000`/`000001` = `9.9`、
@@ -151,8 +151,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
    `backtest5m/run`、`backtest5m/report`、`backtest5m/optimize`、`/api/v1/ops/`。
    不再检查已删除的 `static/js/api.js`。
 - **回滚**：`ssh root@139.224.231.53 'cd /srv/finhub && tar xzf backup/code-<时间戳>.tgz && systemctl restart finhub'`。
-- **可选依赖**：`optuna` 由部署脚本安装（缺失时 `/optimize` 与 `sampler=tpe` 自动退化为网格穷举）；
-  `quantstats` 已安装在服务器（报告默认 `engine="auto"` → 优先 quantstats，未安装/异常时自动回退内置）。
+- **可选依赖与生产保护**：生产环境（`APP_ENV=production`）默认配置 `FINHUB_HEAVY_BACKTEST_ENABLED=0` 与 `FINHUB_QUANTSTATS_ENABLED=0`：线上保留毫秒/秒级单次回测与零依赖内置自包含报告（`engine="builtin"`），不在 2C2G 服务器安装 `optuna` / `quantstats`（及 `matplotlib`），`/plateau` 与 `/optimize` 默认返回 HTTP 403（本地开发机默认放开）。如需临时在服务器执行重寻优，可在 `/etc/finhub/finhub.env` 设为 `1` 后重启服务。
 - **参数高原扫描**：`sampler=tpe`（默认）每个窗口只回测 `n_trials` 个候选（默认 24），
   热力图稀疏但 21×4 网格实测省 84% 墙钟时间；`sampler=grid` 穷举（热力图完整）。
 - **报告文件**：写到 `/srv/finhub/data/reports/backtest5m-<code>-<start>-<end>.html`，由
@@ -179,7 +178,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 | 代码备份 | `/srv/finhub/backup/code-<时间戳>-autodeploy.tgz`（整仓快照，排除 `.git/.venv/data/backup`；保留最近 5 份） |
 
 一次部署的顺序：`git fetch` → 比对 `HEAD` 与 `origin/main` → 备份代码（整仓快照）→ `git reset --hard` →
-`pip install -e .`（缺 `optuna` 时补装）→ 同步 `deploy/*.service|*.timer` 到 `/etc/systemd/system` 并
+`pip install --no-deps -e .` → 同步 `deploy/*.service|*.timer` 到 `/etc/systemd/system` 并
 `daemon-reload` → 校验 `FINHUB_WEB_ROOT` 下存在 `index.html` → `systemctl restart finhub` →
 等 `/api/v1/health` 通过 → `deploy/smoke-deploy.sh` 冒烟。
 

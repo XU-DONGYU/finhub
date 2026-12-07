@@ -365,11 +365,13 @@ def test_backtest_plateau_sampler_and_report_auto_defaults():
                   "本次选参搜索", "fallback_reason"):
         assert label in page, f"参数高原结果区缺少 {label}"
 
-    assert "report_engine: 'auto'" in page
-    assert page.index("['auto', '自动（优先 quantstats）']") < page.index("['builtin', '内置（自包含）']"), \
-        "报告引擎下拉应把 auto 放第一"
-    assert "默认 auto：优先 quantstats" in page
-    assert "已自动回退内置自包含引擎" in page
+    assert "report_engine: 'builtin'" in page
+    assert page.index("['builtin', '内置（自包含，默认）']") < page.index("['auto', '自动（优先 quantstats）']"), \
+        "报告引擎下拉应把 builtin 放第一"
+    assert "默认内置（自包含）引擎" in page
+    assert "自动回退内置" in page
+    assert 'id="bt-advanced-verify"' in page
+    assert "heavy_backtest_enabled" in page
 
 
 def test_screener_column_tips_match_metric_units():

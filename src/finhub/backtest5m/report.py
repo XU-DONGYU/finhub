@@ -23,6 +23,7 @@ import hashlib
 import html
 import importlib
 import math
+import os
 import re
 import sqlite3
 import string
@@ -67,6 +68,15 @@ class ReportError(ValueError):
 
 class _QuantstatsUnavailable(RuntimeError):
     """quantstats 不可用（未安装 / 依赖缺失 / 输出为空），可回退内置引擎。"""
+
+
+def _is_quantstats_enabled() -> bool:
+    raw = os.environ.get("FINHUB_QUANTSTATS_ENABLED")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    if os.environ.get("APP_ENV", "").strip().lower() == "production":
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1386,19 +1396,25 @@ def build_report(
 
     engine_used = "builtin"
     if requested in ("auto", "quantstats"):
-        try:
-            _write_quantstats_report(points, target, report_title)
-            engine_used = "quantstats"
-        except _QuantstatsUnavailable as exc:
-            # auto 只是尝试：没装 quantstats 属于正常降级，不产生噪音告警；
-            # 显式请求 quantstats 时把原因记录下来。
+        if not _is_quantstats_enabled():
             if requested == "quantstats":
-                warnings.append(f"quantstats 引擎不可用，已回退内置引擎：{exc}")
-        except Exception as exc:  # quantstats 内部异常（含可选依赖问题）
-            warnings.append(
-                "quantstats 生成失败，已回退内置引擎："
-                f"{type(exc).__name__}: {exc}"
-            )
+                warnings.append(
+                    "当前环境已禁用 quantstats（FINHUB_QUANTSTATS_ENABLED=0），已自动回退内置引擎"
+                )
+        else:
+            try:
+                _write_quantstats_report(points, target, report_title)
+                engine_used = "quantstats"
+            except _QuantstatsUnavailable as exc:
+                # auto 只是尝试：没装 quantstats 属于正常降级，不产生噪音告警；
+                # 显式请求 quantstats 时把原因记录下来。
+                if requested == "quantstats":
+                    warnings.append(f"quantstats 引擎不可用，已回退内置引擎：{exc}")
+            except Exception as exc:  # quantstats 内部异常（含可选依赖问题）
+                warnings.append(
+                    "quantstats 生成失败，已回退内置引擎："
+                    f"{type(exc).__name__}: {exc}"
+                )
 
     if engine_used == "builtin":
         engine_label = "内置引擎（纯标准库 / 自包含）"

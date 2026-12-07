@@ -533,22 +533,21 @@ summary, data_snapshot`。
 ### 6.5 绩效报告
 
 ```bash
-# 生成（默认 auto：优先 quantstats；未安装/失败时回退内置自包含 HTML）
+# 生成（默认 builtin：零依赖纯标准库自包含 HTML）
 curl -X POST http://127.0.0.1:8200/api/v1/backtest5m/report \
   -H 'Content-Type: application/json' \
-  -d '{"code":"600000","engine":"auto","title":"浦发银行 5m 回测"}'
+  -d '{"code":"600000","engine":"builtin","title":"浦发银行 5m 回测"}'
 
-# 强制内置渲染（无第三方依赖）
-#   -d '{"code":"600000","engine":"builtin"}'
+# 若本地开启了 quantstats（FINHUB_QUANTSTATS_ENABLED=1），可显式指定 auto / quantstats
+#   -d '{"code":"600000","engine":"auto"}'
 
 # 下载 / 预览（文件名白名单校验，防路径穿越）
 curl -o report.html http://127.0.0.1:8200/api/v1/backtest5m/report/<file_name>
 ```
 
-`auto` 在 quantstats 可用时输出 quantstats 报告（性能指标表含 Sharpe/Sortino/Calmar、
+`auto` 在 `FINHUB_QUANTSTATS_ENABLED` 开启且 `quantstats` 可用时输出 quantstats 报告（性能指标表含 Sharpe/Sortino/Calmar、
 回撤曲线、月度收益热力图），并把 `engine` 字段回显为 `"quantstats"`；
-quantstats 未安装或生成异常时自动回退内置渲染（`engine="builtin"`，`warnings` 说明原因）。
-服务器已安装 quantstats 0.0.86，因此线上默认即为 quantstats 报告。
+生产环境默认关闭 `quantstats`（`FINHUB_QUANTSTATS_ENABLED=0`），未安装、禁用或生成异常时自动回退内置渲染（`engine="builtin"`，`warnings` 说明原因）。
 
 报告默认写到 `<数据目录>/reports/backtest5m-<code>-<start>-<end>.html`。
 内置渲染包含 KPI（总收益/年化/回撤/Calmar/Sharpe/Sortino/胜率/盈亏比/换手）、
@@ -557,8 +556,8 @@ quantstats 未安装或生成异常时自动回退内置渲染（`engine="builti
 
 ### 6.6 并发边界与客户端退避
 
-- `GET /backtest5m/options` 返回 `data.cache_path`（实际解析路径）与
-  `data.cache_available`（文件是否存在且可读）；`codes=[]` 时 `message` 说明补缓存
+- `GET /backtest5m/options` 返回 `data.cache_path`（实际解析路径）、
+  `data.cache_available`（文件是否存在且可读）与 `data.capabilities`（含 `heavy_backtest_enabled` / `quantstats_enabled`）；`codes=[]` 时 `message` 说明补缓存
   或设置 `FINHUB_INTRADAY_CACHE`。该接口只读，不会下载。
 - `POST /backtest5m/ensure` 由应用层 `api/routers/backtest.py::_ENSURE_LOCK` 做进程内互斥，
   同一时刻只允许 1 个补数任务；重复请求返回 400，message 为
@@ -566,6 +565,7 @@ quantstats 未安装或生成异常时自动回退内置渲染（`engine="builti
 - `POST /backtest5m/plateau` 与 `/backtest5m/optimize` 共用
   `backtest5m/router.py::_HEAVY_BACKTEST_LOCK`，同一时刻只允许 1 个重任务；重复请求
   返回 409，detail 为「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。
+  在 `APP_ENV=production`（或 `FINHUB_HEAVY_BACKTEST_ENABLED=0`）下，两接口直接返回 403 门禁响应。
 - 以上都是 `threading.Lock`，只在**单进程**内生效；多 worker 必须由外部脚本串行化，
   或只保留一个 worker 负责补数。
 - 客户端被 nginx 限流返回 429 时，使用 `finhub/utils/retry.py::post_with_backoff`：

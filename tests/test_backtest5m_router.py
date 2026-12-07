@@ -366,3 +366,39 @@ def test_run_reanchor_params_validation_and_diagnostics(client):
     assert static_summary["reanchor_fees"] == 0.0
     assert static_summary["reanchor_turnover"] == 0.0
     assert static_summary["reanchor_events"] == []
+
+
+def test_production_heavy_backtest_guard_and_override(client, monkeypatch):
+    """APP_ENV=production 默认禁用 /plateau 与 /optimize（403），且可用环境变量覆写。"""
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("FINHUB_HEAVY_BACKTEST_ENABLED", raising=False)
+    monkeypatch.delenv("FINHUB_QUANTSTATS_ENABLED", raising=False)
+
+    opts = client.get("/api/v1/backtest5m/options")
+    assert opts.status_code == 200
+    caps = opts.json()["data"]["capabilities"]
+    assert caps["heavy_backtest_enabled"] is False
+    assert caps["quantstats_enabled"] is False
+    assert caps["heavy_backtest_note"]
+
+    run_res = client.post("/api/v1/backtest5m/run", json={"code": "600000"})
+    assert run_res.status_code == 200
+    assert run_res.json()["data"]["summary"]["metrics_engine"] == "builtin"
+
+    rep_res = client.post("/api/v1/backtest5m/report", json={"code": "600000"})
+    assert rep_res.status_code == 200
+    assert rep_res.json()["data"]["engine"] == "builtin"
+
+    plat_res = client.post("/api/v1/backtest5m/plateau", json={"code": "600000"})
+    assert plat_res.status_code == 403
+    assert "重计算" in plat_res.json()["detail"]
+
+    opt_res = client.post("/api/v1/backtest5m/optimize", json={"code": "600000"})
+    assert opt_res.status_code == 403
+    assert "重计算" in opt_res.json()["detail"]
+
+    # 显式开启后可放行重计算
+    monkeypatch.setenv("FINHUB_HEAVY_BACKTEST_ENABLED", "1")
+    opts_override = client.get("/api/v1/backtest5m/options")
+    assert opts_override.json()["data"]["capabilities"]["heavy_backtest_enabled"] is True
+    assert opts_override.json()["data"]["capabilities"]["heavy_backtest_note"] is None

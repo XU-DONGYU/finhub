@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ExternalLink, Play, Search, Sliders, FileText } from 'lucide-react';
+import { ChevronDown, ExternalLink, FileText, Play, Search, Sliders } from 'lucide-react';
 import { api, isAbortError } from '@/lib/api';
 import {
   arr,
@@ -49,7 +49,7 @@ export interface BacktestWorkspaceProps {
 const DATA_NOTE =
   '5 分钟数据只读本地缓存（data/intraday.sqlite3）；缓存里没有该代码时回测直接失败并列出已缓存代码，不会在首次运行时自动联网补数。日线用于计算网格区间与 ATR（无未来函数）。';
 const FEATURE_NOTE =
-  '涨跌停阈值用于跳过开盘即封板、无法成交的 5 分钟 bar（0 = 关闭）；绩效报告默认 auto（优先 quantstats，未安装或生成失败时自动回退内置自包含引擎）；参数搜索在样本内用 TPE（optuna 缺失时退化为网格穷举）选参，再到样本外验证；参数高原可选穷举（热力图完整）或 TPE（更快但热力图稀疏）。以上均为历史回测结果，不代表未来收益，也不构成任何投资建议。';
+  '涨跌停阈值用于跳过开盘即封板、无法成交的 5 分钟 bar（0 = 关闭）；绩效报告默认内置（自包含）引擎（零依赖；后端开启且选择 auto / quantstats 时优先 quantstats，未安装或生成失败时自动回退内置）；参数搜索在样本内用 TPE（optuna 缺失时退化为网格穷举）选参，再到样本外验证；参数高原可选穷举（热力图完整）或 TPE（更快但热力图稀疏）。以上均为历史回测结果，不代表未来收益，也不构成任何投资建议。';
 
 const LONG_CODES = new Set(['600000', '601398', '002026', '002541', '300888']);
 
@@ -86,7 +86,7 @@ const DEFAULTS = {
   sampler: 'tpe',
   startup_trials: 8,
   compare_grid: true,
-  report_engine: 'auto',
+  report_engine: 'builtin',
   report_max_trades: 200,
 };
 
@@ -189,14 +189,14 @@ const FIELD_LABELS: Record<string, string> = {
 };
 
 const REPORT_ENGINE_OPTIONS = [
+  ['builtin', '内置（自包含，默认）'],
   ['auto', '自动（优先 quantstats）'],
-  ['builtin', '内置（自包含）'],
-  ['quantstats', 'quantstats（需后端安装）'],
+  ['quantstats', 'quantstats（需后端开启）'],
 ] as const;
 
 const REPORT_ENGINE_LABELS: Record<string, string> = {
-  auto: '自动（优先 quantstats）',
   builtin: '内置（自包含）',
+  auto: '自动（优先 quantstats）',
   quantstats: 'quantstats',
 };
 
@@ -320,6 +320,7 @@ export function BacktestWorkspace({
     const t = store.text('active-tab', 'single');
     return t === 'plateau' || t === 'optimize' ? t : 'single';
   });
+  const [advTab, setAdvTab] = useState<'plateau' | 'optimize'>('plateau');
 
   // Shared / Run state
   const [btCode, setBtCode] = useState(() => safeUrlCode || store.text('bt-code', '600000'));
@@ -422,6 +423,16 @@ export function BacktestWorkspace({
     queryFn: ({ signal }) => api.backtest5mOptions({ signal }),
     staleTime: 60_000,
   });
+
+  const caps = isObj(optionsQuery.data?.data?.capabilities)
+    ? (optionsQuery.data!.data!.capabilities as Record<string, unknown>)
+    : null;
+  const heavyEnabled = caps ? caps.heavy_backtest_enabled !== false : true;
+  const quantstatsEnabled = caps ? caps.quantstats_enabled !== false : true;
+  const heavyNote = String(
+    caps?.heavy_backtest_note ||
+      '当前为轻量生产模式（2C2G），已关闭在线参数高原与 TPE 寻优；请在本地开发机运行，或设置 FINHUB_HEAVY_BACKTEST_ENABLED=1 开启。',
+  );
 
   useEffect(() => {
     const defaults = obj(optionsQuery.data?.data?.defaults);
@@ -615,6 +626,10 @@ export function BacktestWorkspace({
   }
 
   async function runPlateau(payload: Record<string, unknown>) {
+    if (!heavyEnabled) {
+      toast(heavyNote, 'warn');
+      return;
+    }
     setPlateauState({ loading: true, data: null, error: null, payload });
     try {
       let res;
@@ -642,6 +657,10 @@ export function BacktestWorkspace({
   }
 
   async function runOptimize(payload: Record<string, unknown>) {
+    if (!heavyEnabled) {
+      toast(heavyNote, 'warn');
+      return;
+    }
     setOptimizeState({ loading: true, data: null, error: null, payload });
     try {
       let res;
@@ -722,6 +741,468 @@ export function BacktestWorkspace({
     </>
   );
 
+  const renderHeavyPanels = () => (
+    <>
+      {/* Tab 2: Plateau */}
+      {((embedded && advTab === 'plateau') || (!embedded && activeTab === 'plateau')) && (
+        <div className="space-y-5">
+          {!heavyEnabled && <InlineNotice tone="info">{heavyNote}</InlineNotice>}
+          <form
+            id="bt-plateau-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (plateauState.loading || !heavyEnabled) return;
+              const payload = buildPlateauPayload();
+              const msg = validatePlateau(payload);
+              if (msg) {
+                toast(msg, 'warn');
+                return;
+              }
+              runPlateau(payload);
+            }}
+            className="space-y-3"
+            noValidate
+          >
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 items-end">
+              <div>
+                <label htmlFor="bt-k-start" className={labelCls}>k 起点</label>
+                <input id="bt-k-start" type="number" min="0.05" max="5" step="0.05" value={pKStart} onChange={(e) => { setPKStart(e.target.value); store.save('bt-k-start', e.target.value); }} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="bt-k-end" className={labelCls}>k 终点</label>
+                <input id="bt-k-end" type="number" min="0.1" max="5" step="0.05" value={pKEnd} onChange={(e) => { setPKEnd(e.target.value); store.save('bt-k-end', e.target.value); }} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="bt-k-step" className={labelCls}>k 步长</label>
+                <input id="bt-k-step" type="number" min="0.01" max="0.5" step="0.01" value={pKStep} onChange={(e) => { setPKStep(e.target.value); store.save('bt-k-step', e.target.value); }} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="bt-primary" className={labelCls}>主指标</label>
+                <select id="bt-primary" value={pPrimary} onChange={(e) => { setPPrimary(e.target.value); store.save('bt-primary', e.target.value); }} className={inputCls}>
+                  {METRIC_OPTIONS.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="bt-plateau-sampler" className={labelCls}>扫描方式</label>
+                <select id="bt-plateau-sampler" value={pSampler} onChange={(e) => { setPSampler(e.target.value); store.save('bt-plateau-sampler', e.target.value); }} className={inputCls}>
+                  <option value="grid">穷举（热力图完整）</option>
+                  <option value="tpe">贝叶斯采样（更快）</option>
+                </select>
+              </div>
+              <div className="flex items-end">
+                <button
+                  id="bt-plateau-submit"
+                  type="submit"
+                  disabled={plateauState.loading || !heavyEnabled}
+                  className="h-8 w-full rounded-control bg-accent px-4 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                >
+                  {plateauState.loading ? '扫描中…' : !heavyEnabled ? '生产已关闭' : '运行参数高原'}
+                </button>
+              </div>
+            </div>
+
+            <details className="rounded-[8px] border border-border bg-surface-2/50 px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium text-ink-2 select-none">高级参数（止损列表 / TPE 预算 / 滚动窗口 / 涨跌停）</summary>
+              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                <div>
+                  <label htmlFor="bt-stops" className={labelCls}>止损列表（逗号分隔）</label>
+                  <input id="bt-stops" type="text" value={pStops} onChange={(e) => { setPStops(e.target.value); store.save('bt-stops', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-plateau-trials" className={labelCls}>TPE 搜索预算 n_trials</label>
+                  <input id="bt-plateau-trials" type="number" min="1" max="500" step="1" value={pTrials} onChange={(e) => { setPTrials(e.target.value); store.save('bt-plateau-trials', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-plateau-seed" className={labelCls}>随机种子 seed</label>
+                  <input id="bt-plateau-seed" type="number" min="0" step="1" value={pSeed} onChange={(e) => { setPSeed(e.target.value); store.save('bt-plateau-seed', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-plateau-startup" className={labelCls}>启动随机试验 startup_trials</label>
+                  <input id="bt-plateau-startup" type="number" min="1" max="200" step="1" value={pStartup} onChange={(e) => { setPStartup(e.target.value); store.save('bt-plateau-startup', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-window" className={labelCls}>窗口天数</label>
+                  <input id="bt-window" type="number" min="20" max="1000" step="1" value={pWindow} onChange={(e) => { setPWindow(e.target.value); store.save('bt-window', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-in-ratio" className={labelCls}>样本内比例（0–1）</label>
+                  <input id="bt-in-ratio" type="number" min="0.3" max="0.95" step="0.05" value={pInRatio} onChange={(e) => { setPInRatio(e.target.value); store.save('bt-in-ratio', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-blind" className={labelCls}>最终盲测天数</label>
+                  <input id="bt-blind" type="number" min="0" max="1000" step="1" value={pBlind} onChange={(e) => { setPBlind(e.target.value); store.save('bt-blind', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-min-oos" className={labelCls}>最小样本外天数</label>
+                  <input id="bt-min-oos" type="number" min="0" max="2000" step="1" value={pMinOos} onChange={(e) => { setPMinOos(e.target.value); store.save('bt-min-oos', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-plateau-price-limit" className={labelCls}>涨跌停阈值（%，留空自动）</label>
+                  <input id="bt-plateau-price-limit" type="number" min="0" max="50" step="1" placeholder="自动" value={pPriceLimit} onChange={(e) => { setPPriceLimit(e.target.value); store.save('bt-plateau-price-limit', e.target.value); }} className={inputCls} />
+                </div>
+                {renderReanchorFields('bt-plateau-reanchor')}
+              </div>
+            </details>
+          </form>
+
+          {plateauState.loading && <StateLoading mode="cards" text="正在按窗口扫描 k × 止损…5 分钟数据较长，可能需要数分钟。" />}
+          {Boolean(plateauState.error) && (
+            <StateError
+              error={plateauState.error}
+              title="参数高原计算失败"
+              hint="5 分钟历史不足或缓存缺少该标的；请先离线补充缓存，页面不会自动下载。"
+              onRetry={() => plateauState.payload && runPlateau(plateauState.payload)}
+            />
+          )}
+
+          {plateauState.data && (() => {
+            const data = plateauState.data;
+            const kValues = arr<number>(data.k_values).filter(isNum);
+            const stopLosses = arr<number>(data.stop_losses).filter(isNum);
+            const cells = arr<Record<string, unknown>>(data.cells).filter(isObj);
+            const locked = obj(data.locked);
+            const lockedK = firstNum(locked, ['k', 'best_k']);
+            const lockedStop = firstNum(locked, ['stop_loss', 'stop_loss_pct', 'best_stop_loss']);
+            const summary = obj(data.summary);
+            const config = obj(data.config);
+            const blind = obj(locked.blind);
+            const blindMetrics = obj(blind.metrics);
+            const primaryMetric = String(firstValue(summary, ['primary_metric']) || firstValue(config, ['primary_metric']) || 'realized_annual_pct');
+            const samplerUsed = String(firstValue(summary, ['sampler']) || firstValue(config, ['sampler']) || 'grid').toLowerCase();
+            const isTpe = samplerUsed === 'tpe';
+            const cellsTotal = firstNum(summary, ['cells_total']);
+            const cellsEvaluated = firstNum(summary, ['cells_evaluated']);
+            const trialsEvaluated = firstNum(summary, ['trials_evaluated']);
+            const speedup = firstNum(summary, ['speedup_vs_grid']);
+            const foldCount = firstNum(summary, ['fold_count']);
+            const gridEvals = isNum(cellsTotal) && isNum(foldCount) ? cellsTotal * foldCount : null;
+
+            const cellMap = new Map<string, Record<string, unknown>>();
+            cells.forEach((c) => {
+              const k = firstNum(c, ['k', 'k_value']);
+              const st = firstNum(c, ['stop_loss', 'stop_loss_pct']);
+              if (k != null && st != null) cellMap.set(`${k}|${st}`, c);
+            });
+            const highlightXi = lockedK != null ? kValues.findIndex((k) => Math.abs(k - lockedK) < 1e-9) : -1;
+            const highlightYi = lockedStop != null ? stopLosses.findIndex((s) => Math.abs(s - lockedStop) < 1e-9) : -1;
+
+            const folds = arr<Record<string, unknown>>(data.folds).filter(isObj);
+            const hasSearchCol = folds.some((r) => isObj(r.search));
+            const foldCols: TableColumn<Record<string, unknown>>[] = [
+              { key: 'is', label: '样本内区间', render: (r) => `${String(r.in_sample_start || MISSING)} ~ ${String(r.in_sample_end || MISSING)}` },
+              { key: 'oos', label: '样本外区间', render: (r) => `${String(r.oos_start || MISSING)} ~ ${String(r.oos_end || MISSING)}` },
+              { key: 'oos_days', label: 'OOS 天数', align: 'right', render: (r) => int(r.oos_days) },
+              { key: 'selected_k', label: '选中 k', align: 'right', render: (r) => formatK(firstNum(r, ['selected_k', 'k'])) },
+              { key: 'selected_stop', label: '选中止损', align: 'right', render: (r) => (isNum(r.selected_stop_loss) ? `${formatK(r.selected_stop_loss)}%` : MISSING) },
+              { key: 'in_m', label: `样本内 ${metricLabel(primaryMetric)}`, align: 'right', render: (r) => metricText(primaryMetric, firstNum(obj(r.in_sample_metrics), [primaryMetric])) },
+              {
+                key: 'oos_m',
+                label: `样本外 ${metricLabel(primaryMetric)}`,
+                align: 'right',
+                render: (r) => {
+                  const v = firstNum(obj(r.oos_metrics), [primaryMetric]);
+                  if (v == null) return MISSING;
+                  return <b className={v > 0 ? 'text-up' : v < 0 ? 'text-down' : ''}>{metricText(primaryMetric, v)}</b>;
+                },
+              },
+              ...(hasSearchCol
+                ? [
+                    {
+                      key: 'search',
+                      label: '本次选参搜索',
+                      align: 'center' as const,
+                      render: (r: Record<string, unknown>) => {
+                        const s = obj(r.search);
+                        if (!Object.keys(s).length) return <span className="text-ink-3">穷举</span>;
+                        const st = String(s.strategy || '').toLowerCase() === 'grid' ? '穷举' : 'TPE';
+                        const lbl = `${st} ${isNum(s.evaluated) ? int(s.evaluated) : MISSING}/${isNum(s.grid_points) ? int(s.grid_points) : MISSING}`;
+                        const tip = s.fallback_reason ? `${lbl}；回退原因：${String(s.fallback_reason)}` : lbl;
+                        return <span title={tip}>{lbl}</span>;
+                      },
+                    },
+                  ]
+                : []),
+            ];
+
+            const blindPrimary = firstNum(blindMetrics, [primaryMetric]);
+
+            return (
+              <div className="space-y-4 pt-2 border-t border-border">
+                <KpiGrid
+                  items={[
+                    { label: '锁定 k', value: isNum(lockedK) ? formatK(lockedK) : MISSING, sub: 'locked_k' },
+                    { label: '锁定止损', value: isNum(lockedStop) ? `${formatK(lockedStop)}%` : MISSING, sub: 'stop_loss' },
+                    { label: '盲测主指标', value: isNum(blindPrimary) ? metricText(primaryMetric, blindPrimary) : MISSING, sub: metricLabel(primaryMetric), tone: isNum(blindPrimary) ? (blindPrimary > 0 ? 'up' : blindPrimary < 0 ? 'down' : '') : '' },
+                    { label: '盲测总收益', value: isNum(blindMetrics.total_return_pct) ? pct(blindMetrics.total_return_pct, 2) : MISSING, tone: isNum(blindMetrics.total_return_pct) ? ((blindMetrics.total_return_pct as number) > 0 ? 'up' : (blindMetrics.total_return_pct as number) < 0 ? 'down' : '') : '' },
+                    { label: '盲测最大回撤', value: isNum(blindMetrics.max_drawdown_pct) ? pct(Math.abs(blindMetrics.max_drawdown_pct as number), 2) : MISSING },
+                    { label: '样本外为正比例', value: isNum(summary.positive_oos_ratio) ? pct((summary.positive_oos_ratio as number) * 100, 1) : MISSING, tone: isNum(summary.positive_oos_ratio) ? ((summary.positive_oos_ratio as number) >= 0.5 ? 'up' : 'down') : '' },
+                  ]}
+                />
+
+                <div className="rounded-[8px] border border-border bg-surface-2/30 p-3 space-y-2">
+                  <h4 className="text-xs font-semibold text-ink">参数高原热力图（plateau_score）</h4>
+                  <MatrixHeatmapChart
+                    xLabels={kValues.map((k) => 'k ' + formatK(k))}
+                    yLabels={stopLosses.map((s) => '止损 ' + formatK(s) + '%')}
+                    getValue={(xi, yi) => {
+                      const c = cellMap.get(`${kValues[xi]}|${stopLosses[yi]}`);
+                      return c && isNum(c.plateau_score) ? (c.plateau_score as number) : null;
+                    }}
+                    valueFormat={(v) => (isNum(v) ? v.toFixed(1) : MISSING)}
+                    xTitle="k（× ATR%）"
+                    yTitle="破网止损 %"
+                    highlightCell={highlightXi >= 0 && highlightYi >= 0 ? { xi: highlightXi, yi: highlightYi } : null}
+                    height={340}
+                  />
+                  {isTpe && (
+                    <p className="text-xs font-medium text-warn">
+                      TPE 只回测被采样组合，热力图可能不完整；需要完整热力图请用穷举。
+                    </p>
+                  )}
+                </div>
+
+                <details className="rounded-[8px] border border-border bg-surface-2/40 p-3 space-y-4">
+                  <summary className="cursor-pointer text-xs font-semibold text-ink-2">
+                    展开高原详情（搜索统计 · 窗口明细 folds · 数据快照）
+                  </summary>
+                  <div className="mt-3 space-y-4">
+                    <div>
+                      <h5 className="mb-2 text-xs font-semibold text-ink">搜索统计</h5>
+                      <KvList
+                        source={{
+                          扫描方式: isTpe ? '贝叶斯采样（TPE，更快，热力图稀疏）' : '穷举（grid，热力图完整）',
+                          'n_trials（仅 TPE 生效）': isNum(firstNum(summary, ['n_trials']) ?? firstNum(config, ['n_trials'])) ? `${int(firstNum(summary, ['n_trials']) ?? firstNum(config, ['n_trials']))} 次` : MISSING,
+                          '离散网格点数（k × 止损）': isNum(cellsTotal) ? `${int(cellsTotal)} 个组合` : MISSING,
+                          实际评估次数: isTpe ? (isNum(trialsEvaluated) ? `${int(trialsEvaluated)} 次` : MISSING) : (isNum(gridEvals) ? `${int(gridEvals)} 次（全部穷举）` : MISSING),
+                          '全网格评估量（窗口 × 网格点数）': isNum(gridEvals) ? `${int(gridEvals)} 次` : MISSING,
+                          '加速比（相对全网格）': isTpe && isNum(speedup) ? `${num(speedup, 1)}×` : MISSING,
+                          热力图覆盖: isNum(cellsEvaluated) && isNum(cellsTotal) ? `${int(cellsEvaluated)} / ${int(cellsTotal)} 个组合` : MISSING,
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <h5 className="mb-2 text-xs font-semibold text-ink">窗口明细（folds）</h5>
+                      <DataTable columns={foldCols} rows={folds} density="compact" empty={<StateEmpty title="没有窗口明细" />} />
+                    </div>
+                  </div>
+                </details>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Tab 3: Optimize (TPE) */}
+      {((embedded && advTab === 'optimize') || (!embedded && activeTab === 'optimize')) && (
+        <div className="space-y-5">
+          {!heavyEnabled && <InlineNotice tone="info">{heavyNote}</InlineNotice>}
+          <form
+            id="bt-optimize-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (optimizeState.loading || !heavyEnabled) return;
+              const payload = buildOptimizePayload();
+              const msg = validateOptimize(payload);
+              if (msg) {
+                toast(msg, 'warn');
+                return;
+              }
+              runOptimize(payload);
+            }}
+            className="space-y-3"
+            noValidate
+          >
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 items-end">
+              <div>
+                <label htmlFor="bt-opt-k-start" className={labelCls}>k 起点</label>
+                <input id="bt-opt-k-start" type="number" min="0.05" max="5" step="0.05" value={oKStart} onChange={(e) => { setOKStart(e.target.value); store.save('bt-opt-k-start', e.target.value); }} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="bt-opt-k-end" className={labelCls}>k 终点</label>
+                <input id="bt-opt-k-end" type="number" min="0.1" max="5" step="0.05" value={oKEnd} onChange={(e) => { setOKEnd(e.target.value); store.save('bt-opt-k-end', e.target.value); }} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="bt-opt-k-step" className={labelCls}>k 步长</label>
+                <input id="bt-opt-k-step" type="number" min="0.01" max="0.5" step="0.01" value={oKStep} onChange={(e) => { setOKStep(e.target.value); store.save('bt-opt-k-step', e.target.value); }} className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="bt-opt-primary" className={labelCls}>主指标</label>
+                <select id="bt-opt-primary" value={oPrimary} onChange={(e) => { setOPrimary(e.target.value); store.save('bt-opt-primary', e.target.value); }} className={inputCls}>
+                  {METRIC_OPTIONS.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="bt-opt-sampler" className={labelCls}>采样器</label>
+                <select id="bt-opt-sampler" value={oSampler} onChange={(e) => { setOSampler(e.target.value); store.save('bt-opt-sampler', e.target.value); }} className={inputCls}>
+                  <option value="tpe">TPE（贝叶斯）</option>
+                  <option value="grid">网格穷举（确定性）</option>
+                </select>
+              </div>
+              <div className="flex items-end">
+                <button
+                  id="bt-optimize-submit"
+                  type="submit"
+                  disabled={optimizeState.loading || !heavyEnabled}
+                  className="h-8 w-full rounded-control bg-accent px-4 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                >
+                  {optimizeState.loading ? '搜索中…' : !heavyEnabled ? '生产已关闭' : '运行参数搜索'}
+                </button>
+              </div>
+            </div>
+
+            <details className="rounded-[8px] border border-border bg-surface-2/50 px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium text-ink-2 select-none">高级参数（止损列表 / 搜索预算 / 样本切分 / 涨跌停）</summary>
+              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 items-end">
+                <div>
+                  <label htmlFor="bt-opt-stops" className={labelCls}>止损列表（逗号分隔）</label>
+                  <input id="bt-opt-stops" type="text" value={oStops} onChange={(e) => { setOStops(e.target.value); store.save('bt-opt-stops', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-opt-in-ratio" className={labelCls}>样本内比例（0–1）</label>
+                  <input id="bt-opt-in-ratio" type="number" min="0.3" max="0.95" step="0.05" value={oInRatio} onChange={(e) => { setOInRatio(e.target.value); store.save('bt-opt-in-ratio', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-opt-min-oos" className={labelCls}>最小样本外天数</label>
+                  <input id="bt-opt-min-oos" type="number" min="0" max="2000" step="1" value={oMinOos} onChange={(e) => { setOMinOos(e.target.value); store.save('bt-opt-min-oos', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-opt-trials" className={labelCls}>搜索预算 n_trials</label>
+                  <input id="bt-opt-trials" type="number" min="1" max="500" step="1" value={oTrials} onChange={(e) => { setOTrials(e.target.value); store.save('bt-opt-trials', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-opt-seed" className={labelCls}>随机种子 seed</label>
+                  <input id="bt-opt-seed" type="number" min="0" step="1" value={oSeed} onChange={(e) => { setOSeed(e.target.value); store.save('bt-opt-seed', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-opt-startup" className={labelCls}>启动随机试验 startup_trials</label>
+                  <input id="bt-opt-startup" type="number" min="1" max="200" step="1" value={oStartup} onChange={(e) => { setOStartup(e.target.value); store.save('bt-opt-startup', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-opt-price-limit" className={labelCls}>涨跌停阈值（%，留空自动）</label>
+                  <input id="bt-opt-price-limit" type="number" min="0" max="50" step="1" placeholder="自动" value={oPriceLimit} onChange={(e) => { setOPriceLimit(e.target.value); store.save('bt-opt-price-limit', e.target.value); }} className={inputCls} />
+                </div>
+                <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-control border border-border bg-surface px-2.5 text-xs text-ink">
+                  <input id="bt-opt-compare" type="checkbox" checked={oCompare} onChange={(e) => { setOCompare(e.target.checked); store.saveChecked('bt-opt-compare', e.target.checked); }} />
+                  <span>同时跑网格穷举对照</span>
+                </label>
+                {renderReanchorFields('bt-opt-reanchor')}
+              </div>
+            </details>
+            <p className="text-[11px] text-ink-3">
+              TPE 会在样本内反复跑回测，预算越大越慢（后端超时上限约 15 分钟）；未安装 optuna 时自动退化为网格穷举，fallback_reason 会说明原因。历史表现不代表未来收益。
+            </p>
+          </form>
+
+          {optimizeState.loading && <StateLoading mode="cards" text="正在样本内搜索 k × 止损并做样本外验证…TPE 会重复跑回测，可能需要数分钟。" />}
+          {Boolean(optimizeState.error) && (
+            <StateError
+              error={optimizeState.error}
+              title="参数搜索失败"
+              hint="若提示样本内/样本外天数不足，请扩大 5 分钟历史或调整样本内比例；optuna 未安装时后端会自动退化为网格穷举。"
+              onRetry={() => optimizeState.payload && runOptimize(optimizeState.payload)}
+            />
+          )}
+
+          {optimizeState.data && (() => {
+            const data = optimizeState.data;
+            const search = obj(data.search);
+            const summary = obj(data.summary);
+            const best = obj(data.best);
+            const bestParams = obj(best.params);
+            const primary = String(firstValue(summary, ['primary_metric']) || oPrimary || 'realized_annual_pct');
+            const fallback = search.fallback_reason ? String(search.fallback_reason) : '';
+            const bestK = firstNum(bestParams, ['k', 'k_value']);
+            const bestStop = firstNum(bestParams, ['stop_loss', 'stop_loss_pct']);
+            const oosMetrics = obj(best.oos_metrics);
+            const inMetrics = obj(best.in_sample_metrics);
+            const oosVal = firstNum(oosMetrics, [primary]);
+            const baseline = isObj(data.baseline_grid) ? data.baseline_grid : null;
+            const baseBest = obj(baseline?.best);
+
+            const compareRows = [
+              { key: 'total_return_pct', label: '总收益率', isPct: true },
+              { key: 'total_annual_pct', label: '总年化收益', isPct: true },
+              { key: 'max_drawdown_pct', label: '最大回撤', isPct: true },
+              { key: 'sharpe', label: '夏普比率', isPct: false },
+              { key: 'calmar', label: '卡玛比率', isPct: false },
+              { key: 'win_rate_pct', label: '胜率', isPct: true },
+            ];
+
+            const topTrials = arr<Record<string, unknown>>(data.top).filter(isObj).slice(0, 5);
+            const trialCols: TableColumn<Record<string, unknown>>[] = [
+              { key: 'number', label: '编号', align: 'right', render: (r) => (isNum(r.number) ? `#${int(r.number)}` : MISSING) },
+              { key: 'params', label: '参数', render: (r) => <span className="font-mono">{optimizeParamsText(r.params)}</span> },
+              { key: 'value', label: `分数（${metricLabel(primary)}）`, align: 'right', render: (r) => metricText(primary, r.value) },
+              { key: 'state', label: '状态', align: 'center', render: (r) => <Badge label={String(r.state || MISSING)} tone={String(r.state).toLowerCase() === 'complete' ? 'good' : 'idle'} /> },
+            ];
+
+            return (
+              <div className="space-y-4 pt-2 border-t border-border">
+                <KpiGrid
+                  items={[
+                    { label: '最优 k', value: isNum(bestK) ? formatK(bestK) : MISSING, sub: 'best_k' },
+                    { label: '最优止损', value: isNum(bestStop) ? `${formatK(bestStop)}%` : MISSING, sub: 'stop_loss' },
+                    { label: '样本内主指标', value: isNum(best.value) ? metricText(primary, best.value) : MISSING, sub: metricLabel(primary), tone: isNum(best.value) ? ((best.value as number) > 0 ? 'up' : 'down') : '' },
+                    { label: '样本外主指标', value: isNum(oosVal) ? metricText(primary, oosVal) : MISSING, sub: `oos_${primary}`, tone: isNum(oosVal) ? (oosVal > 0 ? 'up' : 'down') : '' },
+                    { label: '样本外为正', value: summary.best_is_oos_positive == null ? MISSING : summary.best_is_oos_positive ? '是' : '否' },
+                    { label: '最优参数格距', value: isNum(best.gap_pct) ? pct(best.gap_pct, 2) : MISSING },
+                  ]}
+                />
+                {fallback && <InlineNotice tone="warn"><b>回退说明（fallback_reason）：</b>{fallback}</InlineNotice>}
+
+                <div className="rounded-[8px] border border-border bg-surface-2/30 p-3">
+                  <h4 className="mb-2 text-xs font-semibold text-ink">样本内 vs 样本外指标对照</h4>
+                  <DataTable
+                    columns={[
+                      { key: 'label', label: '指标' },
+                      { key: 'in_val', label: '样本内', align: 'right' },
+                      { key: 'oos_val', label: '样本外', align: 'right' },
+                    ]}
+                    rows={compareRows.map((cr) => {
+                      const iv = firstNum(inMetrics, [cr.key]);
+                      const ov = firstNum(oosMetrics, [cr.key]);
+                      return {
+                        label: cr.label,
+                        in_val: iv == null ? MISSING : cr.isPct ? pct(iv, 2) : num(iv, 2),
+                        oos_val: ov == null ? MISSING : cr.isPct ? pct(ov, 2) : num(ov, 2),
+                      };
+                    })}
+                    density="compact"
+                  />
+                </div>
+
+                <details className="rounded-[8px] border border-border bg-surface-2/40 p-3 space-y-4">
+                  <summary className="cursor-pointer text-xs font-semibold text-ink-2">
+                    展开搜索详情（搜索统计 · 与网格穷举对照 · 前 5 个 trial）
+                  </summary>
+                  <div className="mt-3 space-y-4">
+                    <KvList
+                      source={{
+                        '请求 / 实际评估': `${isNum(search.requested) ? int(search.requested) : MISSING} / ${isNum(search.evaluated) ? int(search.evaluated) : MISSING} 次`,
+                        离散网格点数: isNum(search.grid_points) ? `${int(search.grid_points)} 个组合` : MISSING,
+                        搜索耗时: formatDurationMs(firstNum(search, ['duration_ms'])),
+                        ...(baseline
+                          ? {
+                              穷举最优参数: optimizeParamsText(baseBest.params),
+                              是否命中同一最优: baseline.matched_tpe_best ? '是' : '否',
+                            }
+                          : {}),
+                      }}
+                    />
+                    <div>
+                      <h5 className="mb-2 text-xs font-semibold text-ink">前 5 个 trial</h5>
+                      <DataTable columns={trialCols} rows={topTrials} density="compact" empty={<StateEmpty title="没有可展示的 trial" />} />
+                    </div>
+                  </div>
+                </details>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div id="bt-root" className="space-y-4">
       {!embedded && optionsCodes.length > 0 && (
@@ -753,45 +1234,52 @@ export function BacktestWorkspace({
       <SectionCard
         id="bt-shell"
         title={
-          <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="回测方式切换">
-            {[
-              { id: 'single', label: '① 单次回测 & 绩效报告', icon: Play },
-              { id: 'plateau', label: '② 滚动参数高原', icon: Sliders },
-              { id: 'optimize', label: '③ 参数搜索（TPE）', icon: Search },
-            ].map((t) => {
-              const Icon = t.icon;
-              const active = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    setActiveTab(t.id as 'single' | 'plateau' | 'optimize');
-                    store.save('active-tab', t.id);
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    active ? 'bg-accent text-white' : 'bg-surface-2 text-ink-2 hover:text-ink'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
+          embedded ? (
+            <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+              <Play className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              <span>① 单次回测 & 绩效报告</span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="回测方式切换">
+              {[
+                { id: 'single', label: '① 单次回测 & 绩效报告', icon: Play },
+                { id: 'plateau', label: '② 滚动参数高原', icon: Sliders },
+                { id: 'optimize', label: '③ 参数搜索（TPE）', icon: Search },
+              ].map((t) => {
+                const Icon = t.icon;
+                const active = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setActiveTab(t.id as 'single' | 'plateau' | 'optimize');
+                      store.save('active-tab', t.id);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      active ? 'bg-accent text-white' : 'bg-surface-2 text-ink-2 hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+          )
         }
         subtitle={
-          activeTab === 'single'
+          embedded || activeTab === 'single'
             ? '使用上方账户费用、标的代码与区间上下限，跑一次 5 分钟撮合回测（单网格 · 每次 1 手 · 自动底仓）。'
             : activeTab === 'plateau'
               ? '滚动窗口：样本内选参、样本外验证，最后锁定稳健 k 与止损做最终盲测。'
               : '样本内用 TPE 寻找最优 k × 止损，再到样本外独立验证外推表现。'
         }
       >
-        {/* Tab 1: Single Backtest */}
-        {activeTab === 'single' && (
+        {/* Single Backtest */}
+        {(embedded || activeTab === 'single') && (
           <div className="space-y-5">
             <form
               id="bt-run-form"
@@ -1162,7 +1650,11 @@ export function BacktestWorkspace({
                       </div>
                     ) : !reportState.loading && !reportState.error ? (
                       <p className="text-xs text-ink-3">
-                        默认 auto：优先 quantstats，未安装或生成失败时自动回退内置（自包含）引擎；切换引擎不会自动生成，需点击「生成绩效报告」。
+                        默认内置（自包含）引擎（零依赖，适合 2C2G 生产）
+                        {quantstatsEnabled
+                          ? '；选 auto / quantstats 时优先 quantstats，未安装或生成失败时自动回退内置'
+                          : '；当前后端已禁用 quantstats，选 auto / quantstats 也会自动回退内置'}
+                        。切换引擎不会自动生成，需点击「生成绩效报告」。
                       </p>
                     ) : null}
                   </div>
@@ -1172,462 +1664,50 @@ export function BacktestWorkspace({
           </div>
         )}
 
-        {/* Tab 2: Plateau */}
-        {activeTab === 'plateau' && (
-          <div className="space-y-5">
-            <form
-              id="bt-plateau-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (plateauState.loading) return;
-                const payload = buildPlateauPayload();
-                const msg = validatePlateau(payload);
-                if (msg) {
-                  toast(msg, 'warn');
-                  return;
-                }
-                runPlateau(payload);
-              }}
-              className="space-y-3"
-              noValidate
-            >
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 items-end">
-                <div>
-                  <label htmlFor="bt-k-start" className={labelCls}>k 起点</label>
-                  <input id="bt-k-start" type="number" min="0.05" max="5" step="0.05" value={pKStart} onChange={(e) => { setPKStart(e.target.value); store.save('bt-k-start', e.target.value); }} className={inputCls} />
-                </div>
-                <div>
-                  <label htmlFor="bt-k-end" className={labelCls}>k 终点</label>
-                  <input id="bt-k-end" type="number" min="0.1" max="5" step="0.05" value={pKEnd} onChange={(e) => { setPKEnd(e.target.value); store.save('bt-k-end', e.target.value); }} className={inputCls} />
-                </div>
-                <div>
-                  <label htmlFor="bt-k-step" className={labelCls}>k 步长</label>
-                  <input id="bt-k-step" type="number" min="0.01" max="0.5" step="0.01" value={pKStep} onChange={(e) => { setPKStep(e.target.value); store.save('bt-k-step', e.target.value); }} className={inputCls} />
-                </div>
-                <div>
-                  <label htmlFor="bt-primary" className={labelCls}>主指标</label>
-                  <select id="bt-primary" value={pPrimary} onChange={(e) => { setPPrimary(e.target.value); store.save('bt-primary', e.target.value); }} className={inputCls}>
-                    {METRIC_OPTIONS.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="bt-plateau-sampler" className={labelCls}>扫描方式</label>
-                  <select id="bt-plateau-sampler" value={pSampler} onChange={(e) => { setPSampler(e.target.value); store.save('bt-plateau-sampler', e.target.value); }} className={inputCls}>
-                    <option value="grid">穷举（热力图完整）</option>
-                    <option value="tpe">贝叶斯采样（更快）</option>
-                  </select>
-                </div>
-                <div className="flex items-end">
-                  <button
-                    id="bt-plateau-submit"
-                    type="submit"
-                    disabled={plateauState.loading}
-                    className="h-8 w-full rounded-control bg-accent px-4 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
-                  >
-                    {plateauState.loading ? '扫描中…' : '运行参数高原'}
-                  </button>
-                </div>
-              </div>
-
-              <details className="rounded-[8px] border border-border bg-surface-2/50 px-3 py-2 text-xs">
-                <summary className="cursor-pointer font-medium text-ink-2 select-none">高级参数（止损列表 / TPE 预算 / 滚动窗口 / 涨跌停）</summary>
-                <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-                  <div>
-                    <label htmlFor="bt-stops" className={labelCls}>止损列表（逗号分隔）</label>
-                    <input id="bt-stops" type="text" value={pStops} onChange={(e) => { setPStops(e.target.value); store.save('bt-stops', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-plateau-trials" className={labelCls}>TPE 搜索预算 n_trials</label>
-                    <input id="bt-plateau-trials" type="number" min="1" max="500" step="1" value={pTrials} onChange={(e) => { setPTrials(e.target.value); store.save('bt-plateau-trials', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-plateau-seed" className={labelCls}>随机种子 seed</label>
-                    <input id="bt-plateau-seed" type="number" min="0" step="1" value={pSeed} onChange={(e) => { setPSeed(e.target.value); store.save('bt-plateau-seed', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-plateau-startup" className={labelCls}>启动随机试验 startup_trials</label>
-                    <input id="bt-plateau-startup" type="number" min="1" max="200" step="1" value={pStartup} onChange={(e) => { setPStartup(e.target.value); store.save('bt-plateau-startup', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-window" className={labelCls}>窗口天数</label>
-                    <input id="bt-window" type="number" min="20" max="1000" step="1" value={pWindow} onChange={(e) => { setPWindow(e.target.value); store.save('bt-window', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-in-ratio" className={labelCls}>样本内比例（0–1）</label>
-                    <input id="bt-in-ratio" type="number" min="0.3" max="0.95" step="0.05" value={pInRatio} onChange={(e) => { setPInRatio(e.target.value); store.save('bt-in-ratio', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-blind" className={labelCls}>最终盲测天数</label>
-                    <input id="bt-blind" type="number" min="0" max="1000" step="1" value={pBlind} onChange={(e) => { setPBlind(e.target.value); store.save('bt-blind', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-min-oos" className={labelCls}>最小样本外天数</label>
-                    <input id="bt-min-oos" type="number" min="0" max="2000" step="1" value={pMinOos} onChange={(e) => { setPMinOos(e.target.value); store.save('bt-min-oos', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-plateau-price-limit" className={labelCls}>涨跌停阈值（%，留空自动）</label>
-                    <input id="bt-plateau-price-limit" type="number" min="0" max="50" step="1" placeholder="自动" value={pPriceLimit} onChange={(e) => { setPPriceLimit(e.target.value); store.save('bt-plateau-price-limit', e.target.value); }} className={inputCls} />
-                  </div>
-                  {renderReanchorFields('bt-plateau-reanchor')}
-                </div>
-              </details>
-            </form>
-
-            {plateauState.loading && <StateLoading mode="cards" text="正在按窗口扫描 k × 止损…5 分钟数据较长，可能需要数分钟。" />}
-            {Boolean(plateauState.error) && (
-              <StateError
-                error={plateauState.error}
-                title="参数高原计算失败"
-                hint="5 分钟历史不足或缓存缺少该标的；请先离线补充缓存，页面不会自动下载。"
-                onRetry={() => plateauState.payload && runPlateau(plateauState.payload)}
-              />
-            )}
-
-            {plateauState.data && (() => {
-              const data = plateauState.data;
-              const kValues = arr<number>(data.k_values).filter(isNum);
-              const stopLosses = arr<number>(data.stop_losses).filter(isNum);
-              const cells = arr<Record<string, unknown>>(data.cells).filter(isObj);
-              const locked = obj(data.locked);
-              const lockedK = firstNum(locked, ['k', 'best_k']);
-              const lockedStop = firstNum(locked, ['stop_loss', 'stop_loss_pct', 'best_stop_loss']);
-              const summary = obj(data.summary);
-              const config = obj(data.config);
-              const blind = obj(locked.blind);
-              const blindMetrics = obj(blind.metrics);
-              const primaryMetric = String(firstValue(summary, ['primary_metric']) || firstValue(config, ['primary_metric']) || 'realized_annual_pct');
-              const samplerUsed = String(firstValue(summary, ['sampler']) || firstValue(config, ['sampler']) || 'grid').toLowerCase();
-              const isTpe = samplerUsed === 'tpe';
-              const cellsTotal = firstNum(summary, ['cells_total']);
-              const cellsEvaluated = firstNum(summary, ['cells_evaluated']);
-              const trialsEvaluated = firstNum(summary, ['trials_evaluated']);
-              const speedup = firstNum(summary, ['speedup_vs_grid']);
-              const foldCount = firstNum(summary, ['fold_count']);
-              const gridEvals = isNum(cellsTotal) && isNum(foldCount) ? cellsTotal * foldCount : null;
-
-              const cellMap = new Map<string, Record<string, unknown>>();
-              cells.forEach((c) => {
-                const k = firstNum(c, ['k', 'k_value']);
-                const st = firstNum(c, ['stop_loss', 'stop_loss_pct']);
-                if (k != null && st != null) cellMap.set(`${k}|${st}`, c);
-              });
-              const highlightXi = lockedK != null ? kValues.findIndex((k) => Math.abs(k - lockedK) < 1e-9) : -1;
-              const highlightYi = lockedStop != null ? stopLosses.findIndex((s) => Math.abs(s - lockedStop) < 1e-9) : -1;
-
-              const folds = arr<Record<string, unknown>>(data.folds).filter(isObj);
-              const hasSearchCol = folds.some((r) => isObj(r.search));
-              const foldCols: TableColumn<Record<string, unknown>>[] = [
-                { key: 'is', label: '样本内区间', render: (r) => `${String(r.in_sample_start || MISSING)} ~ ${String(r.in_sample_end || MISSING)}` },
-                { key: 'oos', label: '样本外区间', render: (r) => `${String(r.oos_start || MISSING)} ~ ${String(r.oos_end || MISSING)}` },
-                { key: 'oos_days', label: 'OOS 天数', align: 'right', render: (r) => int(r.oos_days) },
-                { key: 'selected_k', label: '选中 k', align: 'right', render: (r) => formatK(firstNum(r, ['selected_k', 'k'])) },
-                { key: 'selected_stop', label: '选中止损', align: 'right', render: (r) => (isNum(r.selected_stop_loss) ? `${formatK(r.selected_stop_loss)}%` : MISSING) },
-                { key: 'in_m', label: `样本内 ${metricLabel(primaryMetric)}`, align: 'right', render: (r) => metricText(primaryMetric, firstNum(obj(r.in_sample_metrics), [primaryMetric])) },
-                {
-                  key: 'oos_m',
-                  label: `样本外 ${metricLabel(primaryMetric)}`,
-                  align: 'right',
-                  render: (r) => {
-                    const v = firstNum(obj(r.oos_metrics), [primaryMetric]);
-                    if (v == null) return MISSING;
-                    return <b className={v > 0 ? 'text-up' : v < 0 ? 'text-down' : ''}>{metricText(primaryMetric, v)}</b>;
-                  },
-                },
-                ...(hasSearchCol
-                  ? [
-                      {
-                        key: 'search',
-                        label: '本次选参搜索',
-                        align: 'center' as const,
-                        render: (r: Record<string, unknown>) => {
-                          const s = obj(r.search);
-                          if (!Object.keys(s).length) return <span className="text-ink-3">穷举</span>;
-                          const st = String(s.strategy || '').toLowerCase() === 'grid' ? '穷举' : 'TPE';
-                          const lbl = `${st} ${isNum(s.evaluated) ? int(s.evaluated) : MISSING}/${isNum(s.grid_points) ? int(s.grid_points) : MISSING}`;
-                          const tip = s.fallback_reason ? `${lbl}；回退原因：${String(s.fallback_reason)}` : lbl;
-                          return <span title={tip}>{lbl}</span>;
-                        },
-                      },
-                    ]
-                  : []),
-              ];
-
-              const blindPrimary = firstNum(blindMetrics, [primaryMetric]);
-
-              return (
-                <div className="space-y-4 pt-2 border-t border-border">
-                  <KpiGrid
-                    items={[
-                      { label: '锁定 k', value: isNum(lockedK) ? formatK(lockedK) : MISSING, sub: 'locked_k' },
-                      { label: '锁定止损', value: isNum(lockedStop) ? `${formatK(lockedStop)}%` : MISSING, sub: 'stop_loss' },
-                      { label: '盲测主指标', value: isNum(blindPrimary) ? metricText(primaryMetric, blindPrimary) : MISSING, sub: metricLabel(primaryMetric), tone: isNum(blindPrimary) ? (blindPrimary > 0 ? 'up' : blindPrimary < 0 ? 'down' : '') : '' },
-                      { label: '盲测总收益', value: isNum(blindMetrics.total_return_pct) ? pct(blindMetrics.total_return_pct, 2) : MISSING, tone: isNum(blindMetrics.total_return_pct) ? ((blindMetrics.total_return_pct as number) > 0 ? 'up' : (blindMetrics.total_return_pct as number) < 0 ? 'down' : '') : '' },
-                      { label: '盲测最大回撤', value: isNum(blindMetrics.max_drawdown_pct) ? pct(Math.abs(blindMetrics.max_drawdown_pct as number), 2) : MISSING },
-                      { label: '样本外为正比例', value: isNum(summary.positive_oos_ratio) ? pct((summary.positive_oos_ratio as number) * 100, 1) : MISSING, tone: isNum(summary.positive_oos_ratio) ? ((summary.positive_oos_ratio as number) >= 0.5 ? 'up' : 'down') : '' },
-                    ]}
-                  />
-
-                  <div className="rounded-[8px] border border-border bg-surface-2/30 p-3 space-y-2">
-                    <h4 className="text-xs font-semibold text-ink">参数高原热力图（plateau_score）</h4>
-                    <MatrixHeatmapChart
-                      xLabels={kValues.map((k) => 'k ' + formatK(k))}
-                      yLabels={stopLosses.map((s) => '止损 ' + formatK(s) + '%')}
-                      getValue={(xi, yi) => {
-                        const c = cellMap.get(`${kValues[xi]}|${stopLosses[yi]}`);
-                        return c && isNum(c.plateau_score) ? (c.plateau_score as number) : null;
-                      }}
-                      valueFormat={(v) => (isNum(v) ? v.toFixed(1) : MISSING)}
-                      xTitle="k（× ATR%）"
-                      yTitle="破网止损 %"
-                      highlightCell={highlightXi >= 0 && highlightYi >= 0 ? { xi: highlightXi, yi: highlightYi } : null}
-                      height={340}
-                    />
-                    {isTpe && (
-                      <p className="text-xs font-medium text-warn">
-                        TPE 只回测被采样组合，热力图可能不完整；需要完整热力图请用穷举。
-                      </p>
-                    )}
-                  </div>
-
-                  <details className="rounded-[8px] border border-border bg-surface-2/40 p-3 space-y-4">
-                    <summary className="cursor-pointer text-xs font-semibold text-ink-2">
-                      展开高原详情（搜索统计 · 窗口明细 folds · 数据快照）
-                    </summary>
-                    <div className="mt-3 space-y-4">
-                      <div>
-                        <h5 className="mb-2 text-xs font-semibold text-ink">搜索统计</h5>
-                        <KvList
-                          source={{
-                            扫描方式: isTpe ? '贝叶斯采样（TPE，更快，热力图稀疏）' : '穷举（grid，热力图完整）',
-                            'n_trials（仅 TPE 生效）': isNum(firstNum(summary, ['n_trials']) ?? firstNum(config, ['n_trials'])) ? `${int(firstNum(summary, ['n_trials']) ?? firstNum(config, ['n_trials']))} 次` : MISSING,
-                            '离散网格点数（k × 止损）': isNum(cellsTotal) ? `${int(cellsTotal)} 个组合` : MISSING,
-                            实际评估次数: isTpe ? (isNum(trialsEvaluated) ? `${int(trialsEvaluated)} 次` : MISSING) : (isNum(gridEvals) ? `${int(gridEvals)} 次（全部穷举）` : MISSING),
-                            '全网格评估量（窗口 × 网格点数）': isNum(gridEvals) ? `${int(gridEvals)} 次` : MISSING,
-                            '加速比（相对全网格）': isTpe && isNum(speedup) ? `${num(speedup, 1)}×` : MISSING,
-                            热力图覆盖: isNum(cellsEvaluated) && isNum(cellsTotal) ? `${int(cellsEvaluated)} / ${int(cellsTotal)} 个组合` : MISSING,
-                          }}
-                        />
-                      </div>
-                      <div>
-                        <h5 className="mb-2 text-xs font-semibold text-ink">窗口明细（folds）</h5>
-                        <DataTable columns={foldCols} rows={folds} density="compact" empty={<StateEmpty title="没有窗口明细" />} />
-                      </div>
-                    </div>
-                  </details>
-                </div>
-              );
-            })()}
-          </div>
-        )}
-
-        {/* Tab 3: Optimize (TPE) */}
-        {activeTab === 'optimize' && (
-          <div className="space-y-5">
-            <form
-              id="bt-optimize-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (optimizeState.loading) return;
-                const payload = buildOptimizePayload();
-                const msg = validateOptimize(payload);
-                if (msg) {
-                  toast(msg, 'warn');
-                  return;
-                }
-                runOptimize(payload);
-              }}
-              className="space-y-3"
-              noValidate
-            >
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 items-end">
-                <div>
-                  <label htmlFor="bt-opt-k-start" className={labelCls}>k 起点</label>
-                  <input id="bt-opt-k-start" type="number" min="0.05" max="5" step="0.05" value={oKStart} onChange={(e) => { setOKStart(e.target.value); store.save('bt-opt-k-start', e.target.value); }} className={inputCls} />
-                </div>
-                <div>
-                  <label htmlFor="bt-opt-k-end" className={labelCls}>k 终点</label>
-                  <input id="bt-opt-k-end" type="number" min="0.1" max="5" step="0.05" value={oKEnd} onChange={(e) => { setOKEnd(e.target.value); store.save('bt-opt-k-end', e.target.value); }} className={inputCls} />
-                </div>
-                <div>
-                  <label htmlFor="bt-opt-k-step" className={labelCls}>k 步长</label>
-                  <input id="bt-opt-k-step" type="number" min="0.01" max="0.5" step="0.01" value={oKStep} onChange={(e) => { setOKStep(e.target.value); store.save('bt-opt-k-step', e.target.value); }} className={inputCls} />
-                </div>
-                <div>
-                  <label htmlFor="bt-opt-primary" className={labelCls}>主指标</label>
-                  <select id="bt-opt-primary" value={oPrimary} onChange={(e) => { setOPrimary(e.target.value); store.save('bt-opt-primary', e.target.value); }} className={inputCls}>
-                    {METRIC_OPTIONS.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="bt-opt-sampler" className={labelCls}>采样器</label>
-                  <select id="bt-opt-sampler" value={oSampler} onChange={(e) => { setOSampler(e.target.value); store.save('bt-opt-sampler', e.target.value); }} className={inputCls}>
-                    <option value="tpe">TPE（贝叶斯）</option>
-                    <option value="grid">网格穷举（确定性）</option>
-                  </select>
-                </div>
-                <div className="flex items-end">
-                  <button
-                    id="bt-optimize-submit"
-                    type="submit"
-                    disabled={optimizeState.loading}
-                    className="h-8 w-full rounded-control bg-accent px-4 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
-                  >
-                    {optimizeState.loading ? '搜索中…' : '运行参数搜索'}
-                  </button>
-                </div>
-              </div>
-
-              <details className="rounded-[8px] border border-border bg-surface-2/50 px-3 py-2 text-xs">
-                <summary className="cursor-pointer font-medium text-ink-2 select-none">高级参数（止损列表 / 搜索预算 / 样本切分 / 涨跌停）</summary>
-                <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 items-end">
-                  <div>
-                    <label htmlFor="bt-opt-stops" className={labelCls}>止损列表（逗号分隔）</label>
-                    <input id="bt-opt-stops" type="text" value={oStops} onChange={(e) => { setOStops(e.target.value); store.save('bt-opt-stops', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-opt-in-ratio" className={labelCls}>样本内比例（0–1）</label>
-                    <input id="bt-opt-in-ratio" type="number" min="0.3" max="0.95" step="0.05" value={oInRatio} onChange={(e) => { setOInRatio(e.target.value); store.save('bt-opt-in-ratio', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-opt-min-oos" className={labelCls}>最小样本外天数</label>
-                    <input id="bt-opt-min-oos" type="number" min="0" max="2000" step="1" value={oMinOos} onChange={(e) => { setOMinOos(e.target.value); store.save('bt-opt-min-oos', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-opt-trials" className={labelCls}>搜索预算 n_trials</label>
-                    <input id="bt-opt-trials" type="number" min="1" max="500" step="1" value={oTrials} onChange={(e) => { setOTrials(e.target.value); store.save('bt-opt-trials', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-opt-seed" className={labelCls}>随机种子 seed</label>
-                    <input id="bt-opt-seed" type="number" min="0" step="1" value={oSeed} onChange={(e) => { setOSeed(e.target.value); store.save('bt-opt-seed', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-opt-startup" className={labelCls}>启动随机试验 startup_trials</label>
-                    <input id="bt-opt-startup" type="number" min="1" max="200" step="1" value={oStartup} onChange={(e) => { setOStartup(e.target.value); store.save('bt-opt-startup', e.target.value); }} className={inputCls} />
-                  </div>
-                  <div>
-                    <label htmlFor="bt-opt-price-limit" className={labelCls}>涨跌停阈值（%，留空自动）</label>
-                    <input id="bt-opt-price-limit" type="number" min="0" max="50" step="1" placeholder="自动" value={oPriceLimit} onChange={(e) => { setOPriceLimit(e.target.value); store.save('bt-opt-price-limit', e.target.value); }} className={inputCls} />
-                  </div>
-                  <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-control border border-border bg-surface px-2.5 text-xs text-ink">
-                    <input id="bt-opt-compare" type="checkbox" checked={oCompare} onChange={(e) => { setOCompare(e.target.checked); store.saveChecked('bt-opt-compare', e.target.checked); }} />
-                    <span>同时跑网格穷举对照</span>
-                  </label>
-                  {renderReanchorFields('bt-opt-reanchor')}
-                </div>
-              </details>
-              <p className="text-[11px] text-ink-3">
-                TPE 会在样本内反复跑回测，预算越大越慢（后端超时上限约 15 分钟）；未安装 optuna 时自动退化为网格穷举，fallback_reason 会说明原因。历史表现不代表未来收益。
-              </p>
-            </form>
-
-            {optimizeState.loading && <StateLoading mode="cards" text="正在样本内搜索 k × 止损并做样本外验证…TPE 会重复跑回测，可能需要数分钟。" />}
-            {Boolean(optimizeState.error) && (
-              <StateError
-                error={optimizeState.error}
-                title="参数搜索失败"
-                hint="若提示样本内/样本外天数不足，请扩大 5 分钟历史或调整样本内比例；optuna 未安装时后端会自动退化为网格穷举。"
-                onRetry={() => optimizeState.payload && runOptimize(optimizeState.payload)}
-              />
-            )}
-
-            {optimizeState.data && (() => {
-              const data = optimizeState.data;
-              const search = obj(data.search);
-              const summary = obj(data.summary);
-              const best = obj(data.best);
-              const bestParams = obj(best.params);
-              const primary = String(firstValue(summary, ['primary_metric']) || oPrimary || 'realized_annual_pct');
-              const fallback = search.fallback_reason ? String(search.fallback_reason) : '';
-              const bestK = firstNum(bestParams, ['k', 'k_value']);
-              const bestStop = firstNum(bestParams, ['stop_loss', 'stop_loss_pct']);
-              const oosMetrics = obj(best.oos_metrics);
-              const inMetrics = obj(best.in_sample_metrics);
-              const oosVal = firstNum(oosMetrics, [primary]);
-              const baseline = isObj(data.baseline_grid) ? data.baseline_grid : null;
-              const baseBest = obj(baseline?.best);
-
-              const compareRows = [
-                { key: 'total_return_pct', label: '总收益率', isPct: true },
-                { key: 'total_annual_pct', label: '总年化收益', isPct: true },
-                { key: 'max_drawdown_pct', label: '最大回撤', isPct: true },
-                { key: 'sharpe', label: '夏普比率', isPct: false },
-                { key: 'calmar', label: '卡玛比率', isPct: false },
-                { key: 'win_rate_pct', label: '胜率', isPct: true },
-              ];
-
-              const topTrials = arr<Record<string, unknown>>(data.top).filter(isObj).slice(0, 5);
-              const trialCols: TableColumn<Record<string, unknown>>[] = [
-                { key: 'number', label: '编号', align: 'right', render: (r) => (isNum(r.number) ? `#${int(r.number)}` : MISSING) },
-                { key: 'params', label: '参数', render: (r) => <span className="font-mono">{optimizeParamsText(r.params)}</span> },
-                { key: 'value', label: `分数（${metricLabel(primary)}）`, align: 'right', render: (r) => metricText(primary, r.value) },
-                { key: 'state', label: '状态', align: 'center', render: (r) => <Badge label={String(r.state || MISSING)} tone={String(r.state).toLowerCase() === 'complete' ? 'good' : 'idle'} /> },
-              ];
-
-              return (
-                <div className="space-y-4 pt-2 border-t border-border">
-                  <KpiGrid
-                    items={[
-                      { label: '最优 k', value: isNum(bestK) ? formatK(bestK) : MISSING, sub: 'best_k' },
-                      { label: '最优止损', value: isNum(bestStop) ? `${formatK(bestStop)}%` : MISSING, sub: 'stop_loss' },
-                      { label: '样本内主指标', value: isNum(best.value) ? metricText(primary, best.value) : MISSING, sub: metricLabel(primary), tone: isNum(best.value) ? ((best.value as number) > 0 ? 'up' : 'down') : '' },
-                      { label: '样本外主指标', value: isNum(oosVal) ? metricText(primary, oosVal) : MISSING, sub: `oos_${primary}`, tone: isNum(oosVal) ? (oosVal > 0 ? 'up' : 'down') : '' },
-                      { label: '样本外为正', value: summary.best_is_oos_positive == null ? MISSING : summary.best_is_oos_positive ? '是' : '否' },
-                      { label: '最优参数格距', value: isNum(best.gap_pct) ? pct(best.gap_pct, 2) : MISSING },
-                    ]}
-                  />
-                  {fallback && <InlineNotice tone="warn"><b>回退说明（fallback_reason）：</b>{fallback}</InlineNotice>}
-
-                  <div className="rounded-[8px] border border-border bg-surface-2/30 p-3">
-                    <h4 className="mb-2 text-xs font-semibold text-ink">样本内 vs 样本外指标对照</h4>
-                    <DataTable
-                      columns={[
-                        { key: 'label', label: '指标' },
-                        { key: 'in_val', label: '样本内', align: 'right' },
-                        { key: 'oos_val', label: '样本外', align: 'right' },
-                      ]}
-                      rows={compareRows.map((cr) => {
-                        const iv = firstNum(inMetrics, [cr.key]);
-                        const ov = firstNum(oosMetrics, [cr.key]);
-                        return {
-                          label: cr.label,
-                          in_val: iv == null ? MISSING : cr.isPct ? pct(iv, 2) : num(iv, 2),
-                          oos_val: ov == null ? MISSING : cr.isPct ? pct(ov, 2) : num(ov, 2),
-                        };
-                      })}
-                      density="compact"
-                    />
-                  </div>
-
-                  <details className="rounded-[8px] border border-border bg-surface-2/40 p-3 space-y-4">
-                    <summary className="cursor-pointer text-xs font-semibold text-ink-2">
-                      展开搜索详情（搜索统计 · 与网格穷举对照 · 前 5 个 trial）
-                    </summary>
-                    <div className="mt-3 space-y-4">
-                      <KvList
-                        source={{
-                          '请求 / 实际评估': `${isNum(search.requested) ? int(search.requested) : MISSING} / ${isNum(search.evaluated) ? int(search.evaluated) : MISSING} 次`,
-                          离散网格点数: isNum(search.grid_points) ? `${int(search.grid_points)} 个组合` : MISSING,
-                          搜索耗时: formatDurationMs(firstNum(search, ['duration_ms'])),
-                          ...(baseline
-                            ? {
-                                穷举最优参数: optimizeParamsText(baseBest.params),
-                                是否命中同一最优: baseline.matched_tpe_best ? '是' : '否',
-                              }
-                            : {}),
-                        }}
-                      />
-                      <div>
-                        <h5 className="mb-2 text-xs font-semibold text-ink">前 5 个 trial</h5>
-                        <DataTable columns={trialCols} rows={topTrials} density="compact" empty={<StateEmpty title="没有可展示的 trial" />} />
-                      </div>
-                    </div>
-                  </details>
-                </div>
-              );
-            })()}
-          </div>
-        )}
+        {!embedded && renderHeavyPanels()}
       </SectionCard>
+
+      {embedded && (
+        <details id="bt-advanced-verify" className="rounded-card border border-border bg-surface shadow-card">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs font-semibold text-ink select-none hover:bg-surface-2/40">
+            <span className="inline-flex items-center gap-2">
+              <Sliders className="h-3.5 w-3.5 text-ink-2" aria-hidden="true" />
+              <span>高级验证 · 滚动参数高原 & 参数搜索（TPE，重计算建议本地运行）</span>
+            </span>
+            <span className="inline-flex items-center gap-2">
+              <Badge label={!heavyEnabled ? '生产已关闭' : '默认收起'} tone={!heavyEnabled ? 'warn' : 'idle'} />
+              <ChevronDown className="h-4 w-4 text-ink-3" aria-hidden="true" />
+            </span>
+          </summary>
+          <div className="border-t border-border p-4 space-y-4">
+            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="高级验证方式切换">
+              {[
+                { id: 'plateau', label: '② 滚动参数高原', icon: Sliders },
+                { id: 'optimize', label: '③ 参数搜索（TPE）', icon: Search },
+              ].map((t) => {
+                const Icon = t.icon;
+                const active = advTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setAdvTab(t.id as 'plateau' | 'optimize')}
+                    className={`inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      active ? 'bg-accent text-white' : 'bg-surface-2 text-ink-2 hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+            {renderHeavyPanels()}
+          </div>
+        </details>
+      )}
 
       <p className="text-[11px] text-ink-3 leading-relaxed">
         {DATA_NOTE}

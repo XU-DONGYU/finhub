@@ -1,11 +1,11 @@
-# finhub 远程部署（Windows PowerShell → 云服务器）
+﻿# finhub 远程部署（Windows PowerShell → 云服务器）
 #
 # 用法（在仓库根目录 D:\dsh_project\finacial\finhub 下）：
 #   pwsh -File deploy/deploy-remote.ps1
 #   pwsh -File deploy/deploy-remote.ps1 -HostName root@139.224.231.53 -SkipSmoke
 #
 # 流程：本地打包（排除 data/.venv/缓存）→ scp → 服务器备份现有代码 →
-#       解包覆盖 → pip install --no-deps -e . → 安装 optuna（可选 TPE）→
+#       解包覆盖 → pip install --no-deps -e . →
 #       systemctl restart finhub → 运行 deploy/smoke-deploy.sh。
 # 数据目录 /srv/finhub/data 不会被打包或覆盖；回滚用备份 tar.gz（脚本会打印路径）。
 param(
@@ -49,7 +49,6 @@ tar xzf /tmp/finhub-deploy.tgz -C __REMOTE__ --no-same-owner
 echo "extract=ok"
 if [ -x .venv/bin/python ]; then
   .venv/bin/pip install -q --no-deps -e . || echo "warn: editable install 失败（仅影响元数据，可继续）"
-  .venv/bin/pip install -q optuna || echo "warn: optuna 安装失败（/optimize 将退化为网格穷举）"
 fi
 for unit in deploy/*.service deploy/*.timer; do
   [ -f "$unit" ] || continue

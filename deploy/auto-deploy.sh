@@ -258,9 +258,6 @@ log "reset ok, HEAD=$(short "$(head_sha)")"
 if [ -x "$REPO/.venv/bin/python" ]; then
   "$REPO/.venv/bin/pip" install -q --no-deps -e "$REPO" >>"$LOG" 2>&1 \
     || log "warn: editable 安装失败（不影响运行，可稍后手动处理）"
-  "$REPO/.venv/bin/python" -c 'import optuna' >/dev/null 2>&1 \
-    || "$REPO/.venv/bin/pip" install -q optuna >>"$LOG" 2>&1 \
-    || log "warn: optuna 安装失败（/optimize 将退化为网格穷举）"
 else
   log "warn: 未找到 $REPO/.venv/bin/python，跳过依赖安装"
 fi
