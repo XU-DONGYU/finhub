@@ -376,3 +376,33 @@ CREATE TABLE IF NOT EXISTS csrf_token (
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+
+-- ---------------------------------------------------------------- 实盘网格账本与每日推送审计
+CREATE TABLE IF NOT EXISTS active_grid (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    code        TEXT NOT NULL,
+    asset       TEXT NOT NULL DEFAULT 'etf' CHECK (asset IN ('etf','stock','cb','us_etf')),
+    name        TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','watch','paused','closed')),
+    lower_price REAL NOT NULL,
+    upper_price REAL NOT NULL,
+    step_pct    REAL NOT NULL,
+    base_price  REAL,
+    lot_shares  INTEGER NOT NULL DEFAULT 100,
+    avg_cost    REAL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_active_grid_status ON active_grid(status, code);
+
+CREATE TABLE IF NOT EXISTS notify_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    status     TEXT NOT NULL CHECK (status IN ('sent','skipped','failed')),
+    summary    TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notify_log_sent_unique
+    ON notify_log(kind, trade_date) WHERE status = 'sent';

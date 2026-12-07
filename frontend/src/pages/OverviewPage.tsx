@@ -1,6 +1,6 @@
 import { useCallback, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, ArrowRight } from 'lucide-react';
 import { api } from '@/lib/api';
 import { ASSETS, ASSET_ORDER } from '@/lib/constants';
@@ -9,6 +9,7 @@ import { useGlobalState } from '@/hooks/useGlobalState';
 import { Badge, StaleTag, StatusBadge } from '@/components/ui/Badge';
 import { KpiGrid, KpiItem, SectionCard, SourceFoot } from '@/components/ui/Card';
 import { StateEmpty, StateError, StateLoading } from '@/components/ui/StatePanel';
+import { MyGridsPanel } from '@/components/MyGridsPanel';
 
 export interface OverviewPageProps {
   readonly title?: string;
@@ -66,6 +67,7 @@ function pickNestedVal(source: Record<string, unknown>, keys: string[]): unknown
 
 export function OverviewPage(_props: Readonly<OverviewPageProps>) {
   const { setGlobalDates, setStaleFlag } = useGlobalState();
+  const queryClient = useQueryClient();
 
   const overviewQuery = useQuery({
     queryKey: ['overview'],
@@ -100,7 +102,9 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
   const refreshAll = useCallback(() => {
     overviewQuery.refetch();
     assetsQuery.refetch();
-  }, [overviewQuery, assetsQuery]);
+    queryClient.invalidateQueries({ queryKey: ['my-grids'] });
+    queryClient.invalidateQueries({ queryKey: ['notify-daily-preview'] });
+  }, [overviewQuery, assetsQuery, queryClient]);
 
   const ovData = obj(overviewQuery.data?.data);
   const ovMeta = obj(overviewQuery.data?.meta);
@@ -169,8 +173,8 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
     <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold tracking-tight text-ink">市场与网格研究总览</h1>
-          <p className="text-xs text-ink-3">A 股、场内 ETF、可转债及美股 ETF 网格策略核心指标与数据源监控</p>
+          <h1 className="text-lg font-bold tracking-tight text-ink">总览</h1>
+          <p className="text-xs text-ink-3">我的实盘网格体检、今日宏观水温决策与全市场数据源监控</p>
         </div>
         <button
           type="button"
@@ -182,6 +186,9 @@ export function OverviewPage(_props: Readonly<OverviewPageProps>) {
           刷新总览
         </button>
       </div>
+
+      {/* My Active Grids & Daily Decision */}
+      <MyGridsPanel />
 
       {/* Top row: Market + Screener */}
       <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">

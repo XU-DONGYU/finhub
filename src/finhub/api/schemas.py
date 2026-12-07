@@ -457,3 +457,42 @@ class PortfolioBacktestData(BaseModel):
     bars_source: dict[str, str] = Field(default_factory=dict)
     names: dict[str, str] = Field(default_factory=dict)
     generated_at: str = ""
+
+
+class ActiveGridCreateRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=16)
+    asset: Literal["etf", "stock", "cb", "us_etf"] | None = None
+    name: str = Field("", max_length=64)
+    status: Literal["active", "watch", "paused", "closed"] = "active"
+    lower_price: float = Field(..., gt=0, le=1_000_000)
+    upper_price: float = Field(..., gt=0, le=1_000_000)
+    step_pct: float = Field(..., ge=0.002, le=0.25)
+    base_price: float | None = Field(None, gt=0, le=1_000_000)
+    lot_shares: int = Field(100, ge=10, le=1_000_000)
+    avg_cost: float | None = Field(None, gt=0, le=1_000_000)
+    note: str = Field("", max_length=200)
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> "ActiveGridCreateRequest":
+        if self.upper_price <= self.lower_price:
+            raise ValueError("upper_price must be greater than lower_price")
+        return self
+
+
+class ActiveGridUpdateRequest(BaseModel):
+    code: str | None = Field(None, min_length=1, max_length=16)
+    asset: Literal["etf", "stock", "cb", "us_etf"] | None = None
+    name: str | None = Field(None, max_length=64)
+    status: Literal["active", "watch", "paused", "closed"] | None = None
+    lower_price: float | None = Field(None, gt=0, le=1_000_000)
+    upper_price: float | None = Field(None, gt=0, le=1_000_000)
+    step_pct: float | None = Field(None, ge=0.002, le=0.25)
+    base_price: float | None = Field(None, gt=0, le=1_000_000)
+    lot_shares: int | None = Field(None, ge=10, le=1_000_000)
+    avg_cost: float | None = Field(None, gt=0, le=1_000_000)
+    note: str | None = Field(None, max_length=200)
+
+
+class DailyNotifySendRequest(BaseModel):
+    force: bool = False
+    date: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")

@@ -1,0 +1,15 @@
+[Unit]
+Description=finhub daily post-close decision brief (Feishu webhook)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/srv/finhub
+EnvironmentFile=/etc/finhub/finhub.env
+Environment=PYTHONPATH=/srv/finhub/src
+ExecStart=/srv/finhub/.venv/bin/python -m finhub.cli daily-notify
+TimeoutStartSec=3min
+MemoryMax=256M
+Nice=10
