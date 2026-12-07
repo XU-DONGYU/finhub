@@ -7,6 +7,7 @@ from ...db.connection import Database
 from ...db.repositories import Repos
 from ...services import market as market_service
 from ...services import ops as ops_service
+from ...services import regime as regime_service
 from ..deps import get_db, get_repos
 from ..helpers import envelope
 
@@ -31,3 +32,9 @@ def market_compare(
 ) -> Response:
     payload_bytes = market_service.compare_market_json_bytes(repos, start=start, end=end)
     return Response(content=payload_bytes, media_type="application/json")
+
+
+@router.get("/market/regime")
+def market_regime(repos: Repos = Depends(get_repos)) -> dict:
+    data = regime_service.market_regime(repos)
+    return envelope(data, as_of=data.get("as_of"))

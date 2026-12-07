@@ -34,6 +34,7 @@ _FIELD_LABELS: dict[str, str] = {
     "page": "页码",
     "page_size": "每页数量",
     "min_score": "最低评分",
+    "waterline": "价格水位筛选",
     "capital": "资金",
     # fee（backtest5m，百分比）与 fee_pct（grid，百分比）语义相近但属于不同接口；
     # 用接口限定词区分，避免用户在两套页面之间看到同一个「手续费率」而无法定位。

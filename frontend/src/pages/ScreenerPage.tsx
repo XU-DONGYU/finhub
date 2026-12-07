@@ -29,8 +29,10 @@ import { SectionCard, SourceFoot } from '@/components/ui/Card';
 import { DataTable, TableColumn } from '@/components/ui/DataTable';
 import { Drawer } from '@/components/ui/Drawer';
 import { Pager } from '@/components/ui/Pager';
+import { RegimeBanner } from '@/components/ui/RegimeBanner';
 import { StateEmpty, StateError, StateLoading } from '@/components/ui/StatePanel';
 import { PriceChannelChart } from '@/components/charts/PriceChannelChart';
+import { isRegimeApplicableAsset, MarketRegimeData } from '@/lib/regimeAdjust';
 
 export interface ScreenerPageProps {
   readonly title?: string;
@@ -159,6 +161,7 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
   const [pageSize, setPageSize] = useState<number>(() => ([25, 50, 100].includes(savedSize) ? savedSize : 50));
   const [density, setDensity] = useState<'compact' | 'standard'>(() => (store.text('sc-density', 'compact') === 'standard' ? 'standard' : 'compact'));
   const [colGroup, setColGroup] = useState<ColGroup>('decision');
+  const [waterline, setWaterline] = useState<'low' | 'not_high' | null>(null);
   const [drawerCode, setDrawerCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -169,14 +172,24 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  const regimeQuery = useQuery({
+    queryKey: ['market', 'regime'],
+    queryFn: ({ signal }) => api.marketRegime({ signal }),
+    staleTime: 300_000,
+  });
+
   const assetsQuery = useQuery({
     queryKey: ['screener', 'assets'],
     queryFn: ({ signal }) => api.screenerAssets({ signal }),
     staleTime: 30_000,
   });
 
+  const regimeData = (isObj(regimeQuery.data?.data) ? regimeQuery.data?.data : null) as MarketRegimeData | null;
+  const regimeApplicable = isRegimeApplicableAsset(asset);
+  const activeWaterline = regimeApplicable ? waterline : null;
+
   const itemsQuery = useQuery({
-    queryKey: ['screener', 'items', asset, onlyPass, q.trim(), minScore, sort, order, page, pageSize],
+    queryKey: ['screener', 'items', asset, onlyPass, q.trim(), minScore, activeWaterline, sort, order, page, pageSize],
     queryFn: ({ signal }) =>
       api.screenerItems(
         {
@@ -184,6 +197,7 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
           only_pass: onlyPass ? 'true' : 'false',
           q: q.trim() || null,
           min_score: minScore || null,
+          waterline: activeWaterline,
           sort,
           order,
           page,
@@ -459,6 +473,9 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
     if (!ASSETS[nextAsset] || nextAsset === asset) return;
     setAsset(nextAsset);
     store.save('asset', nextAsset);
+    if (!isRegimeApplicableAsset(nextAsset)) {
+      setWaterline(null);
+    }
     setPage(1);
     setSort('score');
     setOrder('desc');
@@ -506,6 +523,14 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
   const detailChecks = arr<Record<string, unknown>>(detailData.checks || detailItem.checks);
   const detailScore = obj(detailData.score_detail || detailItem.score_detail);
 
+  const suggestedWaterline = regimeData?.screener_filter?.waterline || null;
+  const suggestedWaterlineLabel = regimeData?.screener_filter?.label || null;
+  const toggleSuggestedWaterline = () => {
+    if (!suggestedWaterline || !regimeApplicable) return;
+    setWaterline((prev) => (prev === suggestedWaterline ? null : suggestedWaterline));
+    setPage(1);
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -544,6 +569,31 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
           })}
         </div>
       </div>
+
+      {/* Market Regime Banner */}
+      <RegimeBanner
+        id="screener-regime-banner"
+        regime={regimeData}
+        loading={regimeQuery.isLoading}
+        applicable={regimeApplicable}
+        action={
+          suggestedWaterline && suggestedWaterlineLabel ? (
+            <button
+              id="sc-regime-filter-btn"
+              type="button"
+              aria-pressed={activeWaterline === suggestedWaterline}
+              onClick={toggleSuggestedWaterline}
+              className={`rounded-control border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                activeWaterline === suggestedWaterline
+                  ? 'border-accent bg-accent text-white'
+                  : 'border-border-strong bg-surface text-ink hover:bg-surface-2'
+              }`}
+            >
+              {activeWaterline === suggestedWaterline ? `已启用 · ${suggestedWaterlineLabel}` : suggestedWaterlineLabel}
+            </button>
+          ) : null
+        }
+      />
 
       {/* Filter & Display Toolbar */}
       <SectionCard bodyClassName="space-y-3">
@@ -736,6 +786,14 @@ export function ScreenerPage(_props: Readonly<ScreenerPageProps>) {
             {(ASSETS[asset] || ASSETS.stock).full} · 共 <b className="font-mono text-ink">{int(totalCount)}</b> 条
             {' · '}
             {onlyPass ? '仅看通过' : '含未通过'}
+            {activeWaterline && (
+              <>
+                {' · '}
+                <span className="text-accent font-medium">
+                  {activeWaterline === 'low' ? '低水位 ≤30%' : '排除高位 ≥70%'}
+                </span>
+              </>
+            )}
             {' · '}
             第 <span className="font-mono">{int(currentPage)}</span> 页
           </span>
