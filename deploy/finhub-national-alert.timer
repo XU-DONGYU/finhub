@@ -1,0 +1,10 @@
+[Unit]
+Description=Send finhub national team flow alert before open when triggered
+
+[Timer]
+OnCalendar=Tue..Sat 08:55
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

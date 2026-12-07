@@ -216,3 +216,88 @@ def send_webhook(url: str, digest: dict[str, Any], *, timeout: float = 10.0) -> 
     if not ok:
         log.warning("weekly notify webhook failed: status=%s", resp.status_code)
     return {"ok": ok, "status_code": resp.status_code, "length": len(text)}
+
+
+def build_feishu_card(
+    title: str,
+    markdown_text: str,
+    *,
+    template: str = "blue",
+    hub_url: str | None = None,
+) -> dict[str, Any]:
+    """构造飞书自定义机器人交互式卡片（interactive card）。"""
+    tpl = template if template in ("blue", "orange", "red", "green", "wathet") else "blue"
+    elements: list[dict[str, Any]] = [
+        {"tag": "markdown", "content": markdown_text},
+    ]
+    if hub_url and hub_url.strip():
+        elements.append({"tag": "hr"})
+        elements.append(
+            {
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": "打开 FinHub 工作台"},
+                        "type": "primary",
+                        "url": hub_url.strip(),
+                    }
+                ],
+            }
+        )
+    return {
+        "msg_type": "interactive",
+        "card": {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "template": tpl,
+            },
+            "elements": elements,
+        },
+    }
+
+
+def _response_ok(resp: Any, *, is_feishu: bool) -> bool:
+    code = int(getattr(resp, "status_code", 0) or 0)
+    if not (200 <= code < 300):
+        return False
+    if is_feishu and hasattr(resp, "json"):
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and "code" in body:
+                return int(body["code"]) == 0
+        except Exception:  # noqa: BLE001
+            pass
+    return True
+
+
+def send_markdown_webhook(
+    url: str,
+    *,
+    title: str,
+    text: str,
+    template: str = "blue",
+    hub_url: str | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """发送 Markdown 决策消息（飞书走交互卡片，其他渠道回退标准文本结构）。"""
+    if not url or not url.strip():
+        return {"ok": False, "skipped": True, "reason": "webhook url empty"}
+    target = check_webhook_url(url)
+    lower = target.lower()
+    is_feishu = "feishu.cn" in lower or "larksuite.com" in lower
+    if is_feishu:
+        payload = build_feishu_card(title, text, template=template, hub_url=hub_url)
+    else:
+        payload = _build_webhook_payload(target, f"{title}\n\n{text}")
+    resp = requests.post(target, json=payload, timeout=timeout, allow_redirects=False)
+    ok = _response_ok(resp, is_feishu=is_feishu)
+    if not ok:
+        log.warning("markdown notify webhook failed: status=%s", getattr(resp, "status_code", None))
+    return {
+        "ok": ok,
+        "status_code": getattr(resp, "status_code", None),
+        "length": len(text),
+        "channel": "feishu_card" if is_feishu else "webhook_text",
+    }

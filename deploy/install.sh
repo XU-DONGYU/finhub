@@ -35,12 +35,15 @@ echo "== 4. systemd =="
 for u in finhub.service finhub-screen.service finhub-screen.timer \
          finhub-track.service finhub-track.timer \
          finhub-dragon.service finhub-dragon.timer \
-         finhub-backup.service finhub-backup.timer; do
+         finhub-backup.service finhub-backup.timer \
+         finhub-daily-notify.service finhub-daily-notify.timer \
+         finhub-national-alert.service finhub-national-alert.timer; do
   cp "$APP_DIR/deploy/$u" "/etc/systemd/system/$u"
 done
 systemctl daemon-reload
 systemctl enable --now finhub.service finhub-screen.timer finhub-track.timer \
-  finhub-dragon.timer finhub-backup.timer
+  finhub-dragon.timer finhub-backup.timer \
+  finhub-daily-notify.timer finhub-national-alert.timer
 
 echo "== 5. nginx =="
 cp "$APP_DIR/deploy/finhub-zones.conf" /etc/nginx/conf.d/finhub-zones.conf

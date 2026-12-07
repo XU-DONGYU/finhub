@@ -1,0 +1,15 @@
+[Unit]
+Description=finhub pre-open national team flow anomaly alert (Feishu webhook)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/srv/finhub
+EnvironmentFile=/etc/finhub/finhub.env
+Environment=PYTHONPATH=/srv/finhub/src
+ExecStart=/srv/finhub/.venv/bin/python -m finhub.cli national-alert
+TimeoutStartSec=2min
+MemoryMax=256M
+Nice=10

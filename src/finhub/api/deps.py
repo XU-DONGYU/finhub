@@ -8,8 +8,9 @@ import threading
 
 from ..config import Settings, get_settings
 from ..db.connection import Database
-from ..db.repositories import (BarRepository, InstrumentRepository, MetricRepository,
-                               OpsRepository, Repos, ScreenRepository, TrackRepository)
+from ..db.repositories import (ActiveGridRepository, BarRepository, InstrumentRepository,
+                               MetricRepository, OpsRepository, Repos,
+                               ScreenRepository, TrackRepository)
 from ..sources.http import HttpClient
 from ..sources.registry import SourceRegistry, build_registry
 from ..services.cache import TTLCache
@@ -46,6 +47,7 @@ def get_repos() -> Repos:
             screen=ScreenRepository(db),
             track=TrackRepository(db),
             ops=OpsRepository(db),
+            active_grid=ActiveGridRepository(db),
         )
         _state["repos"] = repos
     return repos  # type: ignore[return-value]

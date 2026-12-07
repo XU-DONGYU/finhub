@@ -495,5 +495,17 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 | GET | `/ops/jobs` | 最近任务 |
 | POST | `/ops/jobs/{screen|track|dragon|backup|all}` | 触发后台任务（需 `X-CSRF-Token`，限频） |
 | POST | `/ops/backup` | 触发备份（同上） |
+| GET | `/ops/notify/daily/preview` | 预览每日盘后决策简报与飞书交互卡片 |
+| POST | `/ops/notify/daily/send` | 发送每日盘后简报到飞书（需 `X-CSRF-Token`，支持 `force` 去重覆盖） |
+| GET | `/ops/notify/national/preview` | 预览盘前国家队异动快讯触发状态 |
+
+## 我的实盘网格账本（`/my-grids`）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/my-grids` | 获取实盘/观察网格列表（只读本地最新日线与指标计算水位/挂单/健康度，按严重度排序） |
+| POST | `/my-grids` | 新增实盘网格（需 `X-CSRF-Token`） |
+| PATCH | `/my-grids/{id}` | 修改网格参数、备注或切换运行状态（需 `X-CSRF-Token`） |
+| DELETE | `/my-grids/{id}` | 删除网格记录（需 `X-CSRF-Token`） |
 
 写操作在 nginx 层复用 `/_kb_check` 登录门禁，应用层再校验 CSRF；两者缺一不可。
