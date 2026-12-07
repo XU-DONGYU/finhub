@@ -1,0 +1,61 @@
+name: Deploy to Production (SSH Push)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.actor == github.repository_owner &&
+      (github.event_name == 'workflow_dispatch' ||
+       (!contains(github.event.head_commit.message, '[skip ci]') &&
+        !startsWith(github.event.head_commit.message, 'chore(release):')))
+    name: SSH Push Deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger locked remote deploy and print sanitized status
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${DEPLOY_HOST}" ] || [ -z "${DEPLOY_SSH_KEY}" ] || [ -z "${DEPLOY_HOST_KEY}" ]; then
+            echo "[SKIP] Deploy secrets not configured yet."
+            exit 0
+          fi
+
+          TARGET_USER="${DEPLOY_USER:-root}"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+
+          KEY_FILE="${TMPDIR}/id_ed25519"
+          KNOWN_HOSTS="${TMPDIR}/known_hosts"
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${KEY_FILE}"
+          printf '%s\n' "${DEPLOY_HOST_KEY}" > "${KNOWN_HOSTS}"
+          chmod 600 "${KEY_FILE}" "${KNOWN_HOSTS}"
+
+          # 服务端 authorized_keys 通过 restrict,command="/srv/finhub/deploy/auto-deploy.sh --ci"
+          # 锁死只执行受控部署脚本，且仅向 stdout 返回脱敏摘要。
+          ssh -i "${KEY_FILE}" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 \
+            -o ServerAliveCountMax=3 \
+            -o UserKnownHostsFile="${KNOWN_HOSTS}" \
+            -o StrictHostKeyChecking=yes \
+            "${TARGET_USER}@${DEPLOY_HOST}"

@@ -11,6 +11,7 @@
 #   bash deploy/auto-deploy.sh --status    # 打印 HEAD / origin / 上次失败 / hold / 定时器
 #   bash deploy/auto-deploy.sh --retry     # 清除“上次失败”记录后按需部署
 #   bash deploy/auto-deploy.sh --force     # 忽略 hold、脏工作区、失败记录，强制部署
+#   bash deploy/auto-deploy.sh --ci        # CI 模式：仅向 stdout 输出脱敏摘要，明细只写本地日志
 #   bash deploy/auto-deploy.sh --self-test # 自检：故意判失败，验证回滚链路（不写失败状态）
 #
 # 暂停自动部署：systemctl stop finhub-autodeploy.timer
@@ -31,20 +32,31 @@ TS="$(date +%Y%m%d-%H%M%S)"
 MODE="deploy"
 FORCE=0
 SELF_TEST=0
+CI_MODE=0
 for arg in "$@"; do
   case "$arg" in
     --check) MODE="check" ;;
     --status) MODE="status" ;;
     --force) FORCE=1 ;;
     --retry) rm -f "$STATE" ;;
+    --ci) CI_MODE=1 ;;
     --self-test) SELF_TEST=1; FORCE=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
 mkdir -p "$LOG_DIR" || { echo "无法创建日志目录 $LOG_DIR" >&2; exit 1; }
-log() { printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"; }
+log() {
+  if [ "$CI_MODE" = 1 ]; then
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"
+  else
+    printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"
+  fi
+}
+ci_out() {
+  [ "$CI_MODE" = 1 ] && echo "$*" || true
+}
 
 cd "$REPO" || { echo "无法进入 $REPO" >&2; exit 1; }
 
@@ -52,6 +64,10 @@ cd "$REPO" || { echo "无法进入 $REPO" >&2; exit 1; }
 exec 9>"$LOCK"
 if ! flock -w 300 9; then
   log "skip: 另一个 auto-deploy 正在运行，本次退出"
+  if [ "$CI_MODE" = 1 ]; then
+    ci_out "DEPLOY_STATUS=FAILED reason=deploy_lock_timeout"
+    exit 1
+  fi
   exit 0
 fi
 
@@ -88,6 +104,12 @@ sync_units() {
   for unit in "$REPO"/deploy/*.service "$REPO"/deploy/*.timer; do
     [ -f "$unit" ] || continue
     name="$(basename "$unit")"
+    # 停用轮询定时器切换为 GitHub Actions SSH Push 后，不再重新装回 autodeploy 单元
+    if [ "$name" = "finhub-autodeploy.service" ] || [ "$name" = "finhub-autodeploy.timer" ]; then
+      if [ ! -e "/etc/systemd/system/finhub-autodeploy.timer" ]; then
+        continue
+      fi
+    fi
     if ! cmp -s "$unit" "/etc/systemd/system/$name"; then
       install -m 0644 "$unit" "/etc/systemd/system/$name" && synced="$synced $name"
     fi
@@ -121,9 +143,23 @@ if [ "$MODE" = "status" ]; then
 fi
 
 # ---- 1. 取远端最新 ----
-if ! timeout 90 git -c core.sshCommand="$SSH_CMD" fetch --quiet --prune \
-      origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"; then
+FETCH_OK=0
+FETCH_TRIES=1
+[ "$CI_MODE" = 1 ] && FETCH_TRIES=3
+for _try in $(seq 1 "$FETCH_TRIES"); do
+  if timeout 90 git -c core.sshCommand="$SSH_CMD" fetch --quiet --prune \
+        origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"; then
+    FETCH_OK=1
+    break
+  fi
+  [ "$_try" -lt "$FETCH_TRIES" ] && sleep 5
+done
+if [ "$FETCH_OK" -ne 1 ]; then
   log "skip: git fetch 失败（网络或部署密钥问题），下一轮再试"
+  if [ "$CI_MODE" = 1 ]; then
+    ci_out "DEPLOY_STATUS=FAILED reason=git_fetch_failed"
+    exit 1
+  fi
   exit 0
 fi
 
@@ -131,12 +167,14 @@ CUR="$(head_sha)"
 REM="$(remote_sha)"
 if [ -z "$REM" ]; then
   log "ERROR: 无法解析 origin/$BRANCH"
+  ci_out "DEPLOY_STATUS=FAILED reason=missing_remote_ref"
   exit 1
 fi
 
 # ---- 2. 判断是否需要部署 ----
 if [ "$CUR" = "$REM" ] && [ "$FORCE" = 0 ]; then
   [ "$MODE" = "check" ] && echo "up-to-date: $(short "$CUR") $(git log -1 --format=%s)"
+  ci_out "DEPLOY_STATUS=UP_TO_DATE commit=$(short "$CUR")"
   exit 0
 fi
 
@@ -148,25 +186,49 @@ fi
 
 if [ -e "$HOLD" ] && [ "$FORCE" = 0 ]; then
   log "skip: 存在 $HOLD（自动部署被手动暂停），删除该文件后恢复"
+  if [ "$CI_MODE" = 1 ]; then
+    ci_out "DEPLOY_STATUS=FAILED reason=held"
+    exit 1
+  fi
   exit 0
 fi
 
 if [ "$(failed_sha)" = "$REM" ] && [ "$FORCE" = 0 ]; then
   log "skip: 提交 $(short "$REM") 上次部署失败且已回滚，等新提交或 --retry"
+  if [ "$CI_MODE" = 1 ]; then
+    ci_out "DEPLOY_STATUS=FAILED reason=previously_failed"
+    exit 1
+  fi
   exit 0
 fi
 
 if [ "$FORCE" = 0 ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   log "skip: 服务器工作区有未提交修改（可能是手动部署/热修），不覆盖；需要时用 --force"
+  if [ "$CI_MODE" = 1 ]; then
+    ci_out "DEPLOY_STATUS=FAILED reason=dirty_worktree"
+    exit 1
+  fi
   exit 0
 fi
 
 BUSY=""
-for u in finhub-screen finhub-track finhub-dragon finhub-backup; do
-  if systemctl is-active --quiet "$u.service" 2>/dev/null; then BUSY="$BUSY $u"; fi
+WAIT_LOOPS=0
+[ "$CI_MODE" = 1 ] && WAIT_LOOPS=9
+for _w in $(seq 0 "$WAIT_LOOPS"); do
+  BUSY=""
+  for u in finhub-screen finhub-track finhub-dragon finhub-backup; do
+    if systemctl is-active --quiet "$u.service" 2>/dev/null; then BUSY="$BUSY $u"; fi
+  done
+  [ -z "$BUSY" ] && break
+  [ "$FORCE" = 1 ] && break
+  [ "$_w" -lt "$WAIT_LOOPS" ] && sleep 10
 done
 if [ -n "$BUSY" ] && [ "$FORCE" = 0 ]; then
   log "skip: 同步任务运行中($BUSY)，为避免打断，下一轮再部署"
+  if [ "$CI_MODE" = 1 ]; then
+    ci_out "DEPLOY_STATUS=FAILED reason=sync_job_busy"
+    exit 1
+  fi
   exit 0
 fi
 
@@ -180,6 +242,7 @@ if ! tar czf "$BK" \
       --exclude='./.pytest_cache' --exclude='./.tmpdata' --exclude='*.egg-info' \
       -C "$REPO" . 2>>"$LOG"; then
   log "ERROR: 代码备份失败，放弃本次部署（保持现状）"
+  ci_out "DEPLOY_STATUS=FAILED reason=backup_failed"
   exit 1
 fi
 log "backup=$BK ($(du -h "$BK" | cut -f1))"
@@ -187,6 +250,7 @@ log "backup=$BK ($(du -h "$BK" | cut -f1))"
 # ---- 4. 切换到目标提交 ----
 if ! git reset --hard "$REM" >>"$LOG" 2>&1; then
   log "ERROR: git reset --hard $(short "$REM") 失败，保持现状"
+  ci_out "DEPLOY_STATUS=FAILED reason=git_reset_failed"
   exit 1
 fi
 log "reset ok, HEAD=$(short "$(head_sha)")"
@@ -245,6 +309,7 @@ if [ "$FAILED" = 0 ]; then
   rm -f "$STATE"
   cleanup_backups
   log "OK 部署完成 HEAD=$(short "$(head_sha)") $(git log -1 --format=%s)"
+  ci_out "DEPLOY_STATUS=OK commit=$(short "$CUR")->$(short "$(head_sha)")"
   exit 0
 fi
 
@@ -271,4 +336,5 @@ fi
 
 printf 'last_failed=%s\nlast_failed_at=%s\n' "$REM" "$(date '+%F %T')" > "$STATE"
 log "FAIL 部署失败并已回滚；提交 $(short "$REM") 不再自动重试，等新提交或 bash deploy/auto-deploy.sh --retry"
+ci_out "DEPLOY_STATUS=FAILED reason=rolled_back_see_server_log"
 exit 1
