@@ -50,8 +50,8 @@ def _env_flag(name: str, *, default_in_prod: bool = False) -> bool:
 
 
 def is_heavy_backtest_enabled() -> bool:
-    """生产环境默认关闭参数高原与 TPE 寻优，避免 2C2G 同步重计算阻塞。"""
-    return _env_flag(ENV_HEAVY_BACKTEST_ENABLED, default_in_prod=False)
+    """默认开启在线参数高原与 TPE 寻优（由单任务锁串行保护）；设 FINHUB_HEAVY_BACKTEST_ENABLED=0 可关闭。"""
+    return _env_flag(ENV_HEAVY_BACKTEST_ENABLED, default_in_prod=True)
 
 
 def is_quantstats_enabled() -> bool:

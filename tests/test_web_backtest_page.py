@@ -219,9 +219,10 @@ def test_new_interactions_use_safe_react_and_no_external_urls():
 
 def test_page_copy_mentions_new_capabilities_without_promising_returns():
     page = _read(PAGE)
-    assert "只读本地缓存" in page
-    assert "不会在首次运行时自动联网补数" in page
-    assert "backtest5mEnsure" not in page
+    api_ts = _read(API)
+    assert "优先读取本地缓存" in page
+    assert "按需" in page and "backtest5m/ensure" in page
+    assert "api.backtest5mEnsure(" in page and "backtest5mEnsure(" in api_ts
     assert "涨跌停过滤" in page or "涨跌停阈值" in page
     assert "绩效 HTML 报告" in page or "生成绩效报告" in page
     assert "TPE" in page and "optuna" in page

@@ -291,8 +291,7 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 
 返回 `{code,bars_5m,bars_daily,start,end}`；字段名固定为 `bars_5m` / `bars_daily`，
 **不是**单数 `bars`（`bars` 仅指缓存 SQLite 的 `bars` 表）。之后 `/run` 可直接读取缓存。
-该接口**不会**被独立回测页或 CLI 自动调用；页面/`/run` 在缓存缺失时直接失败并
-列出已有缓存代码，由运维显式决定是否补数。对应地，`/run` 不会自动下载。
+该接口**不会**被 `/run` 或 CLI 隐式触发；前端工作台仅在用户点击运行且检测到缓存缺失时按需调用一次 `/backtest5m/ensure` 补齐近 3 年 5m 缓存。
 响应字段与 200/400/503 边界由 `tests/api/test_backtest5m_ensure_contract.py` 离线锁定。
 
 `ensure` 在应用进程内用 `threading.Lock`（`api/routers/backtest.py::_ENSURE_LOCK`）互斥：
@@ -331,8 +330,8 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 `/plateau` 与 `/optimize` 共用 `backtest5m/router.py::_HEAVY_BACKTEST_LOCK`：同一进程内
 同一时刻只允许 1 个重任务，重复请求返回 409，detail 为
 「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。该锁同样只在单进程内有效。
-此外，在 `APP_ENV=production`（或显式设置 `FINHUB_HEAVY_BACKTEST_ENABLED=0`）时，
-这两个接口会在入口直接返回 HTTP `403`，保护 2C2G 生产实例不被同步重计算打满；
+此外，当显式设置 `FINHUB_HEAVY_BACKTEST_ENABLED=0` 关闭重计算门禁时，
+这两个接口会在入口直接返回 HTTP `403`（默认开启并由 `_HEAVY_BACKTEST_LOCK` 串行保护）；
 可通过 `GET /backtest5m/options` 的 `data.capabilities.heavy_backtest_enabled` 探测当前状态。
 
 ### `POST /backtest5m/optimize`
