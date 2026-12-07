@@ -144,7 +144,7 @@ finhub/
 │  │  ├─ deps.py           # 依赖注入
 │  │  ├─ schemas.py        # Pydantic 契约
 │  │  └─ routers/          # overview/screener/grid/track/overlap/portfolio/ops
-│  └─ web/                 # Vite 预构建离线产物（index.html + static/assets/*，源码在 frontend/）
+│  └─ web/                 # Vite 构建输出目录（.gitignore 忽略，CI/CD 自动构建部署，源码在 frontend/）
 ├─ scripts/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → tools.ci.close_linked_issues
 │  ├─ rework_push.py       # CI 入口：HEAD_REF → tools.ci.rework_push
@@ -299,8 +299,8 @@ finhub/
 （中文 message；具体重复/权重原因由服务层返回）。`api/app.py::_FIELD_LABELS`
 新增「ETF 代码」「资金权重」「回测窗天数」「买卖价差」等标签。前端
 `#/overlap`（`OverlapPage.tsx`）新增「低重叠 ETF 组合回测」面板，并复用
-`frontend/src/components/charts/PortfolioEquityChart.tsx` 展示组合联合净值与单腿净值，构建产物提交至
-`src/finhub/web/`，仍为零外链 CDN / 零内联脚本。
+`frontend/src/components/charts/PortfolioEquityChart.tsx` 展示组合联合净值与单腿净值，由 Vite 构建输出至
+`src/finhub/web/`（`.gitignore` 忽略，本地与 CI 构建后验证），仍为零外链 CDN / 零内联脚本。
 
 回归锚点：`tests/test_portfolio_core.py`、`tests/test_portfolio_service.py`、
 `tests/test_portfolio_api.py`、`tests/test_web_assets.py::test_portfolio_backtest_ui_built_assets_and_zero_cdn`。
@@ -361,8 +361,8 @@ finhub/
 ## 7. 前端
 
 - `/hub/` 单页应用（React 18 + TypeScript + Vite + Tailwind CSS + TanStack Query + React Router），
-  源码位于 `frontend/`，预构建离线产物输出并提交至 `src/finhub/web/`（零外部 CDN、本地打包字体，
-  Python 生产与 CI 无需 Node.js）；8 个主导航 Hash 路由：`#/overview`、`#/compare`、`#/screener`、`#/grid`、
+  源码位于 `frontend/`，由 Vite 构建离线静态产物输出至 `src/finhub/web/`（`.gitignore` 忽略，不提交入库；
+  本地开发运行 `cd frontend && npm run build`，CI/CD 在 GitHub Actions Node 22 中自动构建并推送至服务器，零外部 CDN、本地打包字体，生产运行期无需 Node.js）；8 个主导航 Hash 路由：`#/overview`、`#/compare`、`#/screener`、`#/grid`、
   `#/track`、`#/overlap`、`#/ops`、`#/wiki`；`#/backtest` 作为网格分析页的
   5 分钟回测兼容入口保留（复用 `<GridPage defaultMode="5m" />`），因此共 9 条
   Hash 路由。未知路由由 `App.tsx` 回退 `#/overview`。
