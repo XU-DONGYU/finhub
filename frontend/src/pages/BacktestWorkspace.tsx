@@ -75,9 +75,9 @@ const DEFAULTS = {
   in_sample_ratio: 0.7,
   final_blind_days: 63,
   min_oos_days: 30,
-  primary_metric: 'realized_annual_pct',
+  primary_metric: 'total_annual_pct',
   optimize_min_oos_days: 30,
-  plateau_sampler: 'tpe',
+  plateau_sampler: 'auto',
   plateau_n_trials: 24,
   plateau_seed: 42,
   plateau_startup_trials: 8,
@@ -282,6 +282,39 @@ function isCacheMissingError(error: unknown): boolean {
   );
 }
 
+function isBusyConflictError(error: unknown): boolean {
+  const err = error as { status?: number; code?: string } | null;
+  return Boolean(err && (err.status === 409 || err.code === 'CONFLICT'));
+}
+
+function expectedLatestTradingDay(): string {
+  // 按北京时间（UTC+8）估算最新应收盘交易日；法定节假日由后端 15 分钟冷却兜底。
+  const now = new Date();
+  const cstMs = now.getTime() + 8 * 3600 * 1000;
+  const cst = new Date(cstMs);
+  const weekday = cst.getUTCDay(); // 0=Sun, 6=Sat
+  const hour = cst.getUTCHours();
+  const minute = cst.getUTCMinutes();
+  let deltaDays = 0;
+  if (weekday === 6) deltaDays = 1;
+  else if (weekday === 0) deltaDays = 2;
+  else if (hour < 15 || (hour === 15 && minute < 30)) deltaDays = weekday === 1 ? 3 : 1;
+  const target = new Date(cstMs - deltaDays * 86400 * 1000);
+  const y = target.getUTCFullYear();
+  const m = String(target.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(target.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function matchAdaptableMinOos(error: unknown, currentMinOos: number): number | null {
+  const msg = String((error as { message?: string })?.message || '');
+  if (!msg.includes('样本外覆盖不足') && !msg.includes('样本外只有')) return null;
+  const m = msg.match(/(?:仅|只有|实际)\s*(\d+)\s*个/);
+  const avail = m ? Number(m[1]) : NaN;
+  if (!Number.isFinite(avail) || avail < 10 || avail >= currentMinOos) return null;
+  return Math.max(10, Math.min(30, avail));
+}
+
 function parseStops(raw: string): number[] {
   return raw
     .split(/[\s,，、;；]+/)
@@ -399,7 +432,11 @@ export function BacktestWorkspace({
     error: null,
     payload: null,
   });
-  const [ensuringMsg, setEnsuringMsg] = useState<string>('');
+  const [runNotice, setRunNotice] = useState<string>('');
+  const [plateauNotice, setPlateauNotice] = useState<string>('');
+  const [optimizeNotice, setOptimizeNotice] = useState<string>('');
+  const ensureInFlightRef = useRef<Map<string, Promise<Record<string, unknown> | null>>>(new Map());
+  const incrementalCheckedAtRef = useRef<Map<string, number>>(new Map());
   const [reportState, setReportState] = useState<{
     engine: string;
     requested: string;
@@ -455,7 +492,7 @@ export function BacktestWorkspace({
     }
     if (Object.keys(defaults).length && !store.text('bt-plateau-sampler', '')) {
       const s = firstValue(pSrc, ['sampler']);
-      if (s === 'grid' || s === 'tpe') setPSampler(s);
+      if (s === 'auto' || s === 'grid' || s === 'tpe') setPSampler(s);
       const nt = firstNum(pSrc, ['n_trials']);
       if (nt != null) setPTrials(String(nt));
       const sd = firstNum(pSrc, ['seed']);
@@ -527,8 +564,12 @@ export function BacktestWorkspace({
       in_sample_ratio: Number(pInRatio),
       final_blind_days: Number(pBlind),
       min_oos_days: Number(pMinOos),
+      max_positions: Number(maxPos),
+      slippage_pct: Number(slippage),
       price_limit_pct: asOptionalNum(pPriceLimit),
       primary_metric: pPrimary || DEFAULTS.primary_metric,
+      start: startDate.trim() || null,
+      end: endDate.trim() || null,
     }));
 
   const buildOptimizePayload = () =>
@@ -549,6 +590,8 @@ export function BacktestWorkspace({
       sampler: oSampler || DEFAULTS.sampler,
       startup_trials: Number(oStartup),
       compare_grid: oCompare,
+      max_positions: Number(maxPos),
+      slippage_pct: Number(slippage),
       price_limit_pct: asOptionalNum(oPriceLimit),
       start: startDate.trim() || null,
       end: endDate.trim() || null,
@@ -589,7 +632,7 @@ export function BacktestWorkspace({
     if (!p.stop_losses.length) return '请至少填写一个止损值';
     if (!isNum(p.window_days) || p.window_days < 20) return '窗口天数需 ≥ 20';
     if (!isNum(p.in_sample_ratio) || p.in_sample_ratio <= 0 || p.in_sample_ratio >= 1) return '样本内比例需在 0–1 之间';
-    if (!['grid', 'tpe'].includes(p.sampler)) return '扫描方式只能是穷举（grid）或贝叶斯采样（tpe）';
+    if (!['auto', 'grid', 'tpe'].includes(p.sampler)) return '扫描方式只能是自动（auto）、穷举（grid）或贝叶斯采样（tpe）';
     if (!isNum(p.n_trials) || p.n_trials < 1 || p.n_trials > 500 || !Number.isInteger(p.n_trials))
       return 'TPE 搜索预算 n_trials 需为 1–500 的整数';
     if (!isNum(p.seed) || p.seed < 0 || p.seed > 2147483647 || !Number.isInteger(p.seed))
@@ -623,16 +666,85 @@ export function BacktestWorkspace({
     return '';
   };
 
-  async function ensureCodeCache(code: string): Promise<void> {
+  const optionsCodes = arr<Record<string, unknown>>(optionsQuery.data?.data?.codes);
+
+  function findCachedCodeEntry(code: string): Record<string, unknown> | null {
+    const cleanPlain = plainCode(code).toLowerCase();
+    if (!cleanPlain) return null;
+    return optionsCodes.find((c) => plainCode(String(c.code || '')).toLowerCase() === cleanPlain) || null;
+  }
+
+  async function ensureCodeCache(
+    code: string,
+    opts: {
+      start?: string | null;
+      incremental?: boolean;
+      setNotice: (msg: string) => void;
+    },
+  ): Promise<void> {
     const clean = String(code || '').trim();
     if (!clean) return;
-    setEnsuringMsg(`本地缓存缺少 ${clean} 的 5 分钟数据，正在按需拉取近 3 年历史并写入缓存（首次约 3–10 秒）…`);
+    const key = `${plainCode(clean).toLowerCase()}|${opts.incremental ? 'inc' : 'full'}|${opts.start || ''}`;
+    const existing = ensureInFlightRef.current.get(key);
+    opts.setNotice(
+      opts.incremental
+        ? `检测到 ${clean} 本地 5 分钟缓存滞后于最新交易日，正在增量同步尾部数据…`
+        : `本地缓存缺少 ${clean} 的 5 分钟数据，正在按需拉取近 3 年历史并写入缓存（首次约 3–10 秒）…`,
+    );
     try {
-      await api.backtest5mEnsure({ code: clean }, { signal: abortRef.current?.signal });
-      toast(`已补齐 ${clean} 的 5 分钟缓存，正在继续执行回测`, 'info');
-      optionsQuery.refetch();
+      if (existing) {
+        await existing;
+        return;
+      }
+      const task = api.backtest5mEnsure(
+        { code: clean, start: opts.start || null, incremental: Boolean(opts.incremental) },
+        { signal: abortRef.current?.signal },
+      ).then((res) => (isObj(res.data) ? (res.data as Record<string, unknown>) : null));
+      ensureInFlightRef.current.set(key, task);
+      try {
+        const result = await task;
+        if (result?.warning) {
+          toast(String(result.warning), 'warn');
+        } else if (result?.refreshed) {
+          toast(
+            opts.incremental
+              ? `已增量更新 ${clean} 至 ${String(result.end || '最新交易日')}`
+              : `已补齐 ${clean} 的 5 分钟缓存，正在继续执行回测`,
+            'info',
+          );
+          optionsQuery.refetch();
+        }
+      } finally {
+        if (ensureInFlightRef.current.get(key) === task) {
+          ensureInFlightRef.current.delete(key);
+        }
+      }
     } finally {
-      setEnsuringMsg('');
+      opts.setNotice('');
+    }
+  }
+
+  async function maybeIncrementalRefresh(
+    code: string,
+    setNotice: (msg: string) => void,
+  ): Promise<void> {
+    const clean = String(code || '').trim();
+    if (!clean) return;
+    const entry = findCachedCodeEntry(clean);
+    if (!entry) return;
+    const cachedEnd = String(entry.end || '').trim();
+    const targetDay = expectedLatestTradingDay();
+    if (!cachedEnd || cachedEnd >= targetDay) return;
+    const coolKey = `${plainCode(clean).toLowerCase()}|${targetDay}`;
+    const lastChecked = incrementalCheckedAtRef.current.get(coolKey) || 0;
+    if (Date.now() - lastChecked < 15 * 60 * 1000) return;
+    incrementalCheckedAtRef.current.set(coolKey, Date.now());
+    try {
+      await ensureCodeCache(clean, { incremental: true, setNotice });
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      // 增量同步失败自动降级继续用本地缓存，不阻断回测。
+      toast(`最新增量同步暂不可用，已使用本地缓存（截至 ${cachedEnd}）继续计算`, 'warn');
     }
   }
 
@@ -640,12 +752,16 @@ export function BacktestWorkspace({
     setRunState({ loading: true, data: null, error: null, payload });
     setReportState((prev) => ({ ...prev, data: null, error: null, loading: false }));
     try {
+      await maybeIncrementalRefresh(String(payload.code || ''), setRunNotice);
       let res;
       try {
         res = await api.backtest5mRun(payload, { signal: abortRef.current?.signal });
       } catch (err) {
         if (!isAbortError(err) && isCacheMissingError(err)) {
-          await ensureCodeCache(String(payload.code || ''));
+          await ensureCodeCache(String(payload.code || ''), {
+            start: typeof payload.start === 'string' ? payload.start : null,
+            setNotice: setRunNotice,
+          });
           res = await api.backtest5mRun(payload, { signal: abortRef.current?.signal });
         } else {
           throw err;
@@ -667,18 +783,16 @@ export function BacktestWorkspace({
     }
     setPlateauState({ loading: true, data: null, error: null, payload });
     try {
+      await maybeIncrementalRefresh(String(payload.code || ''), setPlateauNotice);
       let res;
-      const invokePlateau = async (payload: Record<string, unknown>) => {
+      const invokePlateau = async (reqPayload: Record<string, unknown>) => {
         try {
-          return await api.backtest5mPlateau(payload, { signal: abortRef.current?.signal });
+          return await api.backtest5mPlateau(reqPayload, { signal: abortRef.current?.signal });
         } catch (err) {
-          const msg = String((err as { message?: string })?.message || '');
-          const m = msg.match(/(?:仅|只有)\s*(\d+)\s*个/);
-          const avail = m ? Number(m[1]) : NaN;
-          if (Number.isFinite(avail) && avail >= 10 && avail < Number(payload.min_oos_days || 0)) {
-            const nextMin = Math.max(10, Math.min(30, avail));
+          const nextMin = matchAdaptableMinOos(err, Number(reqPayload.min_oos_days || 0));
+          if (nextMin != null) {
             setPMinOos(String(nextMin));
-            return await api.backtest5mPlateau({ ...payload, min_oos_days: nextMin }, { signal: abortRef.current?.signal });
+            return await api.backtest5mPlateau({ ...reqPayload, min_oos_days: nextMin }, { signal: abortRef.current?.signal });
           }
           throw err;
         }
@@ -687,7 +801,10 @@ export function BacktestWorkspace({
         res = await invokePlateau(payload);
       } catch (err) {
         if (!isAbortError(err) && isCacheMissingError(err)) {
-          await ensureCodeCache(String(payload.code || ''));
+          await ensureCodeCache(String(payload.code || ''), {
+            start: typeof payload.start === 'string' ? payload.start : null,
+            setNotice: setPlateauNotice,
+          });
           res = await invokePlateau(payload);
         } else {
           throw err;
@@ -709,16 +826,14 @@ export function BacktestWorkspace({
     }
     setOptimizeState({ loading: true, data: null, error: null, payload });
     try {
+      await maybeIncrementalRefresh(String(payload.code || ''), setOptimizeNotice);
       let res;
       const invokeOptimize = async (payload: Record<string, unknown>) => {
         try {
           return await api.backtest5mOptimize(payload, { signal: abortRef.current?.signal });
         } catch (err) {
-          const msg = String((err as { message?: string })?.message || '');
-          const m = msg.match(/(?:仅|只有)\s*(\d+)\s*个/);
-          const avail = m ? Number(m[1]) : NaN;
-          if (Number.isFinite(avail) && avail >= 10 && avail < Number(payload.min_oos_days || 0)) {
-            const nextMin = Math.max(10, Math.min(30, avail));
+          const nextMin = matchAdaptableMinOos(err, Number(payload.min_oos_days || 0));
+          if (nextMin != null) {
             setOMinOos(String(nextMin));
             return await api.backtest5mOptimize({ ...payload, min_oos_days: nextMin }, { signal: abortRef.current?.signal });
           }
@@ -729,7 +844,10 @@ export function BacktestWorkspace({
         res = await invokeOptimize(payload);
       } catch (err) {
         if (!isAbortError(err) && isCacheMissingError(err)) {
-          await ensureCodeCache(String(payload.code || ''));
+          await ensureCodeCache(String(payload.code || ''), {
+            start: typeof payload.start === 'string' ? payload.start : null,
+            setNotice: setOptimizeNotice,
+          });
           res = await invokeOptimize(payload);
         } else {
           throw err;
@@ -768,7 +886,6 @@ export function BacktestWorkspace({
     }
   }
 
-  const optionsCodes = arr<Record<string, unknown>>(optionsQuery.data?.data?.codes);
   const inputCls =
     'h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent';
   const labelCls = 'block text-[11px] font-medium text-ink-2 mb-1';
@@ -842,6 +959,7 @@ export function BacktestWorkspace({
               <div>
                 <label htmlFor="bt-plateau-sampler" className={labelCls}>扫描方式</label>
                 <select id="bt-plateau-sampler" value={pSampler} onChange={(e) => { setPSampler(e.target.value); store.save('bt-plateau-sampler', e.target.value); }} className={inputCls}>
+                  <option value="auto">自动（≤100 组合全穷举，推荐）</option>
                   <option value="grid">穷举（热力图完整）</option>
                   <option value="tpe">贝叶斯采样（更快）</option>
                 </select>
@@ -902,12 +1020,16 @@ export function BacktestWorkspace({
             </details>
           </form>
 
-          {plateauState.loading && <StateLoading mode="cards" text={ensuringMsg || '正在按窗口扫描 k × 止损…5 分钟数据较长，可能需要数分钟。'} />}
+          {plateauState.loading && <StateLoading mode="cards" text={plateauNotice || '正在按窗口扫描 k × 止损…5 分钟数据较长，可能需要数秒至数十秒。'} />}
           {Boolean(plateauState.error) && (
             <StateError
               error={plateauState.error}
               title="参数高原计算失败"
-              hint="缓存缺少该标的时会自动按需联网补数；若仍失败，可能是外网/BaoStock 不可达、北交所暂不支持或上市交易日不足 2000 根 5m K 线，可点击重试。"
+              hint={
+                isBusyConflictError(plateauState.error)
+                  ? '当前服务器正在处理另一项重计算或补数任务且排队已满，请稍等几秒后点击重试。'
+                  : '缓存缺少该标的时会自动按需联网补数；若仍失败，可能是外网/BaoStock 不可达、北交所暂不支持或上市交易日不足 2000 根 5m K 线，可点击重试。'
+              }
               onRetry={() => plateauState.payload && runPlateau(plateauState.payload)}
             />
           )}
@@ -924,12 +1046,16 @@ export function BacktestWorkspace({
             const config = obj(data.config);
             const blind = obj(locked.blind);
             const blindMetrics = obj(blind.metrics);
-            const primaryMetric = String(firstValue(summary, ['primary_metric']) || firstValue(config, ['primary_metric']) || 'realized_annual_pct');
-            const samplerUsed = String(firstValue(summary, ['sampler']) || firstValue(config, ['sampler']) || 'grid').toLowerCase();
+            const primaryMetric = String(firstValue(summary, ['primary_metric']) || firstValue(config, ['primary_metric']) || 'total_annual_pct');
+            const requestedSampler = String(firstValue(summary, ['requested_sampler']) || firstValue(config, ['sampler']) || 'auto').toLowerCase();
+            const samplerUsed = String(firstValue(summary, ['effective_sampler']) || firstValue(summary, ['sampler']) || firstValue(config, ['effective_sampler']) || firstValue(config, ['sampler']) || 'grid').toLowerCase();
             const isTpe = samplerUsed === 'tpe';
             const cellsTotal = firstNum(summary, ['cells_total']);
             const cellsEvaluated = firstNum(summary, ['cells_evaluated']);
             const trialsEvaluated = firstNum(summary, ['trials_evaluated']);
+            const uniqueExecuted = firstNum(summary, ['unique_backtests_executed']);
+            const dedupSaved = firstNum(summary, ['dedup_saved_backtests']);
+            const cacheHit = Boolean(summary.cache_hit);
             const speedup = firstNum(summary, ['speedup_vs_grid']);
             const foldCount = firstNum(summary, ['fold_count']);
             const gridEvals = isNum(cellsTotal) && isNum(foldCount) ? cellsTotal * foldCount : null;
@@ -1027,13 +1153,15 @@ export function BacktestWorkspace({
                       <h5 className="mb-2 text-xs font-semibold text-ink">搜索统计</h5>
                       <KvList
                         source={{
-                          扫描方式: isTpe ? '贝叶斯采样（TPE，更快，热力图稀疏）' : '穷举（grid，热力图完整）',
+                          扫描方式: `${requestedSampler === 'auto' ? '自动 → ' : ''}${isTpe ? '贝叶斯采样（TPE，更快，热力图稀疏）' : '穷举（grid，热力图完整）'}`,
                           'n_trials（仅 TPE 生效）': isNum(firstNum(summary, ['n_trials']) ?? firstNum(config, ['n_trials'])) ? `${int(firstNum(summary, ['n_trials']) ?? firstNum(config, ['n_trials']))} 次` : MISSING,
                           '离散网格点数（k × 止损）': isNum(cellsTotal) ? `${int(cellsTotal)} 个组合` : MISSING,
                           实际评估次数: isTpe ? (isNum(trialsEvaluated) ? `${int(trialsEvaluated)} 次` : MISSING) : (isNum(gridEvals) ? `${int(gridEvals)} 次（全部穷举）` : MISSING),
+                          '实际执行 / 无损去重省算': isNum(uniqueExecuted) ? `${int(uniqueExecuted)} 次 / 省 ${int(dedupSaved ?? 0)} 次` : MISSING,
                           '全网格评估量（窗口 × 网格点数）': isNum(gridEvals) ? `${int(gridEvals)} 次` : MISSING,
                           '加速比（相对全网格）': isTpe && isNum(speedup) ? `${num(speedup, 1)}×` : MISSING,
                           热力图覆盖: isNum(cellsEvaluated) && isNum(cellsTotal) ? `${int(cellsEvaluated)} / ${int(cellsTotal)} 个组合` : MISSING,
+                          结果缓存命中: cacheHit ? '是（毫秒复用）' : '否（本次计算）',
                         }}
                       />
                     </div>
@@ -1150,12 +1278,16 @@ export function BacktestWorkspace({
             </p>
           </form>
 
-          {optimizeState.loading && <StateLoading mode="cards" text={ensuringMsg || '正在样本内搜索 k × 止损并做样本外验证…TPE 会重复跑回测，可能需要数分钟。'} />}
+          {optimizeState.loading && <StateLoading mode="cards" text={optimizeNotice || '正在样本内搜索 k × 止损并做样本外验证…TPE 会重复跑回测，可能需要数秒至数十秒。'} />}
           {Boolean(optimizeState.error) && (
             <StateError
               error={optimizeState.error}
               title="参数搜索失败"
-              hint="若提示样本内/样本外天数不足，请扩大 5 分钟历史或调整样本内比例；optuna 未安装时后端会自动退化为网格穷举。"
+              hint={
+                isBusyConflictError(optimizeState.error)
+                  ? '当前服务器正在处理另一项重计算或补数任务且排队已满，请稍等几秒后点击重试。'
+                  : '若提示样本内/样本外天数不足，请扩大 5 分钟历史或调整样本内比例；optuna 未安装时后端会自动退化为网格穷举。'
+              }
               onRetry={() => optimizeState.payload && runOptimize(optimizeState.payload)}
             />
           )}
@@ -1439,7 +1571,7 @@ export function BacktestWorkspace({
               </details>
             </form>
 
-            {runState.loading && <StateLoading mode="cards" text={ensuringMsg || '正在读取本地 5 分钟 K 线并逐笔撮合…'} />}
+            {runState.loading && <StateLoading mode="cards" text={runNotice || '正在读取本地 5 分钟 K 线并逐笔撮合…'} />}
             {Boolean(runState.error) && (
               <StateError
                 error={runState.error}

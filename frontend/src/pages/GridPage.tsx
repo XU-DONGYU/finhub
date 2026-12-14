@@ -309,7 +309,7 @@ export function GridPage(_props: Readonly<GridPageProps>) {
   const btCfg = obj(btData.config);
   const btLocked = obj(btData.locked);
   const btBest = obj(btData.best);
-  const btBestGrid = obj(btData.grid_config);
+  const btBestGrid = isObj(btLocked.grid_config) ? obj(btLocked.grid_config) : obj(btData.grid_config);
 
   const manualLower = lower.trim() ? Number(lower) : null;
   const manualUpper = upper.trim() ? Number(upper) : null;
