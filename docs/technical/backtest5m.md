@@ -23,9 +23,10 @@ Python 标准库、`pydantic` 与 `fastapi`，行情只读本地 SQLite 缓存�
 finhub/backtest5m/
 ├── __init__.py      # 包说明与版本
 ├── data.py          # 只读 SQLite（缓存路径、代码归一化、load_bars、可用标的）
-├── grid.py          # ATR14 Wilder / 60 日区间 / 固定锚定 / 等比网格
-├── engine.py        # 事件驱动回测（T+1、费用、印花税、涨跌停、滑点、止损、权益）+ PreparedBars 窗口预编译
-├── metrics.py       # 日权益/收益、年化、Sharpe/Sortino/Calmar、回撤、聚合
+├── grid.py          # ATR14 Wilder / 60 日区间 / 固定锚定 / 等比网格（支持 window_context 复用）
+├── engine.py        # 事件驱动回测（T+1、费用、印花税、涨跌停、滑点、止损、权益）+ PreparedBars 预编译；优先委托 _engine_c
+├── _engine_c.c      # 可选 C99 原生回测内核（Py_BEGIN_ALLOW_THREADS 释放 GIL、零 dict 切片指标；编译失败自动回退纯 Python）
+├── metrics.py       # 日权益/收益、年化、Sharpe/Sortino/Calmar、回撤、聚合（math.fsum）
 ├── optimizer.py     # 参数搜索：optuna TPE（延迟导入）+ 确定性网格兜底
 ├── report.py        # 绩效 HTML：内置自包含渲染 + 可选 quantstats
 ├── service.py       # run_single / run_plateau / run_optimize 编排
@@ -40,7 +41,8 @@ finhub/backtest5m/
 `test_backtest5m_equivalence.py`（PreparedBars / 旧实现逐笔等价）、
 `test_backtest5m_performance.py`（热循环调用数与内存基准）、
 `test_backtest5m_prepared_service.py`（窗口级预编译复用与零重复 DB IO）、
-`test_backtest5m_reanchor.py`（滚动再锚定触发/无未来函数/换手成本与 T+1）
+`test_backtest5m_reanchor.py`（滚动再锚定触发/无未来函数/换手成本与 T+1）、
+`test_native_acceleration.py`（`_engine_c` 与纯 Python 逐笔等价及降级测试）
 （离线，使用临时 SQLite）。
 
 ---
@@ -663,6 +665,27 @@ python -m pytest tests -q
 > 避免 CI 机器抖动导致 flaky。普通 `list[dict]` 调用路径因每次重新预编译，
 > 本机为 0.307 s（2.55x），仍满足 ≥2.5x；参数高原 / 参数搜索走 `PreparedBars`
 > 复用路径。
+
+### 8.2 可选 C99 原生加速内核与多核无锁基准（2026-12）
+
+在不新增任何第三方运行时依赖的前提下，新增可选 C99 Python C-API 扩展
+`finhub.backtest5m._engine_c`（`_engine_c.c`，`setup.py` 以 `optional=True` 构建，编译器缺失时
+自动无损退回纯 Python `_run_backtest_py`）：
+
+- 严格 IEEE-754 精度（MSVC `/O2 /fp:precise`、GCC/Clang `-O3 -std=c99`），通过基于 `fma`
+  的 `round_scale_c` 复现 Python binary64 偶数舍入（与旧实现黄金快照及 55 组随机场景逐笔一致）；
+- 数值主循环 `Py_BEGIN_ALLOW_THREADS` 释放 GIL；`run_plateau` 使用 `pack_raw_rows_c` +
+  `run_backtest_slice_metrics_c` 零 `dict` 切片仿真并由最多 8 线程 `ThreadPoolExecutor` 并发执行，
+  且在检测到 `engine.run_backtest` / `metrics.compute_metrics` 等被 monkeypatch 时自动绕过以兼容测试替身。
+
+本机 5 次迭代中位数实测（Python 3.11.4, MSVC 14.42 x64, 20 CPU 上限 8 线程）：
+
+| 场景 | 纯 Python 参考 | C99 + 无 GIL（并发） | 计算/端到端加速 |
+|---|---:|---:|---:|
+| 24 试验 × 4,224 根（`daily_equity_only=True`） | 129.24 ms | 2.69 ms (1T) / **1.22 ms (8T)** | 48.1× (1T) / **106.2× (8T)** |
+| 651 试验 × 4,224 根（零 dict 切片核心） | 3,505.7 ms (推算) | **17.03 ms (8T)** | **205.9× (8T)** |
+| 单次长回测 34,560 根（`daily_equity_only=True` / 全量 trades） | 61.30 ms | **0.99 ms** (`daily`) / 9.49 ms (全量) | **62.2×** / 6.5× |
+| `run_plateau` 720 日 / 14 窗口 / `sampler=grid`（含 SQLite 读写） | 2,595.99 ms | **119.37 ms** | **21.7× (端到端)** |
 
 ---
 

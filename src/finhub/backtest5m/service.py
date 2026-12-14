@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import copy
 import json
 import math
@@ -22,6 +23,7 @@ import threading
 from bisect import bisect_left
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -673,6 +675,24 @@ def _grid_signature(grid_dict: dict) -> tuple[Any, ...]:
     )
 
 
+def _effective_stop_key_min_price(
+    grid_dict: dict,
+    stop: float,
+    min_price: float,
+    reanchor_mode: str,
+) -> float:
+    stop_val = float(stop)
+    if stop_val <= 0.0 or reanchor_mode == "breakout":
+        return 0.0 if stop_val <= 0.0 else stop_val
+    levels = grid_dict.get("levels") or ()
+    if not levels:
+        return stop_val
+    stop_price = float(levels[0]) * (1.0 - stop_val / 100.0)
+    if stop_price < min_price - 1e-12:
+        return 0.0
+    return stop_val
+
+
 def _effective_stop_key(
     grid_dict: dict,
     stop: float,
@@ -680,18 +700,9 @@ def _effective_stop_key(
     reanchor_mode: str,
 ) -> float:
     """止损等价类键：静态网格下窗口最低价从未触及止损线时与 stop=0 100% 等价。"""
-    stop_val = float(stop)
-    if stop_val <= 0.0:
-        return 0.0
-    if reanchor_mode == "breakout":
-        return stop_val
-    levels = grid_dict.get("levels") or ()
-    if not levels:
-        return stop_val
-    stop_price = float(levels[0]) * (1.0 - stop_val / 100.0)
-    if stop_price < prepared.min_price - 1e-12:
-        return 0.0
-    return stop_val
+    return _effective_stop_key_min_price(
+        grid_dict, stop, prepared.min_price, reanchor_mode
+    )
 
 
 def _trading_days(bars: list[dict]) -> list[str]:
@@ -920,6 +931,24 @@ def resolve_trade_rules(
     )
 
 
+_PLATEAU_EXEC_LOCK = threading.Lock()
+_PLATEAU_EXECUTOR: ThreadPoolExecutor | None = None
+
+
+def _get_plateau_executor() -> ThreadPoolExecutor:
+    global _PLATEAU_EXECUTOR
+    if _PLATEAU_EXECUTOR is None:
+        with _PLATEAU_EXEC_LOCK:
+            if _PLATEAU_EXECUTOR is None:
+                pool = ThreadPoolExecutor(
+                    max_workers=min(8, os.cpu_count() or 4),
+                    thread_name_prefix="finhub-bt5m",
+                )
+                atexit.register(pool.shutdown, wait=False)
+                _PLATEAU_EXECUTOR = pool
+    return _PLATEAU_EXECUTOR
+
+
 def _build_grid_for(
     daily_context: list[dict],
     *,
@@ -937,6 +966,7 @@ def _build_grid_for(
     single_lot: bool = False,
     auto_capital: bool = False,
     band_mode: str = "60d_hl",
+    _context: dict | None = None,
 ) -> dict:
     if len(daily_context) < DAILY_CONTEXT_MIN:
         raise InsufficientDataError(
@@ -959,6 +989,7 @@ def _build_grid_for(
         single_lot=single_lot,
         auto_capital=auto_capital,
         band_mode=band_mode,
+        _context=_context,
     )
 
 
@@ -1402,6 +1433,8 @@ def _blind_test(
         stamp_tax_rate=trade_rules["stamp_tax_rate"],
         transfer_fee_pct=trade_rules["transfer_fee_pct"],
         t_plus=trade_rules["t_plus"],
+        record_trades=False,
+        daily_equity_only=True,
         auto_base_from_price=config.get("auto_base_position", False),
         **_reanchor_engine_kwargs(config, trade_rules, daily, k=float(locked_k)),
     )
@@ -1441,20 +1474,75 @@ def run_plateau(
         if cached_payload is not None:
             return cached_payload
 
-    normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily = _load_series(
-        code, start=config["start"], end=config["end"], path=path
+    _engine_c = getattr(engine, "_engine_c", None)
+    _can_fast_plateau = (
+        _engine_c is not None
+        and config["reanchor_mode"] == "none"
+        and engine.prepare_bars is engine._ORIG_PREPARE_BARS
+        and engine.run_backtest is engine._ORIG_RUN_BACKTEST
+        and data.load_bars_with_adjustflag is data._ORIG_LOAD_BARS_WITH_FLAG
+        and metrics.compute_metrics is metrics._ORIG_COMPUTE_METRICS
     )
-    daily_days = _daily_day_index(daily)
-    bars_5m = _trim_bars_for_daily_context(
-        bars_5m,
-        daily_days,
-        explicit_start=config["start"],
-        preferred_context=DAILY_CONTEXT_MIN,
-        min_context=DAILY_CONTEXT_MIN,
-        preserve_min_bars=MIN_BARS_5M,
-    )
-    grouped = _group_bars(bars_5m)
-    days = sorted(grouped)
+
+    master_cap = None
+    day_starts: tuple[int, ...] = ()
+    day_ends: tuple[int, ...] = ()
+    day_mins: tuple[float, ...] = ()
+    bars_5m_count = 0
+    grouped: dict[str, list[dict]] = {}
+
+    if _can_fast_plateau:
+        raw_5m, adjustflag_5m = data.load_raw_bars_with_adjustflag(
+            normalized_probe, "5", config["start"], config["end"], path=path
+        )
+        packed_raw = _engine_c.pack_raw_rows_c(raw_5m) if raw_5m else None
+        if packed_raw is not None and packed_raw[3] and packed_raw[3][-1] >= MIN_BARS_5M:
+            master_cap, days_tup, day_starts, day_ends, day_mins = packed_raw
+            daily, adjustflag_daily = data.load_bars_with_adjustflag(
+                normalized_probe, "d", None, None, path=path
+            )
+            if not daily:
+                raise InsufficientDataError(
+                    f"{normalized_probe} 没有日线数据，无法在不用未来数据的情况下计算区间 / ATR"
+                )
+            normalized = normalized_probe
+            daily_days = _daily_day_index(daily)
+            if config["start"] is None and days_tup and daily_days:
+                if bisect_left(daily_days, days_tup[0]) < DAILY_CONTEXT_MIN:
+                    elig = next(
+                        (
+                            idx
+                            for idx, d in enumerate(days_tup)
+                            if bisect_left(daily_days, d) >= DAILY_CONTEXT_MIN
+                        ),
+                        None,
+                    )
+                    if elig is not None and elig > 0 and (day_ends[-1] - day_starts[elig]) >= MIN_BARS_5M:
+                        days_tup = days_tup[elig:]
+                        day_starts = day_starts[elig:]
+                        day_ends = day_ends[elig:]
+                        day_mins = day_mins[elig:]
+            days = list(days_tup)
+            bars_5m_count = int(day_ends[-1] - day_starts[0])
+        else:
+            master_cap = None
+
+    if master_cap is None:
+        normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily = _load_series(
+            code, start=config["start"], end=config["end"], path=path
+        )
+        daily_days = _daily_day_index(daily)
+        bars_5m = _trim_bars_for_daily_context(
+            bars_5m,
+            daily_days,
+            explicit_start=config["start"],
+            preferred_context=DAILY_CONTEXT_MIN,
+            min_context=DAILY_CONTEXT_MIN,
+            preserve_min_bars=MIN_BARS_5M,
+        )
+        grouped = _group_bars(bars_5m)
+        days = sorted(grouped)
+        bars_5m_count = len(bars_5m)
     total_days = len(days)
     in_sample_days = config["in_sample_days"]
     oos_days = config["oos_days"]
@@ -1494,6 +1582,12 @@ def run_plateau(
     unique_backtests_executed = 0
     dedup_saved_backtests = 0
     backfilled_evaluations = 0
+    use_parallel_grid = (
+        effective_sampler == "grid"
+        and getattr(engine, "_engine_c", None) is not None
+        and config["reanchor_mode"] == "none"
+    )
+    executor = _get_plateau_executor() if use_parallel_grid else None
 
     for window in windows:
         is_start, is_end, oos_start, oos_end = window
@@ -1511,14 +1605,36 @@ def run_plateau(
         grids: dict[float, dict] = {}
         fold_metrics: dict[tuple[float, float], dict] = {}
         eval_dedup_cache: dict[tuple[tuple[Any, ...], float], dict] = {}
-        in_bars = _flatten(grouped, in_days)
-        # 同一窗口的 24~84 次试验共享同一份预编译 bar 序列。
-        prepared_in_bars = engine.prepare_bars(in_bars)
+        if master_cap is not None:
+            in_start_bar = int(day_starts[is_start])
+            in_end_bar = int(day_ends[is_end - 1])
+            in_bars_len = in_end_bar - in_start_bar
+            in_min_price = min(day_mins[is_start:is_end])
+            prepared_in_bars = None
+        else:
+            in_bars = _flatten(grouped, in_days)
+            in_bars_len = len(in_bars)
+            # 同一窗口的 24~84 次试验共享同一份预编译 bar 序列。
+            prepared_in_bars = engine.prepare_bars(in_bars)
+            in_min_price = prepared_in_bars.min_price
+            in_start_bar = 0
+            in_end_bar = 0
+        try:
+            fold_daily_ctx = grid.precompute_context(
+                daily_is_context,
+                min_daily_bars=DAILY_CONTEXT_MIN,
+                lower_override=config.get("lower"),
+                upper_override=config.get("upper"),
+                band_mode=config.get("band_mode", "60d_hl"),
+            )
+        except ValueError:
+            fold_daily_ctx = None
 
         def grid_for(
             k_value: float,
             _grids: dict[float, dict] = grids,
             _daily_ctx: list[dict] = daily_is_context,
+            _precomputed: dict | None = fold_daily_ctx,
         ) -> dict | None:
             cached = _grids.get(k_value)
             if cached is not None:
@@ -1540,6 +1656,7 @@ def run_plateau(
                     single_lot=config.get("single_lot", False),
                     auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
                     band_mode=config.get("band_mode", "60d_hl"),
+                    _context=_precomputed,
                 )
             except (BacktestError, ValueError):
                 return None
@@ -1552,7 +1669,10 @@ def run_plateau(
             k_val: float,
             stop_val: float,
             *,
-            _prepared: engine.PreparedBars = prepared_in_bars,
+            _prepared: engine.PreparedBars | None = prepared_in_bars,
+            _in_start: int = in_start_bar,
+            _in_end: int = in_end_bar,
+            _in_min: float = in_min_price,
             _grid_fn=grid_for,
             _fold_metrics: dict[tuple[float, float], dict] = fold_metrics,
             _dedup: dict[tuple[tuple[Any, ...], float], dict] = eval_dedup_cache,
@@ -1566,8 +1686,8 @@ def run_plateau(
                 return None
             dedup_key = (
                 _grid_signature(built),
-                _effective_stop_key(
-                    built, key[1], _prepared, config["reanchor_mode"]
+                _effective_stop_key_min_price(
+                    built, key[1], _in_min, config["reanchor_mode"]
                 ),
             )
             cached_metric = _dedup.get(dedup_key)
@@ -1576,26 +1696,48 @@ def run_plateau(
                 _fold_metrics[key] = cached_metric
                 return cached_metric
             unique_backtests_executed += 1
-            found = engine.run_backtest(
-                _prepared,
-                built,
-                config["fee"],
-                config["min_fee"],
-                stop_loss_pct=key[1],
-                slippage_pct=config["slippage_pct"],
-                max_positions=config["max_positions"],
-                price_limit_pct=config["price_limit_pct"],
-                stamp_tax_rate=trade_rules["stamp_tax_rate"],
-                transfer_fee_pct=trade_rules["transfer_fee_pct"],
-                t_plus=trade_rules["t_plus"],
-                record_trades=False,
-                daily_equity_only=True,
-                auto_base_from_price=config.get("auto_base_position", False),
-                **_reanchor_engine_kwargs(
-                    config, trade_rules, daily, k=float(key[0])
-                ),
-            )
-            computed = metrics.compute_metrics(found, float(built["capital"]))
+            if master_cap is not None:
+                computed = _engine_c.run_backtest_slice_metrics_c(
+                    master_cap,
+                    _in_start,
+                    _in_end,
+                    float(built["capital"]),
+                    int(built["shares_per_grid"]),
+                    built["levels"],
+                    float(built["gap_pct"]),
+                    float(config["fee"]),
+                    float(config["min_fee"]),
+                    0.0,
+                    float(key[1]),
+                    float(config["slippage_pct"]),
+                    int(config["max_positions"]),
+                    float(config["price_limit_pct"]),
+                    float(trade_rules["stamp_tax_rate"]),
+                    float(trade_rules["transfer_fee_pct"]),
+                    int(trade_rules["t_plus"]),
+                    bool(config.get("auto_base_position", False)),
+                )
+            else:
+                found = engine.run_backtest(
+                    _prepared,  # type: ignore[arg-type]
+                    built,
+                    config["fee"],
+                    config["min_fee"],
+                    stop_loss_pct=key[1],
+                    slippage_pct=config["slippage_pct"],
+                    max_positions=config["max_positions"],
+                    price_limit_pct=config["price_limit_pct"],
+                    stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                    transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                    t_plus=trade_rules["t_plus"],
+                    record_trades=False,
+                    daily_equity_only=True,
+                    auto_base_from_price=config.get("auto_base_position", False),
+                    **_reanchor_engine_kwargs(
+                        config, trade_rules, daily, k=float(key[0])
+                    ),
+                )
+                computed = metrics.compute_metrics(found, float(built["capital"]))
             _dedup[dedup_key] = computed
             _fold_metrics[key] = computed
             return computed
@@ -1643,6 +1785,90 @@ def run_plateau(
                 "n_trials": int(tpe_result["n_trials"]),
                 "fallback_reason": tpe_result["fallback_reason"],
             }
+        elif executor is not None:
+            pending_tasks: list[tuple[tuple[Any, ...], dict, float, list[tuple[float, float]]]] = []
+            task_by_dedup: dict[tuple[tuple[Any, ...], float], int] = {}
+            for k in k_list:
+                built = grid_for(k)
+                if built is None:
+                    continue
+                for stop in stop_losses:
+                    key = (float(k), float(stop))
+                    dedup_key = (
+                        _grid_signature(built),
+                        _effective_stop_key_min_price(
+                            built, key[1], in_min_price, config["reanchor_mode"]
+                        ),
+                    )
+                    existing_idx = task_by_dedup.get(dedup_key)
+                    if existing_idx is not None:
+                        dedup_saved_backtests += 1
+                        pending_tasks[existing_idx][3].append(key)
+                    else:
+                        task_by_dedup[dedup_key] = len(pending_tasks)
+                        pending_tasks.append((dedup_key, built, key[1], [key]))
+                        unique_backtests_executed += 1
+            if pending_tasks:
+                if master_cap is not None:
+                    def _run_fast_task(
+                        item: tuple[tuple[Any, ...], dict, float, list[tuple[float, float]]],
+                        _s: int = in_start_bar,
+                        _e: int = in_end_bar,
+                    ) -> dict:
+                        _dkey, _built, _stop, _keys = item
+                        return _engine_c.run_backtest_slice_metrics_c(
+                            master_cap,
+                            _s,
+                            _e,
+                            float(_built["capital"]),
+                            int(_built["shares_per_grid"]),
+                            _built["levels"],
+                            float(_built["gap_pct"]),
+                            float(config["fee"]),
+                            float(config["min_fee"]),
+                            0.0,
+                            float(_stop),
+                            float(config["slippage_pct"]),
+                            int(config["max_positions"]),
+                            float(config["price_limit_pct"]),
+                            float(trade_rules["stamp_tax_rate"]),
+                            float(trade_rules["transfer_fee_pct"]),
+                            int(trade_rules["t_plus"]),
+                            bool(config.get("auto_base_position", False)),
+                        )
+
+                    results = list(executor.map(_run_fast_task, pending_tasks))
+                else:
+                    engine._ensure_c_packed(prepared_in_bars)
+
+                    def _run_grid_task(
+                        item: tuple[tuple[Any, ...], dict, float, list[tuple[float, float]]],
+                        _prep: engine.PreparedBars = prepared_in_bars,
+                    ) -> dict:
+                        _dkey, _built, _stop, _keys = item
+                        found = engine.run_backtest(
+                            _prep,
+                            _built,
+                            config["fee"],
+                            config["min_fee"],
+                            stop_loss_pct=_stop,
+                            slippage_pct=config["slippage_pct"],
+                            max_positions=config["max_positions"],
+                            price_limit_pct=config["price_limit_pct"],
+                            stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                            transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                            t_plus=trade_rules["t_plus"],
+                            record_trades=False,
+                            daily_equity_only=True,
+                            auto_base_from_price=config.get("auto_base_position", False),
+                        )
+                        return metrics.compute_metrics(found, float(_built["capital"]))
+
+                    results = list(executor.map(_run_grid_task, pending_tasks))
+                for (dkey, _built, _stop, keys_group), computed in zip(pending_tasks, results):
+                    eval_dedup_cache[dkey] = computed
+                    for k_pair in keys_group:
+                        fold_metrics[k_pair] = computed
         else:
             for k in k_list:
                 if grid_for(k) is None:
@@ -1700,26 +1926,54 @@ def run_plateau(
                 {"in_sample_start": in_days[0], "reason": "样本外网格不足一手"}
             )
             continue
-        oos_bars = _flatten(grouped, oos_day_list)
-        prepared_oos_bars = engine.prepare_bars(oos_bars)
-        oos_backtest = engine.run_backtest(
-            prepared_oos_bars,
-            oos_grid,
-            config["fee"],
-            config["min_fee"],
-            stop_loss_pct=selected_stop,
-            slippage_pct=config["slippage_pct"],
-            max_positions=config["max_positions"],
-            price_limit_pct=config["price_limit_pct"],
-            stamp_tax_rate=trade_rules["stamp_tax_rate"],
-            transfer_fee_pct=trade_rules["transfer_fee_pct"],
-            t_plus=trade_rules["t_plus"],
-            auto_base_from_price=config.get("auto_base_position", False),
-            **_reanchor_engine_kwargs(
-                config, trade_rules, daily, k=float(selected_k)
-            ),
-        )
-        oos_metric = metrics.compute_metrics(oos_backtest, float(oos_grid["capital"]))
+        if master_cap is not None:
+            oos_start_bar = int(day_starts[oos_start])
+            oos_end_bar = int(day_ends[oos_end - 1])
+            oos_bars_len = oos_end_bar - oos_start_bar
+            oos_metric = _engine_c.run_backtest_slice_metrics_c(
+                master_cap,
+                oos_start_bar,
+                oos_end_bar,
+                float(oos_grid["capital"]),
+                int(oos_grid["shares_per_grid"]),
+                oos_grid["levels"],
+                float(oos_grid["gap_pct"]),
+                float(config["fee"]),
+                float(config["min_fee"]),
+                0.0,
+                float(selected_stop),
+                float(config["slippage_pct"]),
+                int(config["max_positions"]),
+                float(config["price_limit_pct"]),
+                float(trade_rules["stamp_tax_rate"]),
+                float(trade_rules["transfer_fee_pct"]),
+                int(trade_rules["t_plus"]),
+                bool(config.get("auto_base_position", False)),
+            )
+        else:
+            oos_bars = _flatten(grouped, oos_day_list)
+            oos_bars_len = len(oos_bars)
+            prepared_oos_bars = engine.prepare_bars(oos_bars)
+            oos_backtest = engine.run_backtest(
+                prepared_oos_bars,
+                oos_grid,
+                config["fee"],
+                config["min_fee"],
+                stop_loss_pct=selected_stop,
+                slippage_pct=config["slippage_pct"],
+                max_positions=config["max_positions"],
+                price_limit_pct=config["price_limit_pct"],
+                stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                t_plus=trade_rules["t_plus"],
+                record_trades=False,
+                daily_equity_only=True,
+                auto_base_from_price=config.get("auto_base_position", False),
+                **_reanchor_engine_kwargs(
+                    config, trade_rules, daily, k=float(selected_k)
+                ),
+            )
+            oos_metric = metrics.compute_metrics(oos_backtest, float(oos_grid["capital"]))
         folds.append(
             {
                 "in_sample_start": in_days[0],
@@ -1736,8 +1990,8 @@ def run_plateau(
                 "oos_metrics": oos_metric,
                 "daily_context_end": str(daily_is_context[-1]["trading_day"]),
                 "oos_daily_context_end": str(daily_oos_context[-1]["trading_day"]),
-                "bars_in_sample": len(in_bars),
-                "bars_oos": len(oos_bars),
+                "bars_in_sample": in_bars_len,
+                "bars_oos": oos_bars_len,
                 "search": fold_search,
                 "lookahead_free": True,
             }
@@ -1871,16 +2125,73 @@ def run_plateau(
         )
     locked_k, locked_stop = locked_key
     blind_days = days[rolling_end:]
-    blind = _blind_test(
-        daily,
-        grouped,
-        blind_days,
-        locked_k=locked_k,
-        locked_stop=locked_stop,
-        config=config,
-        trade_rules=trade_rules,
-        daily_days=daily_days,
-    )
+    if master_cap is not None and blind_days:
+        blind = None
+        daily_b_ctx = _daily_before(daily, blind_days[0], daily_days)
+        if len(daily_b_ctx) >= DAILY_CONTEXT_MIN:
+            try:
+                b_grid = _build_grid_for(
+                    daily_b_ctx,
+                    capital=config["capital"],
+                    k=locked_k,
+                    fee=config["fee"],
+                    min_fee=config["min_fee"],
+                    slippage=config["slippage_pct"],
+                    stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                    transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                    tick_size=trade_rules["tick_size"],
+                    lot_size=trade_rules["lot_size"],
+                    lower_override=config.get("lower"),
+                    upper_override=config.get("upper"),
+                    single_lot=config.get("single_lot", False),
+                    auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
+                    band_mode=config.get("band_mode", "60d_hl"),
+                )
+            except (BacktestError, ValueError):
+                b_grid = None
+            if b_grid is not None and b_grid["shares_per_grid"] > 0:
+                b_metrics = _engine_c.run_backtest_slice_metrics_c(
+                    master_cap,
+                    int(day_starts[rolling_end]),
+                    int(day_ends[-1]),
+                    float(b_grid["capital"]),
+                    int(b_grid["shares_per_grid"]),
+                    b_grid["levels"],
+                    float(b_grid["gap_pct"]),
+                    float(config["fee"]),
+                    float(config["min_fee"]),
+                    0.0,
+                    float(locked_stop),
+                    float(config["slippage_pct"]),
+                    int(config["max_positions"]),
+                    float(config["price_limit_pct"]),
+                    float(trade_rules["stamp_tax_rate"]),
+                    float(trade_rules["transfer_fee_pct"]),
+                    int(trade_rules["t_plus"]),
+                    bool(config.get("auto_base_position", False)),
+                )
+                blind = {
+                    "start": blind_days[0],
+                    "end": blind_days[-1],
+                    "days": len(blind_days),
+                    "k": locked_k,
+                    "stop_loss": locked_stop,
+                    "gap_pct": b_grid["gap_pct"],
+                    "capital_constrained": b_grid["capital_constrained"],
+                    "daily_context_end": str(daily_b_ctx[-1]["trading_day"]),
+                    "metrics": b_metrics,
+                }
+    else:
+        blind = _blind_test(
+            daily,
+            grouped,
+            blind_days,
+            locked_k=locked_k,
+            locked_stop=locked_stop,
+            config=config,
+            trade_rules=trade_rules,
+            daily_days=daily_days,
+        )
     locked_cell = next(
         (
             cell
@@ -2021,7 +2332,7 @@ def run_plateau(
         "path": str(data.cache_path() if path is None else path),
         "start": days[0],
         "end": days[-1],
-        "bars_5m": len(bars_5m),
+        "bars_5m": bars_5m_count,
         "trading_days": total_days,
         "bars_daily": len(daily),
         "daily_start": str(daily[0]["trading_day"]),
@@ -2042,7 +2353,7 @@ def run_plateau(
         "start": days[0],
         "end": days[-1],
         "trading_days": total_days,
-        "bars_5m": len(bars_5m),
+        "bars_5m": bars_5m_count,
         "bars_daily": len(daily),
         "min_bars_5m": MIN_BARS_5M,
     }
@@ -2160,6 +2471,16 @@ def run_optimize(
     eval_dedup_cache: dict[tuple[tuple[Any, ...], float], dict] = {}
     unique_backtests_executed = 0
     dedup_saved_backtests = 0
+    try:
+        opt_daily_ctx = grid.precompute_context(
+            daily_is_context,
+            min_daily_bars=DAILY_CONTEXT_MIN,
+            lower_override=config.get("lower"),
+            upper_override=config.get("upper"),
+            band_mode=config.get("band_mode", "60d_hl"),
+        )
+    except ValueError:
+        opt_daily_ctx = None
 
     def metrics_for(k: float, stop: float) -> tuple[dict, dict]:
         nonlocal unique_backtests_executed, dedup_saved_backtests
@@ -2184,6 +2505,7 @@ def run_optimize(
                 single_lot=config.get("single_lot", False),
                 auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
                 band_mode=config.get("band_mode", "60d_hl"),
+                _context=opt_daily_ctx,
             )
             grid_cache[float(k)] = grid_dict
         if grid_dict["shares_per_grid"] <= 0:

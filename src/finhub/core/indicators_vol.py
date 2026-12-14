@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import math
-import statistics
+
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 from . import metrics_canonical as canonical
 
@@ -73,7 +75,7 @@ def bollinger(closes: list[float], period: int = 20) -> dict:
         return {"mid": 0.0, "sd": 0.0, "upper": 0.0, "lower": 0.0, "bandwidth_pct": 0.0}
     window = closes[-n:]
     mid = sum(window) / n
-    sd = statistics.pstdev(window) if n > 1 else 0.0
+    sd = math.sqrt(math.fsum((x - mid) * (x - mid) for x in window) / n) if n > 1 else 0.0
     upper = mid + 2 * sd
     lower = mid - 2 * sd
     bandwidth_pct = (upper - lower) / mid * 100.0 if mid else 0.0
@@ -90,13 +92,15 @@ def bollinger_bandwidth_series(closes: list[float], period: int = 20) -> list[fl
     if len(closes) < 2:
         return []
     n = min(period, len(closes))
-    series = []
+    fsum = math.fsum
+    sqrt = math.sqrt
+    series: list[float] = []
     for end in range(n, len(closes) + 1):
-        window = closes[end - n:end]
+        window = closes[end - n : end]
         mid = sum(window) / n
         if mid <= 0:
             continue
-        sd = statistics.pstdev(window) if n > 1 else 0.0
+        sd = sqrt(fsum((x - mid) * (x - mid) for x in window) / n) if n > 1 else 0.0
         series.append(4 * sd / mid * 100.0)
     return series
 
@@ -112,7 +116,12 @@ def compute_volatility(
         for i in range(1, len(closes))
         if closes[i - 1] > 0
     ]
-    sigma_daily = statistics.stdev(rets) if len(rets) > 1 else 0.0
+    if len(rets) > 1:
+        rets_arr = np.asarray(rets, dtype=np.float64)
+        sigma_daily = float(rets_arr.std(ddof=1))
+    else:
+        rets_arr = None
+        sigma_daily = 0.0
     atr = compute_atr(klines)
     boll = bollinger(closes, 20)
 
@@ -121,19 +130,18 @@ def compute_volatility(
     bw_pct = boll["bandwidth_pct"]
     bw_rank = percentile_rank(bw_series, bw_pct) if bw_series else 50.0
 
-    roll_sigmas = []
-    for end in range(20, len(rets) + 1):
-        window = rets[end - 20:end]
-        if len(window) > 1:
-            roll_sigmas.append(statistics.stdev(window))
-    vol_of_vol = (
-        statistics.stdev(roll_sigmas) * math.sqrt(TRADING_DAYS) * 100
-        if len(roll_sigmas) > 1
-        else 0.0
-    )
+    if rets_arr is not None and rets_arr.size >= 21:
+        roll_sigmas = sliding_window_view(rets_arr, 20).std(axis=1, ddof=1)
+        vol_of_vol = (
+            float(roll_sigmas.std(ddof=1)) * math.sqrt(TRADING_DAYS) * 100
+            if roll_sigmas.size > 1
+            else 0.0
+        )
+    else:
+        vol_of_vol = 0.0
 
     ema20 = ema(closes, 20)
-    atr14 = compute_atr(klines, 14)
+    atr14 = atr
     kelt_upper = ema20 + 2 * atr14
     kelt_lower = ema20 - 2 * atr14
     ttm_squeeze = bool(boll["upper"] < kelt_upper and boll["lower"] > kelt_lower)

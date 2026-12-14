@@ -9,12 +9,18 @@ numpy 纯实现，不依赖 pandas/statsmodels；所有函数为纯函数。
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from functools import lru_cache
 from typing import Any, Sequence
 
 import numpy as np
 
 from . import screen_config as config
+
+try:
+    from . import _stats_c
+except ImportError:
+    _stats_c = None  # type: ignore[assignment]
 
 
 # ------------------------------------------------------------------ 基础工具
@@ -25,6 +31,10 @@ def wilder(values: np.ndarray, n: int) -> np.ndarray:
     前面不足 n 项的位置返回 nan。
     """
     values = np.asarray(values, dtype=float)
+    if _stats_c is not None and values.ndim == 1 and n > 0:
+        raw = _stats_c.wilder_c(np.ascontiguousarray(values, dtype=float), int(n))
+        if raw is not None:
+            return np.frombuffer(raw, dtype=np.float64).copy()
     out = np.full(values.shape, np.nan, dtype=float)
     if values.size == 0:
         return out
@@ -138,6 +148,10 @@ def adf_tau(series: np.ndarray, maxlag: int = config.ADF_MAX_LAG) -> tuple[float
     y = y[np.isfinite(y)]
     if y.size < 60:
         return float("nan"), 0
+    if _stats_c is not None:
+        res = _stats_c.adf_tau_c(np.ascontiguousarray(y, dtype=float), int(maxlag))
+        if res is not None:
+            return float(res[0]), int(res[1])
     dy = np.diff(y)
     best: tuple[float, int, float] | None = None
     for lag in range(0, maxlag + 1):
@@ -173,6 +187,8 @@ def _hurst_raw(log_price: np.ndarray, lags: Sequence[int]) -> float | None:
     x = x[np.isfinite(x)]
     if x.size < 60:
         return None
+    if _stats_c is not None:
+        return _stats_c.hurst_raw_c(np.ascontiguousarray(x, dtype=float), tuple(int(v) for v in lags))
     usable = [lag for lag in lags if 3 <= lag <= x.size // 5]
     if len(usable) < 5:
         return None
@@ -223,6 +239,9 @@ def half_life(log_price: np.ndarray) -> tuple[float, float]:
     y = y[np.isfinite(y)]
     if y.size < 40:
         return float("inf"), float("nan")
+    if _stats_c is not None:
+        res = _stats_c.half_life_c(np.ascontiguousarray(y, dtype=float))
+        return float(res[0]), float(res[1])
     dy = np.diff(y)
     lag = y[:-1]
     b = float(np.polyfit(lag, dy, 1)[0])
@@ -321,13 +340,42 @@ def limit_ratio(close: np.ndarray, limit_pct: float,
 
 
 # ------------------------------------------------------------------ 汇总入口
-def compute_metrics(rows: Sequence[Any], *, asset: str, limit_pct: float,
-                    calendar_dates: Sequence[str] | None = None,
-                    turnover: float | None = None) -> dict[str, Any] | None:
-    """把一只标的的日 K 行（含 date/open/high/low/close/volume/amount）算成指标字典。
+def _compute_suspend_ratio(
+    tail_dates: Sequence[str],
+    calendar_dates: Sequence[str] | None,
+    *,
+    cal_is_sorted: bool = False,
+) -> float | None:
+    if not calendar_dates or not tail_dates:
+        return None
+    as_of_day = tail_dates[-1]
+    if cal_is_sorted:
+        idx = bisect_right(calendar_dates, as_of_day)
+        if idx > 0:
+            window = calendar_dates[max(0, idx - config.LIMIT_WINDOW):idx]
+        else:
+            window = calendar_dates[-config.LIMIT_WINDOW:]
+    else:
+        cal = [d for d in calendar_dates if d <= as_of_day]
+        if not cal:
+            cal = list(calendar_dates)
+        window = cal[-config.LIMIT_WINDOW:]
+    if not window:
+        return None
+    have = set(tail_dates[-config.LIMIT_WINDOW:])
+    missing = sum(1 for d in window if d not in have)
+    return missing / len(window)
 
-    rows 需要按日期升序，元素为 sqlite3.Row / dict（键：date/open/high/low/close/amount）。
-    """
+
+def _compute_metrics_py(
+    rows: Sequence[Any],
+    *,
+    asset: str,
+    limit_pct: float,
+    calendar_dates: Sequence[str] | None = None,
+    turnover: float | None = None,
+) -> dict[str, Any] | None:
+    """纯 Python/NumPy 参考实现：rows 为 sqlite3.Row / dict 升序序列。"""
     if not rows:
         return None
     if hasattr(rows[0], "keys"):
@@ -425,3 +473,157 @@ def compute_metrics(rows: Sequence[Any], *, asset: str, limit_pct: float,
         "limit_ratio": lim,
         "suspend_ratio": suspend,
     }
+
+
+def compute_metrics(
+    rows: Sequence[Any],
+    *,
+    asset: str,
+    limit_pct: float,
+    calendar_dates: Sequence[str] | None = None,
+    turnover: float | None = None,
+) -> dict[str, Any] | None:
+    """对单只标的日线序列计算全部筛选指标（<=250 日窗口，最长吃 750 日供预热）。
+
+    rows 需要按日期升序，元素为 sqlite3.Row / dict（键：date/open/high/low/close/amount）。
+    """
+    if not rows:
+        return None
+    if _stats_c is not None:
+        n_raw = len(rows)
+        hurst_win = min(n_raw, config.VOL_WINDOW)
+        rw_mean = (
+            _rw_calibration(hurst_win, config.HURST_LAGS)[0]
+            if hurst_win >= 120
+            else float("nan")
+        )
+        res = _stats_c.compute_from_dicts_c(
+            rows,
+            asset,
+            turnover,
+            float(limit_pct),
+            float(rw_mean),
+            config.VOL_WINDOW,
+            config.ATR_WINDOW,
+            config.AMP_WINDOW,
+            config.ADF_MAX_LAG,
+            config.HURST_LAGS,
+            config.CROSS_WINDOW,
+            config.AMOUNT_WINDOW,
+            config.LIMIT_WINDOW,
+            float(config.A_SHARE_YEAR_DAYS),
+            0,
+        )
+        if res is not None:
+            out, tail_dates = res
+            n_days = out["n_days"]
+            if out["hurst"] is not None and n_days < config.VOL_WINDOW and n_days != n_raw:
+                rw_new = _rw_calibration(n_days, config.HURST_LAGS)[0]
+                out["hurst"] = float(out["hurst"] + rw_mean - rw_new)
+            out["suspend_ratio"] = _compute_suspend_ratio(tail_dates, calendar_dates)
+            return out
+    return _compute_metrics_py(
+        rows,
+        asset=asset,
+        limit_pct=limit_pct,
+        calendar_dates=calendar_dates,
+        turnover=turnover,
+    )
+
+
+_ORIG_COMPUTE_METRICS = compute_metrics
+
+
+def compute_metrics_from_tuples(
+    raw_rows: Sequence[tuple[Any, ...]],
+    *,
+    asset: str,
+    limit_pct: float,
+    calendar_dates: Sequence[str] | None = None,
+    turnover: float | None = None,
+    canonical_override: bool = False,
+    cal_is_sorted: bool = False,
+) -> dict[str, Any] | None:
+    """从 SQLite raw tuples ``(date, open, high, low, close, amount)`` 零 dict 解包计算全部指标。"""
+    if not raw_rows:
+        return None
+    if _stats_c is not None:
+        n_raw = len(raw_rows)
+        hurst_win = min(n_raw, config.VOL_WINDOW)
+        rw_mean = (
+            _rw_calibration(hurst_win, config.HURST_LAGS)[0]
+            if hurst_win >= 120
+            else float("nan")
+        )
+        res = _stats_c.compute_from_tuples_c(
+            raw_rows,
+            asset,
+            turnover,
+            float(limit_pct),
+            float(rw_mean),
+            config.VOL_WINDOW,
+            config.ATR_WINDOW,
+            config.AMP_WINDOW,
+            config.ADF_MAX_LAG,
+            config.HURST_LAGS,
+            config.CROSS_WINDOW,
+            config.AMOUNT_WINDOW,
+            config.LIMIT_WINDOW,
+            float(config.A_SHARE_YEAR_DAYS),
+            1 if canonical_override else 0,
+        )
+        if res is not None:
+            out, tail_dates = res
+            n_days = out["n_days"]
+            if out["hurst"] is not None and n_days < config.VOL_WINDOW and n_days != n_raw:
+                rw_new = _rw_calibration(n_days, config.HURST_LAGS)[0]
+                out["hurst"] = float(out["hurst"] + rw_mean - rw_new)
+            out["suspend_ratio"] = _compute_suspend_ratio(
+                tail_dates, calendar_dates, cal_is_sorted=cal_is_sorted
+            )
+            return out
+
+    dict_rows = [
+        {"date": r[0], "open": r[1], "high": r[2], "low": r[3], "close": r[4], "amount": r[5]}
+        for r in raw_rows
+    ]
+    out = _compute_metrics_py(
+        dict_rows,
+        asset=asset,
+        limit_pct=limit_pct,
+        calendar_dates=calendar_dates,
+        turnover=turnover,
+    )
+    if out is not None and canonical_override:
+        from . import metrics_canonical
+
+        closes: list[float] = []
+        highs: list[float] = []
+        lows: list[float] = []
+        for r in raw_rows:
+            try:
+                cv = float(r[4])
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(cv) or cv <= 0:
+                continue
+            try:
+                hv = float(r[2])
+            except (TypeError, ValueError):
+                hv = cv
+            try:
+                lv = float(r[3])
+            except (TypeError, ValueError):
+                lv = cv
+            closes.append(cv)
+            highs.append(hv if math.isfinite(hv) else cv)
+            lows.append(lv if math.isfinite(lv) else cv)
+        if len(closes) >= 2:
+            canon = {
+                "vol_ann": metrics_canonical.annualized_vol(closes),
+                "atr": metrics_canonical.wilder_atr(highs, lows, closes),
+                "atr_pct": metrics_canonical.atr_fraction(highs, lows, closes),
+                "change_pct": metrics_canonical.change_fraction(closes),
+            }
+            out.update({k: v for k, v in canon.items() if v is not None})
+    return out

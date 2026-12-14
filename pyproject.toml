@@ -45,7 +45,7 @@ include = ["finhub*"]
 # db/schema.sql 是运行期必需的 DDL（connection.py 用 Path(__file__).with_name 读取），
 # 必须随 wheel/sdist 一起安装，否则干净环境 pip install 后 initdb/serve 会 FileNotFoundError。
 [tool.setuptools.package-data]
-finhub = ["db/schema.sql"]
+finhub = ["db/schema.sql", "backtest5m/*.c", "core/*.c"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

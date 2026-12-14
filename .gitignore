@@ -15,6 +15,9 @@ backup/
 .env.*
 deploy/finhub.env.local
 *.egg-info/
+build/
+*.pyd
+*.so
 .coverage
 htmlcov/
 .idea/

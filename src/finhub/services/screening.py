@@ -1,18 +1,37 @@
 """全市场筛选用例：读取 DB 日 K → 指标 → 硬过滤/打分 → 激活新 run。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import logging
 import math
+import os
 import sqlite3
+import threading
 import time
 from typing import Iterable
 
 from ..core import indicators_stats, metrics_canonical, screen_config, screen_rules
-from ..db.repositories import Repos, now_iso
+from ..db.repositories import BarRepository, Repos, now_iso
 from ..errors import DataUnavailableError, NotFoundError
 
 log = logging.getLogger(__name__)
+
+_SCREEN_EXECUTOR_LOCK = threading.Lock()
+_SCREEN_EXECUTOR: ThreadPoolExecutor | None = None
+
+
+def _get_screen_executor() -> ThreadPoolExecutor:
+    """Bounded worker pool for GIL-free C99 screening metrics."""
+    global _SCREEN_EXECUTOR
+    if _SCREEN_EXECUTOR is None:
+        with _SCREEN_EXECUTOR_LOCK:
+            if _SCREEN_EXECUTOR is None:
+                workers = min(8, os.cpu_count() or 4)
+                _SCREEN_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=workers, thread_name_prefix="finhub-screen"
+                )
+    return _SCREEN_EXECUTOR
 
 ASSETS = screen_config.ASSETS
 
@@ -158,12 +177,87 @@ def _stock_context(repos: Repos) -> dict[str, dict]:
     return by_code
 
 
+def _compute_tuple_chunk(
+    chunk: list[tuple[int, dict, float | None, float, list[tuple]]],
+    asset: str,
+    cal_for_asset: list[str] | None,
+    cal_sorted: bool,
+) -> list[tuple[int, dict, dict]]:
+    out: list[tuple[int, dict, dict]] = []
+    for iid, info, turnover, limit_pct, raw_rows in chunk:
+        try:
+            metrics = indicators_stats.compute_metrics_from_tuples(
+                raw_rows,
+                asset=asset,
+                limit_pct=limit_pct,
+                calendar_dates=cal_for_asset,
+                turnover=turnover,
+                canonical_override=True,
+                cal_is_sorted=cal_sorted,
+            )
+        except Exception:  # noqa: BLE001 - 单只失败不中断
+            log.exception("metrics failed %s %s", asset, info["code"])
+            continue
+        if metrics:
+            out.append((iid, info, metrics))
+    return out
+
+
+def _flush_tuple_batch(
+    batch: list[tuple[int, dict, float | None, float, list[tuple]]],
+    asset: str,
+    cal_for_asset: list[str] | None,
+    cal_sorted: bool,
+    items: list[dict],
+    metric_rows: list[dict],
+) -> None:
+    if not batch:
+        return
+    if len(batch) < 8:
+        results = _compute_tuple_chunk(batch, asset, cal_for_asset, cal_sorted)
+    else:
+        executor = _get_screen_executor()
+        n_workers = min(len(batch), min(8, os.cpu_count() or 4))
+        step = (len(batch) + n_workers - 1) // n_workers
+        futures = [
+            executor.submit(
+                _compute_tuple_chunk,
+                batch[i : i + step],
+                asset,
+                cal_for_asset,
+                cal_sorted,
+            )
+            for i in range(0, len(batch), step)
+        ]
+        results = []
+        for fut in futures:
+            results.extend(fut.result())
+    for iid, info, metrics in results:
+        items.append(_merge_item(info, metrics))
+        metric_rows.append({"instrument_id": iid, "asset": asset, **metrics})
+
+
 def run_screen(repos: Repos, *, assets: Iterable[str] | None = None,
                trigger: str = "manual") -> dict:
     chosen = [a for a in (assets or ASSETS) if a in ASSETS]
     if not chosen:
         raise DataUnavailableError("没有可筛选的资产类别")
     calendar = repos.track.calendar()
+    cal_list = list(calendar) if calendar else None
+    cal_sorted = bool(cal_list) and all(
+        cal_list[i] <= cal_list[i + 1] for i in range(len(cal_list) - 1)
+    )
+    use_fast_tuples = (
+        type(repos.bar).stream_by_asset is BarRepository.stream_by_asset
+        and hasattr(repos.bar, "stream_tuples_by_asset")
+        and indicators_stats._stats_c is not None
+        and getattr(indicators_stats, "compute_metrics", None)
+        is getattr(indicators_stats, "_ORIG_COMPUTE_METRICS", None)
+    )
+    if use_fast_tuples:
+        indicators_stats._rw_calibration(
+            screen_config.VOL_WINDOW, screen_config.HURST_LAGS
+        )
     run_id = repos.screen.start_run(trigger)
     stats: dict[str, dict] = {}
     data_as_of: str | None = None
@@ -178,32 +272,56 @@ def run_screen(repos: Repos, *, assets: Iterable[str] | None = None,
             metric_rows: list[dict] = []
             min_days = 60 if asset == "cb" else 250
             adjust = "none" if asset == "cb" else "qfq"
-            for iid, rows in repos.bar.stream_by_asset(asset, min_days=min_days,
-                                                       limit_days=750, adjust=adjust):
-                info = info_by_id.get(iid)
-                if not info:
-                    continue
-                extra = info.get("extra") or {}
-                turnover = extra.get("turnover") if isinstance(extra, dict) else None
-                limit_pct = screen_config.infer_limit_pct(
-                    asset, info.get("code", ""), info.get("name", ""),
+            cal_for_asset = cal_list if asset != "us_etf" else None
+            if use_fast_tuples:
+                batch: list[tuple[int, dict, float | None, float, list[tuple]]] = []
+                for iid, raw_rows in repos.bar.stream_tuples_by_asset(
+                    asset, min_days=min_days, limit_days=750, adjust=adjust
+                ):
+                    info = info_by_id.get(iid)
+                    if not info:
+                        continue
+                    extra = info.get("extra") or {}
+                    turnover = extra.get("turnover") if isinstance(extra, dict) else None
+                    limit_pct = screen_config.infer_limit_pct(
+                        asset, info.get("code", ""), info.get("name", ""),
+                    )
+                    batch.append((iid, info, turnover, limit_pct, raw_rows))
+                    if len(batch) >= 256:
+                        _flush_tuple_batch(
+                            batch, asset, cal_for_asset, cal_sorted, items, metric_rows
+                        )
+                        batch.clear()
+                _flush_tuple_batch(
+                    batch, asset, cal_for_asset, cal_sorted, items, metric_rows
                 )
-                try:
-                    metrics = indicators_stats.compute_metrics(
-                        rows, asset=asset, limit_pct=limit_pct,
-                        calendar_dates=(calendar or None) if asset != "us_etf" else None,
-                        turnover=turnover)
-                except Exception:  # noqa: BLE001 - 单只失败不中断
-                    log.exception("metrics failed %s %s", asset, info["code"])
-                    continue
-                if not metrics:
-                    continue
-                # 跨页面指标统一走 canonical（对数收益 250 日 × sqrt(242)；Wilder ATR(14)%；
-                # change = close/prev_close-1），DB 仍存小数比例，由 ScreenRepository._item 转百分数。
-                metrics.update(_canonical_metric_values(rows))
-                item = _merge_item(info, metrics)
-                items.append(item)
-                metric_rows.append({"instrument_id": iid, "asset": asset, **metrics})
+            else:
+                for iid, rows in repos.bar.stream_by_asset(asset, min_days=min_days,
+                                                           limit_days=750, adjust=adjust):
+                    info = info_by_id.get(iid)
+                    if not info:
+                        continue
+                    extra = info.get("extra") or {}
+                    turnover = extra.get("turnover") if isinstance(extra, dict) else None
+                    limit_pct = screen_config.infer_limit_pct(
+                        asset, info.get("code", ""), info.get("name", ""),
+                    )
+                    try:
+                        metrics = indicators_stats.compute_metrics(
+                            rows, asset=asset, limit_pct=limit_pct,
+                            calendar_dates=cal_for_asset,
+                            turnover=turnover)
+                    except Exception:  # noqa: BLE001 - 单只失败不中断
+                        log.exception("metrics failed %s %s", asset, info["code"])
+                        continue
+                    if not metrics:
+                        continue
+                    # 跨页面指标统一走 canonical（对数收益 250 日 × sqrt(242)；Wilder ATR(14)%；
+                    # change = close/prev_close-1），DB 仍存小数比例，由 ScreenRepository._item 转百分数。
+                    metrics.update(_canonical_metric_values(rows))
+                    item = _merge_item(info, metrics)
+                    items.append(item)
+                    metric_rows.append({"instrument_id": iid, "asset": asset, **metrics})
             if asset == "cb":
                 profiles = repos.screen.cb_profiles()
                 for item in items:

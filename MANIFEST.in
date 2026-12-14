@@ -1,0 +1,3 @@
+include src/finhub/db/schema.sql
+include src/finhub/backtest5m/_engine_c.c
+include src/finhub/core/_stats_c.c

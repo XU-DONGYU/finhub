@@ -21,9 +21,17 @@ bar 字段：``timestamp`` / ``trading_day`` / ``open`` / ``high`` / ``low`` /
 from __future__ import annotations
 
 import math
+import threading
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+try:
+    from . import _engine_c  # type: ignore[attr-defined]
+except ImportError:
+    _engine_c = None
+
+_PACK_LOCK = threading.Lock()
 
 TRADING_DAYS = 243
 STAMP_TAX = 0.0005
@@ -103,6 +111,8 @@ class PreparedBars:
         "last_close",
         "min_price",
         "max_price",
+        "_c_capsule",
+        "_c_days",
     )
 
     def __init__(
@@ -120,6 +130,8 @@ class PreparedBars:
         self.last_close = float(rows[-1][1]) if rows else 0.0
         self.min_price = float(min_price)
         self.max_price = float(max_price)
+        self._c_capsule = None
+        self._c_days = None
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -138,6 +150,20 @@ def prepare_bars(klines) -> PreparedBars:
     """
     if isinstance(klines, PreparedBars):
         return klines
+    if _engine_c is not None and isinstance(klines, (list, tuple)):
+        packed = _engine_c.prepare_bars_c(klines)
+        if packed is not None:
+            rows_t, prev_t, td_cnt, min_p, max_p, cap, udays = packed
+            obj = PreparedBars(
+                rows_t,
+                prev_t,
+                td_cnt,
+                min_price=min_p,
+                max_price=max_p,
+            )
+            obj._c_capsule = cap
+            obj._c_days = udays
+            return obj
     rows: list[tuple[float, float, float, float, float | None, str, str]] = []
     prev_closes: list[float | None] = []
     days_seen: set[str] = set()
@@ -256,6 +282,23 @@ def _annualized_pct(final_equity: float, capital: float, trading_days: int) -> f
     return (value - 1.0) * 100.0
 
 
+def _ensure_c_packed(prepared: PreparedBars) -> tuple[Any, tuple[str, ...]] | None:
+    if _engine_c is None:
+        return None
+    cap = prepared._c_capsule
+    days = prepared._c_days
+    if cap is not None and days is not None:
+        return cap, days
+    with _PACK_LOCK:
+        cap = prepared._c_capsule
+        days = prepared._c_days
+        if cap is None or days is None:
+            cap, days = _engine_c.pack_bars(prepared.rows, prepared.prev_day_close)
+            prepared._c_capsule = cap
+            prepared._c_days = days
+    return cap, days
+
+
 def run_backtest(
     klines: list[dict] | PreparedBars,
     grid: dict,
@@ -302,6 +345,105 @@ def run_backtest(
     .. versionchanged:: 热循环改为 O(1) 持仓标量状态；``PreparedBars``
        预编译窗口，逐笔财务结果与 ``list[dict]`` 调用完全等价。
     """
+    if _engine_c is not None:
+        mode = str(reanchor_mode or "none").strip().lower()
+        if mode not in REANCHOR_MODES:
+            raise ValueError(
+                f"移网模式只能是 none（静态单次建网）或 breakout（滚动再锚定），收到：{reanchor_mode!r}"
+            )
+        if mode == "none":
+            prepared = klines if isinstance(klines, PreparedBars) else prepare_bars(klines)
+            if not prepared.rows:
+                return _empty_backtest()
+            limit_pct = max(float(price_limit_pct or 0.0), 0.0)
+            capital = float(grid.get("capital") or 0)
+            shares = int(grid.get("shares_per_grid") or 0)
+            levels = tuple(grid.get("levels") or ())
+            if capital <= 0 or shares <= 0 or len(levels) < 2:
+                out = _empty_backtest()
+                out["price_limit_pct"] = limit_pct
+                return out
+            packed = _ensure_c_packed(prepared)
+            if packed is not None:
+                capsule, unique_days = packed
+                stamp_rate = max(
+                    float(stamp_tax_rate if stamp_tax_rate is not None else STAMP_TAX),
+                    0.0,
+                )
+                transfer_rate = max(float(transfer_fee_pct or 0.0), 0.0)
+                gap_pct = float(grid.get("gap_pct") or 0.0)
+                res = _engine_c.run_backtest_c(
+                    capsule,
+                    unique_days,
+                    prepared.rows,
+                    capital,
+                    shares,
+                    levels,
+                    gap_pct,
+                    prepared.trading_days,
+                    float(fee_pct),
+                    float(min_fee),
+                    float(init_position_pct),
+                    float(stop_loss_pct),
+                    float(slippage_pct or 0.0),
+                    int(max_positions or 0),
+                    limit_pct,
+                    stamp_rate,
+                    transfer_rate,
+                    int(t_plus),
+                    bool(record_trades),
+                    bool(daily_equity_only),
+                    bool(auto_base_from_price),
+                )
+                if res is not None:
+                    return res
+
+    return _run_backtest_py(
+        klines,
+        grid,
+        fee_pct,
+        min_fee=min_fee,
+        init_position_pct=init_position_pct,
+        stop_loss_pct=stop_loss_pct,
+        slippage_pct=slippage_pct,
+        max_positions=max_positions,
+        price_limit_pct=price_limit_pct,
+        stamp_tax_rate=stamp_tax_rate,
+        transfer_fee_pct=transfer_fee_pct,
+        t_plus=t_plus,
+        record_trades=record_trades,
+        daily_equity_only=daily_equity_only,
+        auto_base_from_price=auto_base_from_price,
+        reanchor_mode=reanchor_mode,
+        reanchor_days=reanchor_days,
+        reanchor_cooldown_days=reanchor_cooldown_days,
+        daily_bars=daily_bars,
+        grid_builder_params=grid_builder_params,
+    )
+
+
+def _run_backtest_py(
+    klines: list[dict] | PreparedBars,
+    grid: dict,
+    fee_pct: float,
+    min_fee: float = 0.0,
+    init_position_pct: float = 0.0,
+    stop_loss_pct: float = 5.0,
+    slippage_pct: float = 0.0,
+    max_positions: int = 0,
+    price_limit_pct: float = 0.0,
+    stamp_tax_rate: float = STAMP_TAX,
+    transfer_fee_pct: float = 0.0,
+    t_plus: int = 1,
+    record_trades: bool = True,
+    daily_equity_only: bool = False,
+    auto_base_from_price: bool = False,
+    reanchor_mode: str = "none",
+    reanchor_days: int = 3,
+    reanchor_cooldown_days: int = 5,
+    daily_bars: Sequence[dict] | None = None,
+    grid_builder_params: Mapping[str, Any] | None = None,
+) -> dict:
     out = _empty_backtest()
     prepared = prepare_bars(klines)
     rows = prepared.rows
@@ -1261,3 +1403,7 @@ def run_backtest(
         }
     )
     return out
+
+
+_ORIG_PREPARE_BARS = prepare_bars
+_ORIG_RUN_BACKTEST = run_backtest

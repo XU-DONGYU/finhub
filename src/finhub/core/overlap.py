@@ -55,6 +55,21 @@ def compute_pairs(snaps: dict[str, Snap], codes: list[str] | None = None,
     codes = sorted(codes or snaps)
     items: list[dict] = []
     sets: dict[tuple[str, str], set[str]] = {}
+    key_sets_cache: dict[str, set[str]] = {}
+    norm_w_cache: dict[str, dict[str, float]] = {}
+    ind_cache: dict[str, dict[str, float | None] | None] = {}
+
+    def _get_prepared(code: str, snap: Snap) -> tuple[set[str], dict[str, float], dict[str, float | None] | None]:
+        ks = key_sets_cache.get(code)
+        if ks is None:
+            ks = set(snap.weights)
+            nw = normalize_weights(snap.weights)
+            key_sets_cache[code] = ks
+            norm_w_cache[code] = nw
+            ind_cache[code] = _index_ind(snap, wnorm=nw)
+            return ks, nw, ind_cache[code]
+        return ks, norm_w_cache[code], ind_cache[code]
+
     for a, b in itertools.combinations(codes, 2):
         sa, sb = snaps[a], snaps[b]
         it = {"a": a, "b": b, "status": "ok"}
@@ -65,28 +80,37 @@ def compute_pairs(snaps: dict[str, Snap], codes: list[str] | None = None,
             it["suppressed"] = None
             items.append(it)
             continue
-        A, B = set(sa.weights), set(sb.weights)
+        A, wa, da = _get_prepared(a, sa)
+        B, wb, db = _get_prepared(b, sb)
         I = A & B
         sets[(a, b)] = I
-        wa, wb = normalize_weights(sa.weights), normalize_weights(sb.weights)
-        it["inter"], it["only_a"], it["only_b"] = len(I), len(A - B), len(B - A)
+        only_a_n = len(A - B)
+        only_b_n = len(B - A)
+        union_n = len(A | B)
+        it["inter"], it["only_a"], it["only_b"] = len(I), only_a_n, only_b_n
         it["cov_a_b"] = _rnd(len(I) / len(A), 4) if A else None
         it["cov_b_a"] = _rnd(len(I) / len(B), 4) if B else None
-        it["jaccard"] = _rnd(len(I) / len(A | B), 4) if A | B else None
+        it["jaccard"] = _rnd(len(I) / union_n, 4) if union_n else None
         it["sigma_min"] = _rnd(sum(min(wa[c], wb[c]) for c in I), 4)
         it["cw_a_b"] = _rnd(sum(wa[c] for c in I), 4)
         it["cw_b_a"] = _rnd(sum(wb[c] for c in I), 4)
         it["mv_a_b"] = _mv_cov(sa, I)
         it["mv_b_a"] = _mv_cov(sb, I)
-        it["ind_dist"] = _ind_dist(sa, sb)
+        if da is None or db is None:
+            it["ind_dist"] = None
+        else:
+            it["ind_dist"] = [
+                {"ind": g, "a": da.get(g, 0.0) if g in da else 0.0, "b": db.get(g, 0.0) if g in db else 0.0}
+                for g in sorted(set(da) | set(db))
+            ]
         it["suppressed"] = None
         # 规则 1：交集本身 1~2 只
         if _small(len(I)):
             _suppress(it, WEIGHT_FIELDS)
         # 规则 2：与整个指数的差集（1 − C_w = 差集权重之和）
-        if _small(len(A - B)):
+        if _small(only_a_n):
             _suppress(it, ("cw_a_b", "mv_a_b"))
-        if _small(len(B - A)):
+        if _small(only_b_n):
             _suppress(it, ("cw_b_a", "mv_b_a"))
         items.append(it)
     _suppress_cross_pair(items, sets)
@@ -133,10 +157,10 @@ def _mv_cov(s: Snap, I: set[str]) -> float | None:
     return _rnd(sum(s.mv[c] for c in I) / tot, 4) if tot else None
 
 
-def _index_ind(s: Snap) -> dict[str, float | None] | None:
+def _index_ind(s: Snap, *, wnorm: dict[str, float] | None = None) -> dict[str, float | None] | None:
     if not s.ind or any(s.ind.get(c) is None for c in s.weights):
         return None
-    wnorm = normalize_weights(s.weights)
+    wnorm = wnorm if wnorm is not None else normalize_weights(s.weights)
     agg: dict[str, list[float]] = {}
     for c, w in wnorm.items():
         agg.setdefault(s.ind[c], []).append(w)
