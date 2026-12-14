@@ -246,7 +246,7 @@ def test_plateau_structure_and_no_lookahead_windows(tmp_path, monkeypatch):
     summary = result["summary"]
     assert summary["fold_count"] == len(folds)
     assert summary["oos_coverage_days"] == 6 * len(folds)
-    assert summary["primary_metric"] == "total_return_pct"
+    assert summary["primary_metric"] == "total_annual_pct"
     assert summary["window_days"] == 20
     assert summary["in_sample_days"] == 14
     assert summary["oos_days"] == 6
@@ -413,7 +413,7 @@ def test_default_params_price_limit_is_auto_and_plateau_sampler():
     assert run_cfg["price_limit_pct"] is None
     plateau_cfg = service.resolve_plateau_params({})
     assert plateau_cfg["price_limit_pct"] is None
-    assert plateau_cfg["sampler"] == "tpe"
+    assert plateau_cfg["sampler"] == "auto"
 
 
 @pytest.mark.parametrize(
@@ -533,11 +533,13 @@ def test_run_single_daily_equity_compression_and_5m_opt_in(monkeypatch, tmp_path
 
 
 def test_plateau_and_optimize_concurrency_lock(monkeypatch):
-    """并发调用 /backtest5m/plateau 或 /backtest5m/optimize 应返回 HTTP 409。"""
+    """并发调用 /backtest5m/plateau 或 /backtest5m/optimize 超时应返回 HTTP 409。"""
     from fastapi.testclient import TestClient
     from finhub.api.app import create_app
     from finhub.backtest5m import router as bt_router
 
+    monkeypatch.setattr(bt_router, "_HEAVY_WAIT_TIMEOUT_S", 0.05)
+    service.clear_result_cache()
     app = create_app()
     client = TestClient(app)
     assert bt_router._HEAVY_BACKTEST_LOCK.acquire(blocking=False)

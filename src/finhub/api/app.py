@@ -347,7 +347,8 @@ def create_app() -> FastAPI:
     @app.exception_handler(FinHubError)
     async def domain_error(request: Request, exc: FinHubError):
         log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.code, exc.message)
-        return JSONResponse(status_code=exc.status_code, content={
+        headers = {"Retry-After": "5"} if exc.status_code == 409 else None
+        return JSONResponse(status_code=exc.status_code, headers=headers, content={
             "ok": False,
             "error": {"code": exc.code, "message": exc.message, "detail": exc.detail},
         })

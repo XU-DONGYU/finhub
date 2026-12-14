@@ -111,8 +111,14 @@ def _date_chunks(start_date: str, end_date: str, days: int = 365) -> list[tuple[
 class BaoStockProvider:
     """BaoStock implementation for daily and 5-minute bars."""
 
-    def get_bars(
-        self, code: str, frequency: str, start_date: str, end_date: str
+    def _query_in_session(
+        self,
+        bs: Any,
+        code: str,
+        frequency: str,
+        start_date: str,
+        end_date: str,
+        adjustflag: str,
     ) -> list[dict]:
         if frequency not in {"d", "5"}:
             raise ValueError(f"unsupported frequency: {frequency}")
@@ -121,38 +127,65 @@ class BaoStockProvider:
             if frequency == "d"
             else "date,time,code,open,high,low,close,volume,amount,adjustflag"
         )
-        adjustflag = get_settings().baostock_adjustflag
         ranges = _date_chunks(start_date, end_date) if frequency == "5" else [(start_date, end_date)]
         rows: list[dict] = []
         seen: set[tuple[str, str]] = set()
-        with _LOGIN_LOCK, _BaoStockSession() as bs:
-            for chunk_start, chunk_end in ranges:
-                result = bs.query_history_k_data_plus(
-                    code,
-                    fields,
-                    start_date=chunk_start,
-                    end_date=chunk_end,
-                    frequency=frequency,
-                    adjustflag=adjustflag,
-                )
-                if result.error_code != "0":
-                    raise RuntimeError(f"BaoStock 查询失败：{result.error_msg}")
-                count = 0
-                limit = 30_000 if frequency == "5" else 10_000
-                while result.next():
-                    count += 1
-                    if count > limit:
-                        # 某些标的/长区间 BaoStock 会返回重复无尽流；立即中止并让上层降级。
-                        raise RuntimeError(
-                            f"BaoStock {frequency} 数据异常（单段超过 {limit} 行），已中止")
-                    row = dict(zip(result.fields, result.get_row_data()))
-                    if frequency == "5":
-                        key = (str(row.get("date") or ""), str(row.get("time") or ""))
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                    rows.append(row)
+        for chunk_start, chunk_end in ranges:
+            result = bs.query_history_k_data_plus(
+                code,
+                fields,
+                start_date=chunk_start,
+                end_date=chunk_end,
+                frequency=frequency,
+                adjustflag=adjustflag,
+            )
+            if result.error_code != "0":
+                raise RuntimeError(f"BaoStock 查询失败：{result.error_msg}")
+            count = 0
+            limit = 30_000 if frequency == "5" else 10_000
+            while result.next():
+                count += 1
+                if count > limit:
+                    # 某些标的/长区间 BaoStock 会返回重复无尽流；立即中止并让上层降级。
+                    raise RuntimeError(
+                        f"BaoStock {frequency} 数据异常（单段超过 {limit} 行），已中止")
+                row = dict(zip(result.fields, result.get_row_data()))
+                if frequency == "5":
+                    key = (str(row.get("date") or ""), str(row.get("time") or ""))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                rows.append(row)
         return [bar for bar in (self._parse_row(row, frequency) for row in rows) if bar]
+
+    def get_bars(
+        self, code: str, frequency: str, start_date: str, end_date: str
+    ) -> list[dict]:
+        if frequency not in {"d", "5"}:
+            raise ValueError(f"unsupported frequency: {frequency}")
+        adjustflag = get_settings().baostock_adjustflag
+        with _LOGIN_LOCK, _BaoStockSession() as bs:
+            return self._query_in_session(
+                bs, code, frequency, start_date, end_date, adjustflag
+            )
+
+    def get_bars_multi(
+        self,
+        code: str,
+        queries: list[tuple[str, str, str]],
+    ) -> dict[tuple[str, str, str], list[dict]]:
+        """在单次 BaoStock 会话内批量查询多个 (frequency, start_date, end_date)。"""
+        if not queries:
+            return {}
+        adjustflag = get_settings().baostock_adjustflag
+        results: dict[tuple[str, str, str], list[dict]] = {}
+        with _LOGIN_LOCK, _BaoStockSession() as bs:
+            for key in queries:
+                frequency, start_date, end_date = key
+                results[key] = self._query_in_session(
+                    bs, code, frequency, start_date, end_date, adjustflag
+                )
+        return results
 
     def _parse_row(self, row: dict[str, str], frequency: str) -> dict | None:
         trading_day = (row.get("date") or "").strip()
@@ -490,12 +523,41 @@ class IntradayRepository:
                 "SELECT code FROM bars WHERE frequency='5' GROUP BY code "
                 "HAVING COUNT(*) >= ? ORDER BY code", (min_bars,))]
 
-    def get_bars(
-        self, code: str, frequency: str, start_date: str, end_date: str
-    ) -> list[dict]:
-        if frequency not in {"d", "5"}:
-            raise ValueError(f"unsupported frequency: {frequency}")
+    def cached_summary(self, code: str) -> dict[str, Any] | None:
+        """只读统计某标的本地缓存的 5m / 日线覆盖与 bar 数（不触发联网）。"""
         norm_code = normalize_baostock_code(code)
+        with self.cache._connect() as conn:  # noqa: SLF001 - 同模块内缓存实现
+            rows = conn.execute(
+                "SELECT frequency, COUNT(*), MIN(trading_day), MAX(trading_day) "
+                "FROM bars WHERE code=? AND adjustflag=? AND frequency IN ('5','d') "
+                "GROUP BY frequency",
+                (norm_code, self.adjustflag),
+            ).fetchall()
+        if not rows:
+            return None
+        info: dict[str, Any] = {
+            "code": norm_code,
+            "bars_5m": 0,
+            "bars_daily": 0,
+            "start": None,
+            "end": None,
+            "daily_start": None,
+            "daily_end": None,
+        }
+        for freq, cnt, d0, d1 in rows:
+            if freq == "5":
+                info["bars_5m"] = int(cnt)
+                info["start"] = str(d0 or "")
+                info["end"] = str(d1 or "")
+            elif freq == "d":
+                info["bars_daily"] = int(cnt)
+                info["daily_start"] = str(d0 or "")
+                info["daily_end"] = str(d1 or "")
+        return info
+
+    def _missing_ranges(
+        self, norm_code: str, frequency: str, start_date: str, end_date: str
+    ) -> list[tuple[str, str]]:
         coverage = self.cache.coverage(norm_code, frequency, self.adjustflag)
         ranges: list[tuple[str, str]] = []
         if coverage is None:
@@ -506,6 +568,71 @@ class IntradayRepository:
                 ranges.append((start_date, start))
             if end_date > end:
                 ranges.append((end, end_date))
+        return ranges
+
+    def ensure_symbol(
+        self,
+        code: str,
+        start_5m: str,
+        start_daily: str,
+        end_date: str,
+    ) -> tuple[list[dict], list[dict]]:
+        """一次性补齐 5 分钟与日线：BaoStock 优先复用单次登录，失败段逐源兜底。"""
+        norm_code = normalize_baostock_code(code)
+        ranges_5m = self._missing_ranges(norm_code, "5", start_5m, end_date)
+        ranges_d = self._missing_ranges(norm_code, "d", start_daily, end_date)
+        queries: list[tuple[str, str, str]] = [
+            ("5", s, e) for s, e in ranges_5m
+        ] + [("d", s, e) for s, e in ranges_d]
+
+        covered_freqs: set[str] = set()
+        if (
+            queries
+            and self.providers
+            and isinstance(self.providers[0], BaoStockProvider)
+            and len(queries) > 1
+        ):
+            primary = self.providers[0]
+            try:
+                batch = primary.get_bars_multi(norm_code, queries)
+            except Exception:  # noqa: BLE001 - 单次登录异常时回退逐频率逐源拉取
+                batch = {}
+            filled_ranges: set[tuple[str, str, str]] = set()
+            for (freq, s, e), rows in batch.items():
+                if rows:
+                    self.cache.upsert(norm_code, freq, self.adjustflag, rows)
+                    filled_ranges.add((freq, s, e))
+            if ranges_5m and all(("5", s, e) in filled_ranges for s, e in ranges_5m):
+                covered_freqs.add("5")
+            if ranges_d and all(("d", s, e) in filled_ranges for s, e in ranges_d):
+                covered_freqs.add("d")
+
+        if "5" in covered_freqs:
+            bars_5m = self.cache.query(
+                norm_code, "5", self.adjustflag, start_5m, end_date
+            )
+            if not bars_5m:
+                bars_5m = self.get_bars(code, "5", start_5m, end_date)
+        else:
+            bars_5m = self.get_bars(code, "5", start_5m, end_date)
+
+        if "d" in covered_freqs:
+            bars_daily = self.cache.query(
+                norm_code, "d", self.adjustflag, start_daily, end_date
+            )
+            if not bars_daily:
+                bars_daily = self.get_bars(code, "d", start_daily, end_date)
+        else:
+            bars_daily = self.get_bars(code, "d", start_daily, end_date)
+        return bars_5m, bars_daily
+
+    def get_bars(
+        self, code: str, frequency: str, start_date: str, end_date: str
+    ) -> list[dict]:
+        if frequency not in {"d", "5"}:
+            raise ValueError(f"unsupported frequency: {frequency}")
+        norm_code = normalize_baostock_code(code)
+        ranges = self._missing_ranges(norm_code, frequency, start_date, end_date)
         last_error: Exception | None = None
         for fetch_start, fetch_end in ranges:
             for provider in self.providers:

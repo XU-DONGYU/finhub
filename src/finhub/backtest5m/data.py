@@ -383,3 +383,31 @@ def database_status(*, path: str | Path | None = None) -> dict[str, Any]:
     except (IntradayDataError, ValueError, sqlite3.Error) as exc:
         status["error"] = str(exc)
     return status
+
+
+def code_watermark(
+    code: str, *, path: str | Path | None = None
+) -> tuple[Any, ...]:
+    """返回单标的在只读缓存中的轻量水位指纹（用于结果缓存自动失效）。
+
+    单次只读连接，仅聚合 5 分钟与日线的行数及首尾时间戳；写入新 bar 后指纹必变。
+    """
+    normalized = normalize_code(code)
+    target = (Path(path) if path is not None else cache_path()).expanduser().resolve()
+    conn = _open_readonly(target)
+    try:
+        rows = conn.execute(
+            "SELECT frequency, adjustflag, COUNT(*), MIN(timestamp), MAX(timestamp) "
+            "FROM bars WHERE code=? AND frequency IN ('5','d') "
+            "GROUP BY frequency, adjustflag ORDER BY frequency, adjustflag",
+            (normalized,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return (
+        str(target),
+        tuple(
+            (str(freq), str(flag), int(cnt), str(t0 or ""), str(t1 or ""))
+            for freq, flag, cnt, t0, t1 in rows
+        ),
+    )

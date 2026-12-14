@@ -257,9 +257,9 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 | `min_oos_days` | 30 | 样本外累计覆盖至少 30 个交易日（约 6 周）；可按数据量调整，`0` 表示不设最低覆盖（窗口仍须至少 1 天样本外） |
 | `k_start/k_end/k_step` | 0.5 / 1.5 / 0.05 | 21 个 K 扫描点 |
 | `stop_losses` | `[0, 3, 5, 8]` | 破网止损（%，0 表示不止损） |
-| `primary_metric` | `total_return_pct` | 选参主指标；可选 `realized_annual_pct`、`sharpe`、`calmar`、`max_drawdown_pct` 等；`annual_pct` 会映射为 `total_annual_pct` |
-| `max_positions` | 8 | 最大同时持仓格数；0 表示不限制 |
-| `sampler` | `tpe` | `tpe`=贝叶斯采样（默认，更快，热力图稀疏）；`grid`=穷举（热力图完整） |
+| `primary_metric` | `total_annual_pct` | 选参主指标（与前端统一为总年化）；可选 `realized_annual_pct`、`total_return_pct`、`sharpe`、`calmar`、`max_drawdown_pct`（越小越好）等；`annual_pct` 映射为 `total_annual_pct` |
+| `max_positions` | 8 | 最大同时持仓格数；0 表示不限制（`single_lot=true` 缺省时解析为 0） |
+| `sampler` | `auto` | `auto`=自动模式（组合数 ≤100 自动精确穷举 `grid`，>100 自动切 `tpe`）；也支持显式指定 `grid` 或 `tpe` |
 | `n_trials` | 24 | TPE 每个窗口的回测预算（仅 `sampler=tpe` 生效） |
 | `seed` | 42 | TPE 随机种子（同 seed 结果可复现） |
 | `startup_trials` | 8 | TPE 先随机探索的 trial 数 |
@@ -271,25 +271,27 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 盲测均按 10 张/手、T+0 建格与撮合，不会出现 IS 按 100 股/T+1、OOS 按 10 张/T+0
 的口径分裂；股票/ETF 仍保持 100 股/手与 T+1。
 
-流程（`sampler=grid`，穷举；非默认）：
+流程（`sampler=auto` 默认自动模式，组合数 ≤100 走 `grid`，>100 走 `tpe`）：
+
+**`grid` 精确穷举路径**（默认 21×4=84 组合自动走此路径）：
 
 1. 按交易日切分 5 分钟数据；滚动窗口步长 = 样本外长度（默认 38 天），样本外不重叠；
-2. 每个窗口用样本内 5 分钟 bar 跑 `k × stop` 网格，得到样本内指标；
-3. 对每个止损档，按 K 相邻 3 点做均值平滑，选样本内最优参数；
+2. 每个窗口用样本内 5 分钟 bar 跑 `k × stop` 网格，并做**无损剪枝去重**（破网止损线低于窗口内最低价的止损档归并为同一等效键，且价格网格 `levels/shares_per_grid` 完全相同的相邻 `k` 复用同一次回测结果；与逐一执行 100% 比特级等价）；
+3. 对每个止损档，按 K 相邻 3 点做均值平滑，按主指标方向（`max_drawdown_pct` 为最小化，其余为最大化）选样本内最优参数；
 4. 用选出的 `k` 在样本外窗口独立构建网格并验证；
-5. 汇总所有窗口的样本外覆盖与正收益比例；按“被选中次数最多（并列看样本外均值）”
-   锁定参数；
+5. 汇总所有窗口的样本外覆盖与正收益比例；按“被选中次数最多（并列看样本外均值，尊重主指标方向）”
+   锁定参数，并附带 `locked.grid_config` 供网格页摘要预览；
 6. 用锁定参数在最后 `final_blind_days` 天做一次盲测。
 
-流程（`sampler=tpe`，默认快速模式）：
+**`tpe` 贝叶斯采样路径**（组合数 >100 或显式传 `sampler=tpe`）：
 
 1. 同一个窗口切分；
-2. 每个窗口用 optuna TPE 在 `k × stop_loss` 离散空间里只回测 `n_trials` 个候选
-   （命中缓存不重复回测），直接取样本内主指标最优，不做 K 邻域平滑；
-3. 其余样本外验证、锁定、盲测流程不变；
-4. `cells` 只包含被采样到的组合（`sampled=true`），热力图允许稀疏；
-   `summary.cells_evaluated / cells_total / trials_evaluated / speedup_vs_grid`
-   给出采样覆盖与相对全网格的加速比。21×4 网格在 `n_trials=24` 下约省 70% 回测次数。
+2. 每个窗口用 optuna TPE 在 `k × stop_loss` 离散空间里按**有序整数索引**采样 `n_trials` 个候选
+   （命中同窗口去重缓存不重复回测，并按主指标方向配置 `maximize` / `minimize`），取样本内最优；
+3. 滚动结束后对所有窗口选中过及 Top-5 候选组合自动补跑未覆盖窗口（**全窗口去偏补测**，`summary.backfilled_evaluations` 记录补测次数），确保锁定比较基于同一套完整窗口；
+4. 其余样本外验证、锁定、盲测流程不变；`summary` 额外返回 `effective_sampler`、`unique_backtests_executed`、`dedup_saved_backtests`、`cache_hit`。
+
+同时模块维护**有界进程内 LRU 结果缓存**（最多 16 条），以 `(kind, code, sqlite_watermark, canonical_config)` 为键，SQLite 新增/更新 bar 后水位变化即自动失效；缓存命中在进入重任务队列前即可毫秒级返回。
 
 输出：
 
@@ -343,7 +345,7 @@ curl http://127.0.0.1:8200/api/v1/backtest5m/options
         "k_start": 0.5, "k_end": 1.5, "k_step": 0.05,
         "stop_losses": [0, 3, 5, 8], "window_days": 126,
         "in_sample_ratio": 0.7, "final_blind_days": 63, "min_oos_days": 30,
-        "primary_metric": "total_return_pct"
+        "primary_metric": "total_annual_pct", "sampler": "auto"
       }
     },
     "cache_available": true,
@@ -559,13 +561,15 @@ curl -o report.html http://127.0.0.1:8200/api/v1/backtest5m/report/<file_name>
 - `GET /backtest5m/options` 返回 `data.cache_path`（实际解析路径）、
   `data.cache_available`（文件是否存在且可读）与 `data.capabilities`（含 `heavy_backtest_enabled` / `quantstats_enabled`）；`codes=[]` 时 `message` 说明补缓存
   或设置 `FINHUB_INTRADAY_CACHE`。该接口只读，不会下载。
-- `POST /backtest5m/ensure` 由应用层 `api/routers/backtest.py::_ENSURE_LOCK` 做进程内互斥，
-  同一时刻只允许 1 个补数任务；重复请求返回 400，message 为
-  「已有回测数据补数任务在运行，请稍后重试」。
-- `POST /backtest5m/plateau` 与 `/backtest5m/optimize` 共用
-  `backtest5m/router.py::_HEAVY_BACKTEST_LOCK`，同一时刻只允许 1 个重任务；重复请求
-  返回 409，detail 为「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。
-  当显式设置 `FINHUB_HEAVY_BACKTEST_ENABLED=0` 关闭重计算门禁时，两接口直接返回 403 门禁响应（默认开启并由单任务锁串行保护）。
+- `POST /backtest5m/ensure` 由应用层进程内协调器 `api/routers/backtest.py::_EnsureCoordinator`（含底层锁 `_ENSURE_LOCK`）协调：
+  - **同标的 Singleflight 合并**：同一标的的并发补数请求共享同一次上游拉取，全部返回 200，不再因“单次回测 + 参数高原”并发触发而互相报错；
+  - **跨标的有界排队**：不同标的的补数任务串行执行，支持最多 4 个排队等待（单次排队上限 45 秒）；超出队列容量或等待超时返回 **HTTP 409**（`CONFLICT`，附带 `Retry-After: 5`），message 为「已有回测数据补数任务在运行，请稍后重试」；
+  - **增量尾部刷新与降级**：支持 `incremental=true` 仅补本地缓存尾部缺失区间（BaoStock 单次会话合并拉取 5m + 日线），带 15 分钟同日冷却；外部源失败且本地已有 ≥2000 根 5m K 线时自动降级返回本地缓存与 `warning`。
+- `POST /backtest5m/plateau` 与 `/backtest5m/optimize` 共用进程内门控
+  `backtest5m/router.py::_HeavyTaskGate`（含兼容别名 `_HEAVY_BACKTEST_LOCK`）：
+  - **缓存优先**：命中进程内结果 LRU 缓存的请求在进锁前直接返回，不阻塞队列；
+  - **有界排队**：同一时刻执行 1 个重计算任务，允许最多 2 个请求排队（等待上限 30 秒）；满队或超时返回 **HTTP 409** + `Retry-After: 5`，detail 为「已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成」。
+  当显式设置 `FINHUB_HEAVY_BACKTEST_ENABLED=0` 关闭重计算门禁时，两接口直接返回 403 门禁响应（默认开启）。
 - 以上都是 `threading.Lock`，只在**单进程**内生效；多 worker 必须由外部脚本串行化，
   或只保留一个 worker 负责补数。
 - 客户端被 nginx 限流返回 429 时，使用 `finhub/utils/retry.py::post_with_backoff`：
@@ -635,9 +639,7 @@ python -m pytest tests -q
 | `sampler=grid` 穷举 | 840 | 84/84 | 46.10 s | k=1.0 / 止损 0% |
 | `sampler=tpe`（`n_trials=24`, seed=42） | 188 | 59/84 | **7.39 s** | k=0.95 / 止损 5% |
 
-TPE 省 **84% 墙钟时间**、**77.6% 回测次数**；代价是热力图稀疏（59/84）且选参与穷举
-不一定相同（上例锁定参数不同）。需要完整热力图或极致可复现时传 `sampler=grid`。
-参数高原默认 `sampler=tpe`，穷举仅作为对照/完整热力图选项保留。
+（注：上表为 2026-11-26 优化前的历史实测基线；2026-12 引入 O(1) 无穿越区间快路径 + 无损止损/网格去重 + LRU 结果缓存后，合成 3 年 34,560 根 5m / 14 窗口 / 21×4=84 组合本机实测：`grid` 从 **12.34 s 降至 3.98 s（3.10× 加速，去重节省 910 次回测，结果 100% 等价）**，缓存命中仅 **13.9 ms**，`tpe` 含全窗口去偏补测 **3.89 s**。因此当前默认改为 `sampler=auto`，组合数 ≤100 直接走完整 `grid`，>100 自动切 `tpe`。）
 | 参数高原 `300888` | 25,392 根 5m | 约 14.3 s |
 
 耗时随「窗口数 × K 数 × 止损数 × 每窗口 bar 数」增长；前端调用为同步请求，

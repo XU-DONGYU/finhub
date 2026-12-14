@@ -358,7 +358,7 @@ def test_backtest_plateau_sampler_and_report_auto_defaults():
     assert "firstValue(pSrc, ['sampler'])" in page
     for key in ("n_trials", "seed", "startup_trials"):
         assert f"firstNum(pSrc, ['{key}'])" in page, f"参数高原默认值缺少 {key}"
-    for fallback in ("plateau_sampler: 'tpe'", "plateau_n_trials: 24",
+    for fallback in ("plateau_sampler: 'auto'", "plateau_n_trials: 24",
                      "plateau_seed: 42", "plateau_startup_trials: 8"):
         assert fallback in page, f"参数高原本地默认值缺少 {fallback}"
 

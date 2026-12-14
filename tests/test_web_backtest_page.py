@@ -157,12 +157,12 @@ def test_plateau_scan_mode_controls_payload_and_stats():
     assert "firstValue(pSrc, ['sampler'])" in page
     for key in ("n_trials", "seed", "startup_trials"):
         assert f"firstNum(pSrc, ['{key}'])" in page
-    for fallback in ("plateau_sampler: 'tpe'", "plateau_n_trials: 24",
+    for fallback in ("plateau_sampler: 'auto'", "plateau_n_trials: 24",
                      "plateau_seed: 42", "plateau_startup_trials: 8"):
         assert fallback in page
 
     for message in (
-        "扫描方式只能是穷举（grid）或贝叶斯采样（tpe）",
+        "扫描方式只能是自动（auto）、穷举（grid）或贝叶斯采样（tpe）",
         "TPE 搜索预算 n_trials 需为 1–500 的整数",
         "随机种子需为 0–2147483647 的整数",
         "启动随机试验数需为 1–200 的整数",

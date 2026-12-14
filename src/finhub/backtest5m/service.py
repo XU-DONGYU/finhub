@@ -12,10 +12,15 @@
 """
 from __future__ import annotations
 
+import copy
+import json
 import math
 import os
 import re
 import statistics
+import threading
+from bisect import bisect_left
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any
@@ -27,6 +32,8 @@ TRADING_DAYS = engine.TRADING_DAYS
 DAILY_CONTEXT_MIN = 20
 RANGE_CONTEXT_MIN = 60
 K_MAX_POINTS = 101
+AUTO_GRID_MAX_POINTS = 100
+RESULT_CACHE_MAX_ENTRIES = 16
 OPTIMIZE_MIN_IN_SAMPLE_DAYS = 40
 OPTIMIZE_MAX_GRID_COMPARE = 200
 ENV_APP_ENV = "APP_ENV"
@@ -87,11 +94,11 @@ DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
     "in_sample_ratio": 0.70,
     "final_blind_days": 63,
     "min_oos_days": 30,
-    "primary_metric": "total_return_pct",
+    "primary_metric": "total_annual_pct",
     "slippage_pct": 0.05,
     "max_positions": 8,
     "price_limit_pct": None,
-    "sampler": "tpe",
+    "sampler": "auto",
     "n_trials": 24,
     "seed": 42,
     "startup_trials": 8,
@@ -416,11 +423,19 @@ def resolve_plateau_params(params: Mapping[str, Any] | None = None) -> dict[str,
     plateau_sampler = str(
         raw.get("sampler", DEFAULT_PLATEAU_PARAMS["sampler"])
     ).strip().lower()
-    if plateau_sampler not in {"grid", "tpe"}:
+    if plateau_sampler not in {"auto", "grid", "tpe"}:
         raise BacktestError(
-            f"参数高原不支持的 sampler：{plateau_sampler}；可选：grid（穷举热力图）、tpe（贝叶斯采样）"
+            f"参数高原不支持的 sampler：{plateau_sampler}；"
+            f"可选：auto（≤{AUTO_GRID_MAX_POINTS} 组合自动穷举，否则 TPE）、grid（穷举热力图）、tpe（贝叶斯采样）"
         )
     out["sampler"] = plateau_sampler
+    space_points = len(out["k_values"]) * len(out["stop_losses"])
+    out["effective_sampler"] = (
+        "grid"
+        if plateau_sampler == "grid"
+        or (plateau_sampler == "auto" and space_points <= AUTO_GRID_MAX_POINTS)
+        else "tpe"
+    )
     out["n_trials"] = _integer(
         raw, "n_trials", DEFAULT_PLATEAU_PARAMS["n_trials"], minimum=1, maximum=500
     )
@@ -463,6 +478,7 @@ def resolve_optimize_params(params: Mapping[str, Any] | None = None) -> dict[str
                 minimum=0, maximum=2_147_483_647,
             ),
             "sampler": sampler,
+            "effective_sampler": sampler,
             "startup_trials": _integer(
                 raw, "startup_trials", DEFAULT_OPTIMIZE_PARAMS["startup_trials"],
                 minimum=1, maximum=200,
@@ -471,6 +487,102 @@ def resolve_optimize_params(params: Mapping[str, Any] | None = None) -> dict[str
         }
     )
     return out
+
+
+# ---------------------------------------------------------------------------
+# 进程内有界结果缓存（按标的 SQLite 水位指纹自动失效）
+# ---------------------------------------------------------------------------
+
+_RESULT_CACHE_LOCK = threading.Lock()
+_RESULT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+
+def clear_result_cache() -> None:
+    """清空进程内重计算结果缓存（供测试或运维调用）。"""
+    with _RESULT_CACHE_LOCK:
+        _RESULT_CACHE.clear()
+
+
+def _result_cache_key(
+    kind: str,
+    code: str,
+    config: Mapping[str, Any],
+    *,
+    path: str | None = None,
+) -> str | None:
+    try:
+        normalized = data.normalize_code(code)
+        watermark = data.code_watermark(normalized, path=path)
+    except Exception:  # noqa: BLE001 - 缓存缺失或代码非法时不走缓存，让主流程报原错
+        return None
+    canonical = json.dumps(
+        {"kind": kind, "code": normalized, "watermark": watermark, "config": config},
+        sort_keys=True,
+        ensure_ascii=True,
+        default=str,
+    )
+    return canonical
+
+
+def _cache_get(key: str | None) -> dict[str, Any] | None:
+    if not key:
+        return None
+    with _RESULT_CACHE_LOCK:
+        hit = _RESULT_CACHE.get(key)
+        if hit is None:
+            return None
+        _RESULT_CACHE.move_to_end(key)
+        cloned = copy.deepcopy(hit)
+    if isinstance(cloned.get("summary"), dict):
+        cloned["summary"]["cache_hit"] = True
+    return cloned
+
+
+def _cache_put(key: str | None, payload: dict[str, Any]) -> None:
+    if not key:
+        return
+    snapshot = copy.deepcopy(payload)
+    with _RESULT_CACHE_LOCK:
+        _RESULT_CACHE[key] = snapshot
+        _RESULT_CACHE.move_to_end(key)
+        while len(_RESULT_CACHE) > RESULT_CACHE_MAX_ENTRIES:
+            _RESULT_CACHE.popitem(last=False)
+
+
+def peek_plateau_cache(
+    code: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    path: str | None = None,
+) -> dict[str, Any] | None:
+    """只读探测参数高原结果缓存，供路由层在抢重计算锁之前实现毫秒级命中。"""
+    try:
+        config = resolve_plateau_params(params)
+        normalized = data.normalize_code(code)
+        trade_rules = _effective_trade_rules(normalized, config)
+        _apply_resolved_trade_rules(config, trade_rules)
+    except ValueError:
+        return None
+    key = _result_cache_key("plateau", normalized, config, path=path)
+    return _cache_get(key)
+
+
+def peek_optimize_cache(
+    code: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    path: str | None = None,
+) -> dict[str, Any] | None:
+    """只读探测参数搜索结果缓存，供路由层在抢重计算锁之前实现毫秒级命中。"""
+    try:
+        config = resolve_optimize_params(params)
+        normalized = data.normalize_code(code)
+        trade_rules = _effective_trade_rules(normalized, config)
+        _apply_resolved_trade_rules(config, trade_rules)
+    except ValueError:
+        return None
+    key = _result_cache_key("optimize", normalized, config, path=path)
+    return _cache_get(key)
 
 
 # ---------------------------------------------------------------------------
@@ -511,8 +623,75 @@ def _load_series(
     return normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily
 
 
-def _daily_before(daily: list[dict], day: str) -> list[dict]:
+def _daily_before(
+    daily: list[dict], day: str, daily_days: list[str] | None = None
+) -> list[dict]:
+    if daily_days is not None:
+        return daily[: bisect_left(daily_days, day)]
     return [bar for bar in daily if str(bar["trading_day"]) < day]
+
+
+def _daily_day_index(daily: list[dict]) -> list[str]:
+    return [str(bar["trading_day"]) for bar in daily]
+
+
+def _trim_bars_for_daily_context(
+    bars_5m: list[dict],
+    daily_days: list[str],
+    *,
+    explicit_start: str | None,
+    preferred_context: int = RANGE_CONTEXT_MIN,
+    min_context: int = DAILY_CONTEXT_MIN,
+    preserve_min_bars: int = 0,
+) -> list[dict]:
+    """未显式指定 start 时，若开头 5m 日期缺少前置日线，则后移起点至满足前置日线的首个交易日。"""
+    if explicit_start is not None or not bars_5m or not daily_days:
+        return bars_5m
+    first_day = str(bars_5m[0]["trading_day"])
+    if bisect_left(daily_days, first_day) >= preferred_context:
+        return bars_5m
+    days_5m = _trading_days(bars_5m)
+    for target in (preferred_context, min_context):
+        eligible = next(
+            (day for day in days_5m if bisect_left(daily_days, day) >= target),
+            None,
+        )
+        if eligible and eligible > first_day:
+            trimmed = [bar for bar in bars_5m if str(bar["trading_day"]) >= eligible]
+            if len(trimmed) >= preserve_min_bars:
+                return trimmed
+    return bars_5m
+
+
+def _grid_signature(grid_dict: dict) -> tuple[Any, ...]:
+    """网格结构签名：用于零误差去重（不同 k 被成本门槛或 tick 截断成完全相同网格时复用）。"""
+    return (
+        tuple(grid_dict["levels"]),
+        int(grid_dict["shares_per_grid"]),
+        float(grid_dict["capital"]),
+        round(float(grid_dict["gap_pct"]), 8),
+    )
+
+
+def _effective_stop_key(
+    grid_dict: dict,
+    stop: float,
+    prepared: engine.PreparedBars,
+    reanchor_mode: str,
+) -> float:
+    """止损等价类键：静态网格下窗口最低价从未触及止损线时与 stop=0 100% 等价。"""
+    stop_val = float(stop)
+    if stop_val <= 0.0:
+        return 0.0
+    if reanchor_mode == "breakout":
+        return stop_val
+    levels = grid_dict.get("levels") or ()
+    if not levels:
+        return stop_val
+    stop_price = float(levels[0]) * (1.0 - stop_val / 100.0)
+    if stop_price < prepared.min_price - 1e-12:
+        return 0.0
+    return stop_val
 
 
 def _trading_days(bars: list[dict]) -> list[str]:
@@ -1174,6 +1353,7 @@ def _blind_test(
     locked_stop: float,
     config: dict,
     trade_rules: dict[str, Any] | None = None,
+    daily_days: list[str] | None = None,
 ) -> dict | None:
     if not blind_days:
         return None
@@ -1184,7 +1364,7 @@ def _blind_test(
         "lot_size": grid.LOT_SIZE,
         "t_plus": 1,
     }
-    daily_context = _daily_before(daily, blind_days[0])
+    daily_context = _daily_before(daily, blind_days[0], daily_days)
     if len(daily_context) < DAILY_CONTEXT_MIN:
         return None
     try:
@@ -1243,14 +1423,36 @@ def run_plateau(
     params: Mapping[str, Any] | None = None,
     *,
     path: str | None = None,
+    use_cache: bool = True,
 ) -> dict:
     """滚动窗口参数高原：K × 破网止损扫描、样本外验证、锁定 + 盲测。"""
     config = resolve_plateau_params(params)
+    normalized_probe = data.normalize_code(code)
+    trade_rules = _effective_trade_rules(normalized_probe, config)
+    _apply_resolved_trade_rules(config, trade_rules)
+
+    cache_key = (
+        _result_cache_key("plateau", normalized_probe, config, path=path)
+        if use_cache
+        else None
+    )
+    if use_cache:
+        cached_payload = _cache_get(cache_key)
+        if cached_payload is not None:
+            return cached_payload
+
     normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
-    trade_rules = _effective_trade_rules(normalized, config)
-    _apply_resolved_trade_rules(config, trade_rules)
+    daily_days = _daily_day_index(daily)
+    bars_5m = _trim_bars_for_daily_context(
+        bars_5m,
+        daily_days,
+        explicit_start=config["start"],
+        preferred_context=DAILY_CONTEXT_MIN,
+        min_context=DAILY_CONTEXT_MIN,
+        preserve_min_bars=MIN_BARS_5M,
+    )
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
     total_days = len(days)
@@ -1278,18 +1480,26 @@ def run_plateau(
 
     k_list = config["k_values"]
     stop_losses = config["stop_losses"]
+    effective_sampler = str(config["effective_sampler"])
+    lower_is_better = metrics.is_lower_better(config["primary_metric"])
+    opt_direction = "minimize" if lower_is_better else "maximize"
+
     cell_metrics: dict[tuple[float, float], list[dict]] = {
         (k, stop): [] for k in k_list for stop in stop_losses
     }
     folds: list[dict] = []
+    fold_contexts: list[dict[str, Any]] = []
     skipped_folds: list[dict] = []
     tpe_evaluated_total = 0
+    unique_backtests_executed = 0
+    dedup_saved_backtests = 0
+    backfilled_evaluations = 0
 
     for window in windows:
         is_start, is_end, oos_start, oos_end = window
         in_days = days[is_start:is_end]
         oos_day_list = days[oos_start:oos_end]
-        daily_is_context = _daily_before(daily, in_days[0])
+        daily_is_context = _daily_before(daily, in_days[0], daily_days)
         if len(daily_is_context) < DAILY_CONTEXT_MIN:
             skipped_folds.append(
                 {
@@ -1300,17 +1510,22 @@ def run_plateau(
             continue
         grids: dict[float, dict] = {}
         fold_metrics: dict[tuple[float, float], dict] = {}
+        eval_dedup_cache: dict[tuple[tuple[Any, ...], float], dict] = {}
         in_bars = _flatten(grouped, in_days)
         # 同一窗口的 24~84 次试验共享同一份预编译 bar 序列。
         prepared_in_bars = engine.prepare_bars(in_bars)
 
-        def grid_for(k_value: float) -> dict | None:
-            cached = grids.get(k_value)
+        def grid_for(
+            k_value: float,
+            _grids: dict[float, dict] = grids,
+            _daily_ctx: list[dict] = daily_is_context,
+        ) -> dict | None:
+            cached = _grids.get(k_value)
             if cached is not None:
                 return cached
             try:
                 built = _build_grid_for(
-                    daily_is_context,
+                    _daily_ctx,
                     capital=config["capital"],
                     k=k_value,
                     fee=config["fee"],
@@ -1330,50 +1545,75 @@ def run_plateau(
                 return None
             if built["shares_per_grid"] <= 0:
                 return None
-            grids[k_value] = built
+            _grids[k_value] = built
             return built
 
+        def eval_in_sample(
+            k_val: float,
+            stop_val: float,
+            *,
+            _prepared: engine.PreparedBars = prepared_in_bars,
+            _grid_fn=grid_for,
+            _fold_metrics: dict[tuple[float, float], dict] = fold_metrics,
+            _dedup: dict[tuple[tuple[Any, ...], float], dict] = eval_dedup_cache,
+        ) -> dict | None:
+            nonlocal unique_backtests_executed, dedup_saved_backtests
+            key = (float(k_val), float(stop_val))
+            if key in _fold_metrics:
+                return _fold_metrics[key]
+            built = _grid_fn(key[0])
+            if built is None:
+                return None
+            dedup_key = (
+                _grid_signature(built),
+                _effective_stop_key(
+                    built, key[1], _prepared, config["reanchor_mode"]
+                ),
+            )
+            cached_metric = _dedup.get(dedup_key)
+            if cached_metric is not None:
+                dedup_saved_backtests += 1
+                _fold_metrics[key] = cached_metric
+                return cached_metric
+            unique_backtests_executed += 1
+            found = engine.run_backtest(
+                _prepared,
+                built,
+                config["fee"],
+                config["min_fee"],
+                stop_loss_pct=key[1],
+                slippage_pct=config["slippage_pct"],
+                max_positions=config["max_positions"],
+                price_limit_pct=config["price_limit_pct"],
+                stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                t_plus=trade_rules["t_plus"],
+                record_trades=False,
+                daily_equity_only=True,
+                auto_base_from_price=config.get("auto_base_position", False),
+                **_reanchor_engine_kwargs(
+                    config, trade_rules, daily, k=float(key[0])
+                ),
+            )
+            computed = metrics.compute_metrics(found, float(built["capital"]))
+            _dedup[dedup_key] = computed
+            _fold_metrics[key] = computed
+            return computed
+
         fold_search: dict | None = None
-        if config["sampler"] == "tpe":
+        if effective_sampler == "tpe":
             # TPE 快速模式：每个滚动窗口只回测 n_trials 个候选，而不是全网格。
             from . import optimizer  # 局部导入：优化器属于可选组件
 
             def evaluate_candidate(candidate: Mapping[str, Any]) -> float:
-                key = (float(candidate["k"]), float(candidate["stop_loss"]))
-                if key in fold_metrics:
-                    return _metric_number(
-                        fold_metrics[key].get(config["primary_metric"])
-                    )
-                built = grid_for(key[0])
-                if built is None:
+                found_metric = eval_in_sample(
+                    float(candidate["k"]), float(candidate["stop_loss"])
+                )
+                if found_metric is None:
                     raise BacktestError(
-                        f"k={key[0]} 网格不可用（资金不足一手或日线不足）"
+                        f"k={candidate['k']} 网格不可用（资金不足一手或日线不足）"
                     )
-                found = engine.run_backtest(
-                    prepared_in_bars,
-                    built,
-                    config["fee"],
-                    config["min_fee"],
-                    stop_loss_pct=key[1],
-                    slippage_pct=config["slippage_pct"],
-                    max_positions=config["max_positions"],
-                    price_limit_pct=config["price_limit_pct"],
-                    stamp_tax_rate=trade_rules["stamp_tax_rate"],
-                    transfer_fee_pct=trade_rules["transfer_fee_pct"],
-                    t_plus=trade_rules["t_plus"],
-                    record_trades=False,
-                    daily_equity_only=True,
-                    auto_base_from_price=config.get("auto_base_position", False),
-                    **_reanchor_engine_kwargs(
-                        config, trade_rules, daily, k=float(key[0])
-                    ),
-                )
-                fold_metrics[key] = metrics.compute_metrics(
-                    found, float(built["capital"])
-                )
-                return _metric_number(
-                    fold_metrics[key].get(config["primary_metric"])
-                )
+                return _metric_number(found_metric.get(config["primary_metric"]))
 
             tpe_result = optimizer.search(
                 evaluate_candidate,
@@ -1382,6 +1622,7 @@ def run_plateau(
                 seed=config["seed"],
                 sampler="tpe",
                 startup_trials=config["startup_trials"],
+                direction=opt_direction,
             )
             best_params = dict(tpe_result["best"]["params"])
             tpe_evaluated_total += int(tpe_result["evaluated"])
@@ -1404,31 +1645,10 @@ def run_plateau(
             }
         else:
             for k in k_list:
-                grid_dict = grid_for(k)
-                if grid_dict is None:
+                if grid_for(k) is None:
                     continue
                 for stop in stop_losses:
-                    backtest = engine.run_backtest(
-                        prepared_in_bars,
-                        grid_dict,
-                        config["fee"],
-                        config["min_fee"],
-                        stop_loss_pct=stop,
-                        slippage_pct=config["slippage_pct"],
-                        max_positions=config["max_positions"],
-                        price_limit_pct=config["price_limit_pct"],
-                        stamp_tax_rate=trade_rules["stamp_tax_rate"],
-                        transfer_fee_pct=trade_rules["transfer_fee_pct"],
-                        t_plus=trade_rules["t_plus"],
-                        record_trades=False,
-                        daily_equity_only=True,
-                        auto_base_from_price=config.get("auto_base_position", False),
-                        **_reanchor_engine_kwargs(
-                            config, trade_rules, daily, k=float(k)
-                        ),
-                    )
-                    fold_metric = metrics.compute_metrics(backtest, float(grid_dict["capital"]))
-                    fold_metrics[(k, stop)] = fold_metric
+                    eval_in_sample(k, stop)
         if not fold_metrics:
             skipped_folds.append(
                 {
@@ -1437,13 +1657,13 @@ def run_plateau(
                 }
             )
             continue
-        if config["sampler"] == "tpe":
-            pass  # selected_k / selected_stop 已由 TPE 选出，不做邻域平滑
+        if effective_sampler == "tpe":
+            pass  # selected_k / selected_stop 已由 TPE 选出；全窗口汇总阶段做去偏补测
         else:
             selected_k, selected_stop, _score = _select_plateau(
                 fold_metrics, k_list, stop_losses, config["primary_metric"]
             )
-        daily_oos_context = _daily_before(daily, oos_day_list[0])
+        daily_oos_context = _daily_before(daily, oos_day_list[0], daily_days)
         if len(daily_oos_context) < DAILY_CONTEXT_MIN:
             skipped_folds.append(
                 {
@@ -1522,6 +1742,12 @@ def run_plateau(
                 "lookahead_free": True,
             }
         )
+        fold_contexts.append(
+            {
+                "eval_fn": eval_in_sample,
+                "fold_metrics": fold_metrics,
+            }
+        )
         # 只有样本外也成功的窗口才计入 cells，保证 fold_count 与 folds 一致
         for key, fold_metric in fold_metrics.items():
             cell_metrics[key].append(fold_metric)
@@ -1540,12 +1766,46 @@ def run_plateau(
             f"实际 {actual_coverage} 个"
         )
 
+    # TPE 去偏补测：对所有被某窗口选中的组合及按均值排名前 5 的候选，在缺失窗口补齐
+    # 样本内回测，确保参与最终锁定的候选均具备完整 fold_count，杜绝「1 窗口偏科生胜出」。
+    if effective_sampler == "tpe" and len(fold_contexts) > 1:
+        candidate_keys: set[tuple[float, float]] = {
+            (float(fold["selected_k"]), float(fold["selected_stop_loss"]))
+            for fold in folds
+        }
+        sampled_ranked = [
+            (
+                key,
+                _mean(
+                    [
+                        _metric_number(item.get(config["primary_metric"]))
+                        for item in items
+                    ]
+                ),
+            )
+            for key, items in cell_metrics.items()
+            if items
+        ]
+        sampled_ranked.sort(key=lambda pair: pair[1], reverse=not lower_is_better)
+        for key, _score in sampled_ranked[:5]:
+            candidate_keys.add(key)
+
+        for cand_k, cand_stop in sorted(candidate_keys):
+            cand_key = (cand_k, cand_stop)
+            for ctx in fold_contexts:
+                if cand_key in ctx["fold_metrics"]:
+                    continue
+                filled = ctx["eval_fn"](cand_k, cand_stop)
+                if filled is not None:
+                    cell_metrics[cand_key].append(filled)
+                    backfilled_evaluations += 1
+
     cells: list[dict] = []
     cells_total = len(k_list) * len(stop_losses)
     for k in k_list:
         for stop in stop_losses:
             found = cell_metrics[(k, stop)]
-            if config["sampler"] == "tpe" and not found:
+            if effective_sampler == "tpe" and not found:
                 continue  # TPE 只回测被采样到的组合，热力图允许稀疏
             aggregated = metrics.aggregate_metrics(found)
             cells.append(
@@ -1553,7 +1813,7 @@ def run_plateau(
                     "k": k,
                     "stop_loss": stop,
                     "fold_count": len(found),
-                    "sampled": bool(config["sampler"] == "tpe"),
+                    "sampled": bool(effective_sampler == "tpe"),
                     "metrics": aggregated,
                     "plateau_score": metrics.plateau_score(
                         aggregated, config["primary_metric"]
@@ -1580,24 +1840,33 @@ def run_plateau(
         (float(cell["k"]), float(cell["stop_loss"])): float(cell["plateau_score"])
         for cell in cells
     }
+    cell_fold_counts = {
+        (float(cell["k"]), float(cell["stop_loss"])): int(cell["fold_count"])
+        for cell in cells
+    }
     max_count = max(counts.values())
     top_count_keys = [k for k, v in counts.items() if v == max_count]
     if max_count >= 2 and len(top_count_keys) == 1:
         locked_key = top_count_keys[0]
     else:
-        # 无明显唯一众数（如 TPE 各窗口选参不同）时，优先按跨窗口 plateau_score 锁定高原中心
+        # 无明显唯一众数时，在全窗口覆盖的候选里按跨窗口 plateau_score 锁定高原中心；
+        # 样本外均值并列比较按指标方向对齐（回撤类取负）。
+        def _oos_tie_score(key: tuple[float, float]) -> float:
+            vals = [
+                _metric_number(fold["oos_metrics"].get(config["primary_metric"]))
+                for fold in folds
+                if (float(fold["selected_k"]), float(fold["selected_stop_loss"])) == key
+            ]
+            avg = _mean(vals)
+            return -avg if lower_is_better else avg
+
         locked_key = max(
             counts,
             key=lambda key: (
+                cell_fold_counts.get(key, 0) >= len(folds),
                 plateau_scores.get(key, float("-inf")),
                 counts[key],
-                _mean(
-                    [
-                        _metric_number(fold["oos_metrics"].get(config["primary_metric"]))
-                        for fold in folds
-                        if (float(fold["selected_k"]), float(fold["selected_stop_loss"])) == key
-                    ]
-                ),
+                _oos_tie_score(key),
             ),
         )
     locked_k, locked_stop = locked_key
@@ -1610,6 +1879,7 @@ def run_plateau(
         locked_stop=locked_stop,
         config=config,
         trade_rules=trade_rules,
+        daily_days=daily_days,
     )
     locked_cell = next(
         (
@@ -1619,6 +1889,32 @@ def run_plateau(
         ),
         None,
     )
+    # 基于最新日线预览锁定参数对应的实盘网格，供前端看板同源展示。
+    locked_grid_config: dict | None = None
+    try:
+        if len(daily) >= DAILY_CONTEXT_MIN:
+            preview_grid = _build_grid_for(
+                daily,
+                capital=config["capital"],
+                k=locked_k,
+                fee=config["fee"],
+                min_fee=config["min_fee"],
+                slippage=config["slippage_pct"],
+                stamp_tax_rate=trade_rules["stamp_tax_rate"],
+                transfer_fee_pct=trade_rules["transfer_fee_pct"],
+                tick_size=trade_rules["tick_size"],
+                lot_size=trade_rules["lot_size"],
+                lower_override=config.get("lower"),
+                upper_override=config.get("upper"),
+                single_lot=config.get("single_lot", False),
+                auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
+                band_mode=config.get("band_mode", "60d_hl"),
+            )
+            if preview_grid["shares_per_grid"] > 0:
+                locked_grid_config = _grid_config(preview_grid, include_levels=True)
+    except (BacktestError, ValueError):
+        locked_grid_config = None
+
     locked = {
         "k": locked_k,
         "stop_loss": locked_stop,
@@ -1626,9 +1922,10 @@ def run_plateau(
             locked_cell["plateau_score"] if locked_cell is not None else None
         ),
         "metrics": locked_cell["metrics"] if locked_cell is not None else None,
+        "grid_config": locked_grid_config,
         "selection": (
             "tpe_fold_selection"
-            if config["sampler"] == "tpe"
+            if effective_sampler == "tpe"
             else "fold_selection_mode"
         ),
         "blind": blind,
@@ -1639,18 +1936,40 @@ def run_plateau(
         _metric_number(fold["oos_metrics"].get(config["primary_metric"]))
         for fold in folds
     ]
+    oos_profit_series = (
+        [
+            _metric_number(fold["oos_metrics"].get("total_return_pct"))
+            for fold in folds
+        ]
+        if lower_is_better
+        else oos_primary
+    )
+    blind_profit_val = (
+        _metric_number(
+            blind["metrics"].get(
+                "total_return_pct" if lower_is_better else config["primary_metric"]
+            )
+        )
+        if blind
+        else None
+    )
+    total_tpe_evals = tpe_evaluated_total + backfilled_evaluations
     summary = {
         "fold_count": len(folds),
         "skipped_folds": len(skipped_folds),
         "oos_coverage_days": actual_coverage,
         "oos_coverage_months": actual_coverage / 21.0,
         "positive_oos_ratio": (
-            sum(1 for value in oos_primary if value > 0) / len(oos_primary)
-            if oos_primary
+            sum(1 for value in oos_profit_series if value > 0) / len(oos_profit_series)
+            if oos_profit_series
             else 0.0
         ),
         "oos_primary_mean": _mean(oos_primary),
-        "oos_primary_worst": min(oos_primary) if oos_primary else 0.0,
+        "oos_primary_worst": (
+            (max(oos_primary) if lower_is_better else min(oos_primary))
+            if oos_primary
+            else 0.0
+        ),
         "oos_primary_stdev": (
             statistics.stdev(oos_primary) if len(oos_primary) > 1 else 0.0
         ),
@@ -1661,19 +1980,23 @@ def run_plateau(
         "final_blind_days": config["final_blind_days"],
         "blind_days": len(blind_days),
         "blind_positive": (
-            (_metric_number(blind["metrics"].get(config["primary_metric"])) > 0)
-            if blind
-            else None
+            (blind_profit_val > 0) if blind_profit_val is not None else None
         ),
         "parameter_change_count": change_count,
-        "sampler": config["sampler"],
+        "requested_sampler": config["sampler"],
+        "effective_sampler": effective_sampler,
+        "sampler": effective_sampler,
         "n_trials": config["n_trials"],
         "cells_total": cells_total,
         "cells_evaluated": len(cells),
-        "trials_evaluated": tpe_evaluated_total,
+        "trials_evaluated": total_tpe_evals,
+        "backfilled_evaluations": backfilled_evaluations,
+        "unique_backtests_executed": unique_backtests_executed,
+        "dedup_saved_backtests": dedup_saved_backtests,
+        "cache_hit": False,
         "speedup_vs_grid": (
-            round(cells_total * len(folds) / tpe_evaluated_total, 2)
-            if config["sampler"] == "tpe" and tpe_evaluated_total > 0
+            round(cells_total * len(folds) / total_tpe_evals, 2)
+            if effective_sampler == "tpe" and total_tpe_evals > 0
             else None
         ),
         "reanchor_mode": config["reanchor_mode"],
@@ -1723,7 +2046,7 @@ def run_plateau(
         "bars_daily": len(daily),
         "min_bars_5m": MIN_BARS_5M,
     }
-    return _jsonable(
+    result_payload = _jsonable(
         {
             "context": context,
             "config": config,
@@ -1743,6 +2066,12 @@ def run_plateau(
             "data_snapshot": data_snapshot,
         }
     )
+    if use_cache:
+        _cache_put(cache_key, result_payload)
+    return result_payload
+
+
+run_plateau._supports_result_cache = True  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
@@ -1754,6 +2083,7 @@ def run_optimize(
     params: Mapping[str, Any] | None = None,
     *,
     path: str | None = None,
+    use_cache: bool = True,
 ) -> dict:
     """参数搜索：样本内用 TPE（缺 optuna 时自动退化为穷举）选参，样本外验证。
 
@@ -1764,11 +2094,32 @@ def run_optimize(
     from . import optimizer  # 局部导入：优化器属于可选组件
 
     config = resolve_optimize_params(params)
+    normalized_probe = data.normalize_code(code)
+    trade_rules = _effective_trade_rules(normalized_probe, config)
+    _apply_resolved_trade_rules(config, trade_rules)
+
+    cache_key = (
+        _result_cache_key("optimize", normalized_probe, config, path=path)
+        if use_cache
+        else None
+    )
+    if use_cache:
+        cached_payload = _cache_get(cache_key)
+        if cached_payload is not None:
+            return cached_payload
+
     normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily = _load_series(
         code, start=config["start"], end=config["end"], path=path
     )
-    trade_rules = _effective_trade_rules(normalized, config)
-    _apply_resolved_trade_rules(config, trade_rules)
+    daily_days = _daily_day_index(daily)
+    bars_5m = _trim_bars_for_daily_context(
+        bars_5m,
+        daily_days,
+        explicit_start=config["start"],
+        preferred_context=DAILY_CONTEXT_MIN,
+        min_context=DAILY_CONTEXT_MIN,
+        preserve_min_bars=MIN_BARS_5M,
+    )
     grouped = _group_bars(bars_5m)
     days = sorted(grouped)
     total_days = len(days)
@@ -1785,12 +2136,12 @@ def run_optimize(
         )
     is_day_list = days[:in_sample_days]
     oos_day_list = days[in_sample_days:]
-    daily_is_context = _daily_before(daily, is_day_list[0])
+    daily_is_context = _daily_before(daily, is_day_list[0], daily_days)
     if len(daily_is_context) < DAILY_CONTEXT_MIN:
         raise InsufficientDataError(
             f"样本内开始日之前的日线仅 {len(daily_is_context)} 根（<{DAILY_CONTEXT_MIN}）"
         )
-    daily_oos_context = _daily_before(daily, oos_day_list[0])
+    daily_oos_context = _daily_before(daily, oos_day_list[0], daily_days)
     if len(daily_oos_context) < DAILY_CONTEXT_MIN:
         raise InsufficientDataError(
             f"样本外开始日之前的日线仅 {len(daily_oos_context)} 根（<{DAILY_CONTEXT_MIN}）"
@@ -1801,10 +2152,17 @@ def run_optimize(
     prepared_is_bars = engine.prepare_bars(is_bars)
     prepared_oos_bars = engine.prepare_bars(oos_bars)
 
+    lower_is_better = metrics.is_lower_better(config["primary_metric"])
+    opt_direction = "minimize" if lower_is_better else "maximize"
+
     grid_cache: dict[float, dict] = {}
     metric_cache: dict[tuple[float, float], dict] = {}
+    eval_dedup_cache: dict[tuple[tuple[Any, ...], float], dict] = {}
+    unique_backtests_executed = 0
+    dedup_saved_backtests = 0
 
     def metrics_for(k: float, stop: float) -> tuple[dict, dict]:
+        nonlocal unique_backtests_executed, dedup_saved_backtests
         key = (float(k), float(stop))
         if key in metric_cache:
             return metric_cache[key], grid_cache[float(k)]
@@ -1833,6 +2191,19 @@ def run_optimize(
                 f"k={k} 时每格资金不足一手（约需 "
                 f"{grid_dict['anchor_price'] * 100:.0f} 元/格）"
             )
+        dedup_key = (
+            _grid_signature(grid_dict),
+            _effective_stop_key(
+                grid_dict, float(stop), prepared_is_bars, config["reanchor_mode"]
+            ),
+        )
+        cached_metric = eval_dedup_cache.get(dedup_key)
+        if cached_metric is not None:
+            dedup_saved_backtests += 1
+            metric_cache[key] = cached_metric
+            return cached_metric, grid_dict
+
+        unique_backtests_executed += 1
         backtest = engine.run_backtest(
             prepared_is_bars,
             grid_dict,
@@ -1853,6 +2224,7 @@ def run_optimize(
             ),
         )
         found = metrics.compute_metrics(backtest, float(grid_dict["capital"]))
+        eval_dedup_cache[dedup_key] = found
         metric_cache[key] = found
         return found, grid_dict
 
@@ -1871,6 +2243,7 @@ def run_optimize(
         seed=config["seed"],
         sampler=config["sampler"],
         startup_trials=config["startup_trials"],
+        direction=opt_direction,
     )
     best_params = dict(search["best"]["params"])
     if "k" not in best_params or "stop_loss" not in best_params:
@@ -1932,7 +2305,12 @@ def run_optimize(
                     continue
                 grid_evaluated += 1
                 value = _metric_number(found.get(config["primary_metric"]))
-                if grid_best is None or value > grid_best["value"]:
+                is_better = grid_best is None or (
+                    value < grid_best["value"]
+                    if lower_is_better
+                    else value > grid_best["value"]
+                )
+                if is_better:
                     grid_best = {
                         "params": {"k": float(k), "stop_loss": float(stop)},
                         "value": value,
@@ -1954,9 +2332,16 @@ def run_optimize(
         for trial in search["trials"]
         if trial.get("state") == "complete" and trial.get("value") is not None
     ]
-    complete_trials.sort(key=lambda trial: float(trial["value"]), reverse=True)
+    complete_trials.sort(
+        key=lambda trial: float(trial["value"]), reverse=not lower_is_better
+    )
     top = complete_trials[:5]
     evaluated = int(search["evaluated"])
+    oos_profit_val = _metric_number(
+        oos_metrics.get(
+            "total_return_pct" if lower_is_better else config["primary_metric"]
+        )
+    )
     summary = {
         "primary_metric": config["primary_metric"],
         "in_sample_days": len(is_day_list),
@@ -1966,12 +2351,13 @@ def run_optimize(
         "grid_points": grid_points,
         "trials_requested": int(search["n_trials"]),
         "trials_evaluated": evaluated,
+        "unique_backtests_executed": unique_backtests_executed,
+        "dedup_saved_backtests": dedup_saved_backtests,
+        "cache_hit": False,
         "speedup_vs_grid": round(grid_points / evaluated, 2) if evaluated else None,
         "strategy": search["strategy"],
         "fallback_reason": search["fallback_reason"],
-        "best_is_oos_positive": _metric_number(
-            oos_metrics.get(config["primary_metric"])
-        ) > 0,
+        "best_is_oos_positive": oos_profit_val > 0,
         "reanchor_mode": config["reanchor_mode"],
         "reanchor_days": config["reanchor_days"],
         "reanchor_cooldown_days": config["reanchor_cooldown_days"],
@@ -2021,7 +2407,7 @@ def run_optimize(
         "lookahead_free": True,
         **_grid_config(best_grid, include_levels=False),
     }
-    return _jsonable(
+    result_payload = _jsonable(
         {
             "context": context,
             "config": output_config,
@@ -2051,3 +2437,9 @@ def run_optimize(
             "data_snapshot": data_snapshot,
         }
     )
+    if use_cache:
+        _cache_put(cache_key, result_payload)
+    return result_payload
+
+
+run_optimize._supports_result_cache = True  # type: ignore[attr-defined]

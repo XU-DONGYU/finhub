@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -18,6 +20,62 @@ from . import data, report, service
 
 router = APIRouter(tags=["backtest5m"])
 _HEAVY_BACKTEST_LOCK = threading.Lock()
+_HEAVY_MAX_WAITERS = 2
+_HEAVY_WAIT_TIMEOUT_S = 30.0
+
+
+class _HeavyTaskGate:
+    """重计算单并发有界排队门禁：最多 1 个执行 + ``_HEAVY_MAX_WAITERS`` 个短时等待。"""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._busy = False
+        self._waiters = 0
+
+    @contextmanager
+    def slot(self):
+        with self._cond:
+            if self._busy:
+                if self._waiters >= _HEAVY_MAX_WAITERS:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="已有 5 分钟参数高原/搜索任务在运行，排队已满，请稍后重试",
+                        headers={"Retry-After": "5"},
+                    )
+                self._waiters += 1
+                deadline = time.monotonic() + _HEAVY_WAIT_TIMEOUT_S
+                try:
+                    while self._busy:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise HTTPException(
+                                status_code=409,
+                                detail="已有 5 分钟参数高原/搜索任务在运行，等待超时，请稍后重试",
+                                headers={"Retry-After": "5"},
+                            )
+                        self._cond.wait(timeout=remaining)
+                finally:
+                    self._waiters -= 1
+            self._busy = True
+
+        acquired_lock = _HEAVY_BACKTEST_LOCK.acquire(timeout=_HEAVY_WAIT_TIMEOUT_S)
+        try:
+            if not acquired_lock:
+                raise HTTPException(
+                    status_code=409,
+                    detail="已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成",
+                    headers={"Retry-After": "5"},
+                )
+            yield
+        finally:
+            if acquired_lock:
+                _HEAVY_BACKTEST_LOCK.release()
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
+
+
+_HEAVY_GATE = _HeavyTaskGate()
 
 DATA_NOTE = (
     "5 分钟数据来自本地 SQLite 缓存（data/intraday.sqlite3，可用 "
@@ -123,8 +181,8 @@ class PlateauRequest(_CommonRequest):
     min_oos_days: int = Field(
         service.DEFAULT_PLATEAU_PARAMS["min_oos_days"], ge=0, le=100_000
     )
-    primary_metric: str = "total_return_pct"
-    sampler: str = "tpe"
+    primary_metric: str = service.DEFAULT_PLATEAU_PARAMS["primary_metric"]
+    sampler: str = service.DEFAULT_PLATEAU_PARAMS["sampler"]
     n_trials: int = Field(24, ge=1, le=500)
     seed: int = Field(42, ge=0)
     startup_trials: int = Field(8, ge=1, le=200)
@@ -143,10 +201,10 @@ class OptimizeRequest(_CommonRequest):
     min_oos_days: int = Field(
         service.DEFAULT_OPTIMIZE_PARAMS["min_oos_days"], ge=0, le=100_000
     )
-    primary_metric: str = "total_return_pct"
+    primary_metric: str = service.DEFAULT_OPTIMIZE_PARAMS["primary_metric"]
     n_trials: int = Field(40, ge=1, le=500)
     seed: int = Field(42, ge=0)
-    sampler: str = "tpe"
+    sampler: str = service.DEFAULT_OPTIMIZE_PARAMS["sampler"]
     startup_trials: int = Field(8, ge=1, le=200)
     compare_grid: bool = True
 
@@ -265,7 +323,9 @@ def trade_rules(code: str, price_limit_pct: float | None = None) -> dict:
 def run(request: RunRequest) -> dict:
     """单次 5 分钟回测；响应回显解析后的 ``resolved`` 交易规则。"""
     try:
-        payload = service.run_single(request.code, request.model_dump())
+        payload = service.run_single(
+            request.code, request.model_dump(exclude_unset=True)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "data": payload}
@@ -279,17 +339,16 @@ def plateau(request: PlateauRequest) -> dict:
             status_code=403,
             detail="当前环境已关闭在线参数高原/参数搜索（重计算），请在本地开发机运行或设置 FINHUB_HEAVY_BACKTEST_ENABLED=1",
         )
-    if not _HEAVY_BACKTEST_LOCK.acquire(blocking=False):
-        raise HTTPException(
-            status_code=409,
-            detail="已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成",
-        )
-    try:
-        payload = service.run_plateau(request.code, request.model_dump())
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    finally:
-        _HEAVY_BACKTEST_LOCK.release()
+    params = request.model_dump(exclude_unset=True)
+    if getattr(service.run_plateau, "_supports_result_cache", False):
+        cached = service.peek_plateau_cache(request.code, params)
+        if cached is not None:
+            return {"ok": True, "data": cached}
+    with _HEAVY_GATE.slot():
+        try:
+            payload = service.run_plateau(request.code, params)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "data": payload}
 
 
@@ -301,24 +360,25 @@ def optimize(request: OptimizeRequest) -> dict:
             status_code=403,
             detail="当前环境已关闭在线参数高原/参数搜索（重计算），请在本地开发机运行或设置 FINHUB_HEAVY_BACKTEST_ENABLED=1",
         )
-    if not _HEAVY_BACKTEST_LOCK.acquire(blocking=False):
-        raise HTTPException(
-            status_code=409,
-            detail="已有 5 分钟参数高原/搜索任务在运行，请等待当前任务完成",
-        )
-    try:
-        payload = service.run_optimize(request.code, request.model_dump())
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    finally:
-        _HEAVY_BACKTEST_LOCK.release()
+    params = request.model_dump(exclude_unset=True)
+    if getattr(service.run_optimize, "_supports_result_cache", False):
+        cached = service.peek_optimize_cache(request.code, params)
+        if cached is not None:
+            return {"ok": True, "data": cached}
+    with _HEAVY_GATE.slot():
+        try:
+            payload = service.run_optimize(request.code, params)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "data": payload}
 
 
 @router.post("/backtest5m/report")
 def create_report(request: ReportRequest) -> dict:
     """生成绩效 HTML 报告：默认内置自包含渲染（零绘图依赖）。"""
-    params = request.model_dump(exclude={"engine", "title", "max_trades"})
+    params = request.model_dump(
+        exclude={"engine", "title", "max_trades"}, exclude_unset=True
+    )
     try:
         result = service.run_single(request.code, params)
         payload = report.build_report(
