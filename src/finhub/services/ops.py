@@ -23,21 +23,21 @@ def health(repos: Repos, db) -> dict:
         db_ok = False
     last_screen_run = screening.last_screen_run_at(repos)
     last_track = repos.ops.last_success("track")
-    if not last_track:
-        meta = repos.ops.get_meta("last_track_sync")
-        if meta:
-            last_track = {"finished_at": meta}
+    track_job_ts = str((last_track or {}).get("finished_at") or "").strip() or None
+    track_meta = repos.ops.get_meta("last_track_sync")
+    track_meta_ts = str(track_meta or "").strip() or None
+    last_track_sync = screening._pick_latest_timestamp(track_job_ts, track_meta_ts)
     return {
         "status": "ok" if db_ok else "degraded",
         "version": __version__,
         "db": db_ok,
         "db_size_mb": db.size_mb(),
         "last_screen_run": last_screen_run,
-        "last_track_sync": (last_track or {}).get("finished_at"),
+        "last_track_sync": last_track_sync,
     }
 
 
-_LEGACY_SOURCE_IDS = frozenset({
+RETIRED_LEGACY_SOURCE_IDS: tuple[str, ...] = (
     "legacy:screener",
     "sse_share",
     "szse_share",
@@ -45,8 +45,17 @@ _LEGACY_SOURCE_IDS = frozenset({
     "csi_weight",
     "cni_weight",
     "csi_cons",
+)
+
+_LEGACY_SOURCE_IDS = frozenset({
+    *RETIRED_LEGACY_SOURCE_IDS,
     "tencent:bars:us_etf",
 })
+
+
+def prune_legacy_sources(repos: Repos) -> int:
+    """清理已完成迁移/下线的历史 source_status 记录。"""
+    return repos.ops.delete_sources(RETIRED_LEGACY_SOURCE_IDS)
 
 
 def source_list(repos: Repos, settings: Settings | None = None) -> list[dict]:

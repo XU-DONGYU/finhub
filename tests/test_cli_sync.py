@@ -232,7 +232,7 @@ def test_sync_help_lists_targets_and_drops_legacy_db_options(capsys):
 
     assert exc.value.code == 0
     text = capsys.readouterr().out
-    assert "{screen,track,overlap,dragon,all}" in text
+    assert "{screen,track,overlap,dragon,universe,all}" in text
     assert "migrate" in text
     for obsolete in ("--screener-db", "--ashare-db", "--ashare-www"):
         assert obsolete not in text

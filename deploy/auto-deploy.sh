@@ -263,7 +263,7 @@ WAIT_LOOPS=0
 [ "$CI_MODE" = 1 ] && WAIT_LOOPS=9
 for _w in $(seq 0 "$WAIT_LOOPS"); do
   BUSY=""
-  for u in finhub-screen finhub-track finhub-dragon finhub-backup; do
+  for u in finhub-screen finhub-track finhub-dragon finhub-universe finhub-backup; do
     if systemctl is-active --quiet "$u.service" 2>/dev/null; then BUSY="$BUSY $u"; fi
   done
   [ -z "$BUSY" ] && break

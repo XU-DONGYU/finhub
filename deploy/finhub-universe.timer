@@ -1,0 +1,10 @@
+[Unit]
+Description=Run finhub universe sync weekly
+
+[Timer]
+OnCalendar=Sun *-*-* 04:15
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

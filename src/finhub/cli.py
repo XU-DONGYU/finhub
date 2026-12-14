@@ -11,9 +11,9 @@ from .config import ensure_bind_allowed, get_settings
 from .errors import FinHubError
 from .logging import configure_logging
 from .services import jobs as job_service
-from .services import screening, sync, tracking
+from .services import ops as ops_service, screening, sync, tracking
 
-SYNC_TARGETS = ("screen", "track", "overlap", "dragon", "all")
+SYNC_TARGETS = ("screen", "track", "overlap", "dragon", "universe", "all")
 
 
 def _print_json(payload: object) -> None:
@@ -58,6 +58,8 @@ def _dispatch_sync(what: str, db, repos) -> dict:
         return _sync_overlap(repos)
     if what == "dragon":
         return tracking.dragon_tiger_sync(repos)
+    if what == "universe":
+        return sync.sync_universe(repos)
     if what == "all":
         # sync_all 自身按 screen/track/dragon 分阶段隔离异常。
         return sync.sync_all(db, repos)
@@ -119,7 +121,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_sync.add_argument("what", choices=SYNC_TARGETS,
                         help="screen=行情+筛选；track=ETF申赎+重叠；"
-                             "overlap=仅指数权重+重叠；dragon=龙虎榜；all=全部")
+                             "overlap=仅指数权重+重叠；dragon=龙虎榜；"
+                             "universe=标的目录(A股/ETF)；all=全部")
 
     p_job = sub.add_parser("run-job")
     p_job.add_argument("--id", type=int, required=True)
@@ -154,7 +157,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "initdb":
         db.init()
-        print(json.dumps({"ok": True, "db": str(settings.db_path)}))
+        pruned = ops_service.prune_legacy_sources(repos)
+        print(json.dumps({"ok": True, "db": str(settings.db_path),
+                          "pruned_legacy_sources": pruned}))
         return 0
     if args.cmd == "backup":
         from .services.backup import create_backup
