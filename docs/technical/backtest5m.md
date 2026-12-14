@@ -133,8 +133,8 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 - 区间：最近 60 日最高/最低各留 0.15% 缓冲（`×1.02 / ×0.98`）；
 - 区间过窄（<15%）时退回 60 日中轴 ±8%；
 - 固定锚定：锚定价 = 窗口前最后一个日线收盘价，回测期间不重新锚定；
-- 间距：`gap = max(k × ATR14%, 往返成本 + 双边滑点 + 缓冲)`，上限 8%
-  （成本门槛更高时以成本门槛为准）；
+- 间距：`gap = max(k × ATR14%, 往返成本 + 双边滑点 + 缓冲)`，默认上限 `max_gap_pct = 8%`
+  （可在高级参数调整 `0~100%`，填 `0` 表示不设上限；成本门槛更高时仍以成本门槛为准），并在返回值标记 `gap_capped`；
 - 等比档位，最高档不买入；每格数量按标的 `lot_size` 取整（股票/ETF 100 股/手，
   可转债 10 张/手，见 `_instrument_trade_rules`）；
 - 每格资金 = 总资金 / 可买档位数；资金不足一手时自动拉宽间距并标记
@@ -261,7 +261,8 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 | `stop_losses` | `[0, 3, 5, 8]` | 破网止损（%，0 表示不止损） |
 | `primary_metric` | `total_annual_pct` | 选参主指标（与前端统一为总年化）；可选 `realized_annual_pct`、`total_return_pct`、`sharpe`、`calmar`、`max_drawdown_pct`（越小越好）等；`annual_pct` 映射为 `total_annual_pct` |
 | `max_positions` | 8 | 最大同时持仓格数；0 表示不限制（`single_lot=true` 缺省时解析为 0） |
-| `sampler` | `auto` | `auto`=自动模式（组合数 ≤100 自动精确穷举 `grid`，>100 自动切 `tpe`）；也支持显式指定 `grid` 或 `tpe` |
+| `max_gap_pct` | 8.0 | 单格最大间距上限（%），默认 8%，可调 `0~100%`（`0` 表示不设上限）；高波动标的设宽可避免大 `k` 在上限处塌缩成相同网格 |
+| `sampler` | `auto` | `auto`=自动模式（组合数 ≤1000 自动精确穷举 `grid`，>1000 自动切 `tpe`）；也支持显式指定 `grid` 或 `tpe` |
 | `n_trials` | 24 | TPE 每个窗口的回测预算（仅 `sampler=tpe` 生效） |
 | `seed` | 42 | TPE 随机种子（同 seed 结果可复现） |
 | `startup_trials` | 8 | TPE 先随机探索的 trial 数 |
@@ -273,7 +274,7 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 盲测均按 10 张/手、T+0 建格与撮合，不会出现 IS 按 100 股/T+1、OOS 按 10 张/T+0
 的口径分裂；股票/ETF 仍保持 100 股/手与 T+1。
 
-流程（`sampler=auto` 默认自动模式，组合数 ≤100 走 `grid`，>100 走 `tpe`）：
+流程（`sampler=auto` 默认自动模式，组合数 ≤1000 走 `grid`，>1000 走 `tpe`）：
 
 **`grid` 精确穷举路径**（默认 21×4=84 组合自动走此路径）：
 
@@ -293,12 +294,14 @@ provider 链为 **BaoStock → 东方财富 → 腾讯**（`finhub/sources/intra
 3. 滚动结束后对所有窗口选中过及 Top-5 候选组合自动补跑未覆盖窗口（**全窗口去偏补测**，`summary.backfilled_evaluations` 记录补测次数），确保锁定比较基于同一套完整窗口；
 4. 其余样本外验证、锁定、盲测流程不变；`summary` 额外返回 `effective_sampler`、`unique_backtests_executed`、`dedup_saved_backtests`、`cache_hit`。
 
-同时模块维护**有界进程内 LRU 结果缓存**（最多 16 条），以 `(kind, code, sqlite_watermark, canonical_config)` 为键，SQLite 新增/更新 bar 后水位变化即自动失效；缓存命中在进入重任务队列前即可毫秒级返回。
+同时模块维护两级按 SQLite 水位自动失效的进程内有界 LRU 缓存：
+- **打包行情缓存 `_SERIES_CACHE`**（最多 4 只标的）：通过 `load_plateau_raw_bundle` 单次只读 SQLite 连接同时加载 5m 原始行与日线并打包 C99 `master_cap`，切换 `k` / 止损 / `max_gap_pct` 重跑高原时免去重复磁盘与 SQLite 建连开销；
+- **结果缓存 `_RESULT_CACHE`**（最多 16 条）：以紧凑 JSON 字符串存盘（避免全量 `deepcopy` 与嵌套 `_jsonable` 复制），命中在进入重任务队列前即可毫秒级返回。
 
 输出：
 
 - `k_values` / `stop_losses` / `in_sample_days` / `oos_days`；
-- `cells`：`{k, stop_loss, fold_count, sampled, metrics, plateau_score}`；
+- `cells`：`{k, stop_loss, fold_count, sampled, gap_pct, gap_capped, metrics, plateau_score}`；
   `metrics` 每个指标含 `mean/stdev/worst/count`；
   `plateau_score = mean - stdev`（回撤类指标取 `-(mean+stdev)`）；TPE 模式下只含采样组合；
 - `folds`：每个窗口的样本内/样本外起止、选中参数、ATR、格距、两侧指标；

@@ -3,7 +3,7 @@
 覆盖：
 1. ``LOWER_IS_BETTER``（``max_drawdown_pct``）在 optimizer / run_optimize / run_plateau 与
    ``metrics.aggregate_metrics``（worst 取 max）的方向一致性；
-2. ``sampler="auto"`` 阈值切换（<=100 自动穷举 ``grid``，>100 自动切 ``tpe``）；
+2. ``sampler="auto"`` 阈值切换（<=1000 自动穷举 ``grid``，>1000 自动切 ``tpe``）；
 3. TPE 参数高原全窗口去偏补测（所有参与锁定的候选均具备完整 ``fold_count``）；
 4. ``single_lot=True`` 缺省 ``max_positions`` 在路由层与单次回测 100% 口径一致；
 5. 无损剪枝（止损等价 + 网格签名去重）与禁用去重基线 100% 比特级等价；
@@ -29,7 +29,7 @@ from test_backtest5m_helpers import (  # noqa: E402
     write_cache,
 )
 
-from finhub.backtest5m import data, metrics, optimizer, router, service  # noqa: E402
+from finhub.backtest5m import data, grid, metrics, optimizer, router, service  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -130,20 +130,26 @@ def test_optimize_and_plateau_minimize_max_drawdown_pct(tmp_path):
     assert plat["summary"]["oos_primary_worst"] == pytest.approx(max(oos_mdds))
 
 
-def test_plateau_auto_sampler_switches_at_100_combinations(tmp_path):
-    """sampler='auto'：<=100 组合自动走完整穷举 grid，>100 组合自动切 TPE。"""
+def test_plateau_auto_sampler_switches_at_threshold(tmp_path):
+    """sampler='auto'：<=1000 组合自动走完整穷举 grid，>1000 组合自动切 TPE。"""
+    assert service.AUTO_GRID_MAX_POINTS == 1000
     small_cfg = service.resolve_plateau_params(
-        {"k_start": 0.5, "k_end": 1.5, "k_step": 0.05, "stop_losses": [0, 3, 5, 8]}
+        {"k_start": 0.5, "k_end": 5.0, "k_step": 0.1, "stop_losses": [0, 3, 5, 8, 15]}
     )
     assert small_cfg["sampler"] == "auto"
-    assert len(small_cfg["k_values"]) * len(small_cfg["stop_losses"]) == 84
+    assert len(small_cfg["k_values"]) * len(small_cfg["stop_losses"]) == 230
     assert small_cfg["effective_sampler"] == "grid"
 
     large_cfg = service.resolve_plateau_params(
-        {"k_start": 0.5, "k_end": 1.5, "k_step": 0.02, "stop_losses": [0, 3, 5, 8]}
+        {
+            "k_start": 0.5,
+            "k_end": 2.5,
+            "k_step": 0.02,
+            "stop_losses": [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 15],
+        }
     )
     assert large_cfg["sampler"] == "auto"
-    assert len(large_cfg["k_values"]) * len(large_cfg["stop_losses"]) > 100
+    assert len(large_cfg["k_values"]) * len(large_cfg["stop_losses"]) > 1000
     assert large_cfg["effective_sampler"] == "tpe"
 
     db, _daily, _bars = default_bundle(tmp_path / "auto.sqlite3")
@@ -232,6 +238,136 @@ def test_tpe_plateau_heatmap_cells_match_grid_bit_for_bit(tmp_path):
         grid_cell = grid_map[(tpe_cell["k"], tpe_cell["stop_loss"])]
         assert tpe_cell["plateau_score"] == grid_cell["plateau_score"]
         assert tpe_cell["metrics"] == grid_cell["metrics"]
+        assert tpe_cell["gap_pct"] == grid_cell["gap_pct"]
+        assert tpe_cell["gap_capped"] == grid_cell["gap_capped"]
+
+
+def test_configurable_max_gap_pct_unlocks_wide_grids_across_pipeline(tmp_path, monkeypatch):
+    """max_gap_pct 可调：默认 8% 封顶高波动大 k 格距；设为 0（不限）或更大值时真正放开格距。"""
+    base_daily = daily_series(190, base=20.0, amplitude=0.5)
+    # 构造 ATR% ~ 4.0% 的高波动日线序列
+    high_vol_daily = [
+        {**b, "high": b["close"] * 1.022, "low": b["close"] * 0.978}
+        for b in base_daily
+    ]
+    bars_5m = intraday_series(high_vol_daily[90:])
+    db = write_cache(
+        tmp_path / "max_gap.sqlite3", daily_bars=high_vol_daily, bars_5m=bars_5m
+    )
+
+    # 1) build_grid 直接验证
+    ctx = grid.precompute_context(high_vol_daily[:90])
+    assert ctx["atr_pct"] > 3.5
+    g_default = grid.build_grid(high_vol_daily[:90], capital=100_000.0, k=4.0, _context=ctx)
+    assert g_default["gap_pct"] == pytest.approx(8.0)
+    assert g_default["max_gap_pct"] == pytest.approx(8.0)
+    assert g_default["gap_capped"] is True
+
+    g_wide = grid.build_grid(
+        high_vol_daily[:90], capital=100_000.0, k=4.0, max_gap_pct=20.0, _context=ctx
+    )
+    assert g_wide["gap_pct"] == pytest.approx(ctx["atr_pct"] * 4.0)
+    assert g_wide["max_gap_pct"] == pytest.approx(20.0)
+    assert g_wide["gap_capped"] is False
+
+    g_unlim = grid.build_grid(
+        high_vol_daily[:90], capital=100_000.0, k=5.0, max_gap_pct=0.0, _context=ctx
+    )
+    assert g_unlim["gap_pct"] == pytest.approx(ctx["atr_pct"] * 5.0)
+    assert g_unlim["max_gap_pct"] == pytest.approx(0.0)
+    assert g_unlim["gap_capped"] is False
+
+    # 2) run_single 与 run_plateau 全链路透传
+    s_default = service.run_single("600000", {"k": 4.0}, path=str(db))
+    s_unlim = service.run_single("600000", {"k": 4.0, "max_gap_pct": 0}, path=str(db))
+    assert s_default["config"]["gap_capped"] is True
+    assert s_default["config"]["gap_pct"] == pytest.approx(8.0)
+    assert s_unlim["config"]["gap_capped"] is False
+    assert s_unlim["config"]["gap_pct"] > 12.0
+
+    p_common = {
+        "k_start": 1.5,
+        "k_end": 4.5,
+        "k_step": 0.5,
+        "stop_losses": [0.0, 5.0],
+        "window_days": 24,
+        "in_sample_ratio": 0.7,
+        "final_blind_days": 5,
+        "min_oos_days": 6,
+    }
+    p_def = service.run_plateau("600000", p_common, path=str(db), use_cache=False)
+    p_unlim = service.run_plateau(
+        "600000", {**p_common, "max_gap_pct": 0.0}, path=str(db), use_cache=False
+    )
+    assert p_def["summary"]["max_gap_pct"] == pytest.approx(8.0)
+    assert p_def["summary"]["gap_capped_k_count"] >= 4
+    assert p_unlim["summary"]["max_gap_pct"] == pytest.approx(0.0)
+    assert p_unlim["summary"]["gap_capped_k_count"] == 0
+    assert len({c["gap_pct"] for c in p_unlim["cells"]}) == len(p_unlim["k_values"])
+
+    # 3) 校验边界与路由层透传
+    with pytest.raises(service.BacktestError):
+        service.resolve_run_params({"max_gap_pct": -1.0})
+    with pytest.raises(service.BacktestError):
+        service.resolve_plateau_params({"max_gap_pct": 120.0})
+
+    monkeypatch.setenv(data.ENV_CACHE, str(db))
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    client = TestClient(app)
+    r = client.post(
+        "/api/v1/backtest5m/run",
+        json={"code": "600000", "k": 4.0, "max_gap_pct": 0},
+    )
+    assert r.status_code == 200
+    assert r.json()["data"]["config"]["max_gap_pct"] == 0.0
+    assert r.json()["data"]["config"]["gap_capped"] is False
+
+
+def test_series_cache_reuses_packed_bars_and_invalidates_on_db_update(tmp_path, monkeypatch):
+    """不同参数调同一标的复用水位门控的打包行情缓存，DB 新增数据后自动失效。"""
+    daily = daily_series(160)
+    bars_5m = intraday_series(daily[100:])
+    db = write_cache(tmp_path / "series_lru.sqlite3", daily_bars=daily, bars_5m=bars_5m)
+    # 先确保至少 2000 根 5m bar 才能进入 _can_fast_plateau 快路径
+    base_params = {
+        "k_start": 0.6,
+        "k_end": 1.0,
+        "k_step": 0.2,
+        "stop_losses": [0, 3],
+        "window_days": 20,
+        "in_sample_ratio": 0.7,
+        "final_blind_days": 5,
+        "min_oos_days": 6,
+    }
+    real_bundle = data.load_plateau_raw_bundle
+    bundle_calls = {"n": 0}
+
+    def spy_bundle(*args, **kwargs):
+        bundle_calls["n"] += 1
+        return real_bundle(*args, **kwargs)
+
+    monkeypatch.setattr(data, "load_plateau_raw_bundle", spy_bundle)
+    service.clear_result_cache()
+    service.run_plateau("600000", base_params, path=str(db), use_cache=True)
+    assert bundle_calls["n"] == 1
+
+    # 修改 max_gap_pct 未命中结果缓存，但同一标的应命中 _SERIES_CACHE（不再打开 DB 读取行情）
+    service.run_plateau(
+        "600000", {**base_params, "max_gap_pct": 15.0}, path=str(db), use_cache=True
+    )
+    assert bundle_calls["n"] == 1
+
+    # DB 写入新数据导致水位变化，必须自动失效并重新读取一次
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO bars VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("sh.600000", "d", "2", "2024-06-10", "2024-06-10", 10.0, 10.2, 9.9, 10.1, 1e6, 1e7),
+        )
+    service.run_plateau(
+        "600000", {**base_params, "max_gap_pct": 20.0}, path=str(db), use_cache=True
+    )
+    assert bundle_calls["n"] == 2
 
 
 def test_single_lot_router_defaults_match_between_run_and_plateau(tmp_path, monkeypatch):

@@ -146,6 +146,9 @@ class _CommonRequest(BaseModel):
     lower: float | None = Field(None, ge=0.001)
     upper: float | None = Field(None, ge=0.001)
     band_mode: str = "60d_hl"
+    max_gap_pct: float = Field(
+        service.DEFAULT_RUN_PARAMS["max_gap_pct"], ge=0.0, le=100.0
+    )
     single_lot: bool = False
     auto_base_position: bool = False
     # 移网（滚动再锚定）：默认关闭，保持静态单次建网 100% 兼容。

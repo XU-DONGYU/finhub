@@ -34,8 +34,9 @@ TRADING_DAYS = engine.TRADING_DAYS
 DAILY_CONTEXT_MIN = 20
 RANGE_CONTEXT_MIN = 60
 K_MAX_POINTS = 101
-AUTO_GRID_MAX_POINTS = 100
+AUTO_GRID_MAX_POINTS = 1000
 RESULT_CACHE_MAX_ENTRIES = 16
+SERIES_CACHE_MAX_ENTRIES = 4
 OPTIMIZE_MIN_IN_SAMPLE_DAYS = 40
 OPTIMIZE_MAX_GRID_COMPARE = 200
 ENV_APP_ENV = "APP_ENV"
@@ -78,6 +79,7 @@ DEFAULT_RUN_PARAMS: dict[str, Any] = {
     # None 表示按标的代码自动推导（主板 9.9% / 创业板与科创板 19.9% /
     # 北交所 29.9% / 可转债 19.9%）；显式传 0 表示关闭涨跌停判断。
     "price_limit_pct": None,
+    "max_gap_pct": grid.MAIN_GAP_CAP * 100.0,
     # 移网（滚动再锚定）默认关闭，静态模式结果与旧版本 100% 等价。
     "reanchor_mode": "none",
     "reanchor_days": 3,
@@ -100,6 +102,7 @@ DEFAULT_PLATEAU_PARAMS: dict[str, Any] = {
     "slippage_pct": 0.05,
     "max_positions": 8,
     "price_limit_pct": None,
+    "max_gap_pct": grid.MAIN_GAP_CAP * 100.0,
     "sampler": "auto",
     "n_trials": 24,
     "seed": 42,
@@ -315,6 +318,13 @@ def _common_params(params: Mapping[str, Any]) -> dict[str, Any]:
         "lower": lower,
         "upper": upper,
         "band_mode": str(params.get("band_mode") or "60d_hl").strip().lower(),
+        "max_gap_pct": _number(
+            params,
+            "max_gap_pct",
+            DEFAULT_RUN_PARAMS["max_gap_pct"],
+            minimum=0.0,
+            maximum=100.0,
+        ),
         "single_lot": single_lot,
         "auto_base_position": _bool_param(params, "auto_base_position", False),
         **reanchor,
@@ -496,13 +506,17 @@ def resolve_optimize_params(params: Mapping[str, Any] | None = None) -> dict[str
 # ---------------------------------------------------------------------------
 
 _RESULT_CACHE_LOCK = threading.Lock()
-_RESULT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_RESULT_CACHE: OrderedDict[str, str] = OrderedDict()
+_SERIES_CACHE_LOCK = threading.Lock()
+_SERIES_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, ...]] = OrderedDict()
 
 
 def clear_result_cache() -> None:
-    """清空进程内重计算结果缓存（供测试或运维调用）。"""
+    """清空进程内重计算结果缓存与已打包行情缓存（供测试或运维调用）。"""
     with _RESULT_CACHE_LOCK:
         _RESULT_CACHE.clear()
+    with _SERIES_CACHE_LOCK:
+        _SERIES_CACHE.clear()
 
 
 def _result_cache_key(
@@ -511,10 +525,12 @@ def _result_cache_key(
     config: Mapping[str, Any],
     *,
     path: str | None = None,
+    watermark: tuple[Any, ...] | None = None,
 ) -> str | None:
     try:
         normalized = data.normalize_code(code)
-        watermark = data.code_watermark(normalized, path=path)
+        if watermark is None:
+            watermark = data.code_watermark(normalized, path=path)
     except Exception:  # noqa: BLE001 - 缓存缺失或代码非法时不走缓存，让主流程报原错
         return None
     canonical = json.dumps(
@@ -530,11 +546,11 @@ def _cache_get(key: str | None) -> dict[str, Any] | None:
     if not key:
         return None
     with _RESULT_CACHE_LOCK:
-        hit = _RESULT_CACHE.get(key)
-        if hit is None:
+        raw_json = _RESULT_CACHE.get(key)
+        if raw_json is None:
             return None
         _RESULT_CACHE.move_to_end(key)
-        cloned = copy.deepcopy(hit)
+    cloned = json.loads(raw_json)
     if isinstance(cloned.get("summary"), dict):
         cloned["summary"]["cache_hit"] = True
     return cloned
@@ -543,12 +559,35 @@ def _cache_get(key: str | None) -> dict[str, Any] | None:
 def _cache_put(key: str | None, payload: dict[str, Any]) -> None:
     if not key:
         return
-    snapshot = copy.deepcopy(payload)
+    try:
+        raw_json = json.dumps(payload, allow_nan=False, ensure_ascii=False)
+    except ValueError:
+        raw_json = json.dumps(_jsonable(payload), allow_nan=False, ensure_ascii=False)
     with _RESULT_CACHE_LOCK:
-        _RESULT_CACHE[key] = snapshot
+        _RESULT_CACHE[key] = raw_json
         _RESULT_CACHE.move_to_end(key)
         while len(_RESULT_CACHE) > RESULT_CACHE_MAX_ENTRIES:
             _RESULT_CACHE.popitem(last=False)
+
+
+def _series_cache_get(key: tuple[Any, ...] | None) -> tuple[Any, ...] | None:
+    if key is None:
+        return None
+    with _SERIES_CACHE_LOCK:
+        hit = _SERIES_CACHE.get(key)
+        if hit is not None:
+            _SERIES_CACHE.move_to_end(key)
+        return hit
+
+
+def _series_cache_put(key: tuple[Any, ...] | None, value: tuple[Any, ...]) -> None:
+    if key is None:
+        return
+    with _SERIES_CACHE_LOCK:
+        _SERIES_CACHE[key] = value
+        _SERIES_CACHE.move_to_end(key)
+        while len(_SERIES_CACHE) > SERIES_CACHE_MAX_ENTRIES:
+            _SERIES_CACHE.popitem(last=False)
 
 
 def peek_plateau_cache(
@@ -843,6 +882,7 @@ def _reanchor_grid_params(
         "single_lot": bool(config.get("single_lot", False)),
         "auto_capital": False,
         "band_mode": str(config.get("band_mode", "60d_hl")),
+        "max_gap_pct": float(config.get("max_gap_pct", grid.MAIN_GAP_CAP * 100.0)),
     }
 
 
@@ -966,6 +1006,7 @@ def _build_grid_for(
     single_lot: bool = False,
     auto_capital: bool = False,
     band_mode: str = "60d_hl",
+    max_gap_pct: float = grid.MAIN_GAP_CAP * 100,
     _context: dict | None = None,
 ) -> dict:
     if len(daily_context) < DAILY_CONTEXT_MIN:
@@ -989,6 +1030,7 @@ def _build_grid_for(
         single_lot=single_lot,
         auto_capital=auto_capital,
         band_mode=band_mode,
+        max_gap_pct=max_gap_pct,
         _context=_context,
     )
 
@@ -1007,6 +1049,8 @@ def _grid_config(grid_dict: dict, *, include_levels: bool = True) -> dict:
         "gap_pct": grid_dict["gap_pct"],
         "gap_target_pct": grid_dict["gap_target_pct"],
         "min_gap_pct": grid_dict["min_gap_pct"],
+        "max_gap_pct": grid_dict.get("max_gap_pct"),
+        "gap_capped": bool(grid_dict.get("gap_capped", False)),
         "levels_count": grid_dict["level_count"],
         "buy_levels": grid_dict["buy_levels"],
         "shares_per_grid": grid_dict["shares_per_grid"],
@@ -1038,6 +1082,39 @@ def _jsonable(value: Any) -> Any:
         return [_jsonable(item) for item in value]
     if isinstance(value, (str, int, bool)) or value is None:
         return value
+    return value
+
+
+def _sanitize_json_inplace(value: Any) -> Any:
+    """原地清洗非有限浮点为 None，避免大矩阵响应的递归浅/深拷贝分配开销。"""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(item, float):
+                if not math.isfinite(item):
+                    value[key] = None
+            elif isinstance(item, dict):
+                _sanitize_json_inplace(item)
+            elif isinstance(item, list):
+                _sanitize_json_inplace(item)
+            elif isinstance(item, tuple):
+                value[key] = _jsonable(item)
+        return value
+    if isinstance(value, list):
+        for idx, item in enumerate(value):
+            if isinstance(item, float):
+                if not math.isfinite(item):
+                    value[idx] = None
+            elif isinstance(item, dict):
+                _sanitize_json_inplace(item)
+            elif isinstance(item, list):
+                _sanitize_json_inplace(item)
+            elif isinstance(item, tuple):
+                value[idx] = _jsonable(item)
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, tuple):
+        return _jsonable(value)
     return value
 
 
@@ -1167,6 +1244,7 @@ def run_single(
         single_lot=config.get("single_lot", False),
         auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
         band_mode=config.get("band_mode", "60d_hl"),
+        max_gap_pct=config["max_gap_pct"],
     )
     if grid_dict["shares_per_grid"] <= 0:
         raise BacktestError(
@@ -1415,6 +1493,7 @@ def _blind_test(
             single_lot=config.get("single_lot", False),
             auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
             band_mode=config.get("band_mode", "60d_hl"),
+            max_gap_pct=config["max_gap_pct"],
         )
     except (BacktestError, ValueError):
         return None
@@ -1464,8 +1543,27 @@ def run_plateau(
     trade_rules = _effective_trade_rules(normalized_probe, config)
     _apply_resolved_trade_rules(config, trade_rules)
 
+    _engine_c = engine._engine_c
+    _can_fast_plateau = (
+        config["reanchor_mode"] == "none"
+        and engine.prepare_bars is engine._ORIG_PREPARE_BARS
+        and engine.run_backtest is engine._ORIG_RUN_BACKTEST
+        and data.load_bars_with_adjustflag is data._ORIG_LOAD_BARS_WITH_FLAG
+        and data.load_raw_bars_with_adjustflag is data._ORIG_LOAD_RAW_BARS_WITH_FLAG
+        and metrics.compute_metrics is metrics._ORIG_COMPUTE_METRICS
+    )
+
+    watermark: tuple[Any, ...] | None = None
+    if use_cache or _can_fast_plateau:
+        try:
+            watermark = data.code_watermark(normalized_probe, path=path)
+        except Exception:  # noqa: BLE001 - 缓存缺失或不可读时交由主加载流程报明确错误
+            watermark = None
+
     cache_key = (
-        _result_cache_key("plateau", normalized_probe, config, path=path)
+        _result_cache_key(
+            "plateau", normalized_probe, config, path=path, watermark=watermark
+        )
         if use_cache
         else None
     )
@@ -1473,15 +1571,6 @@ def run_plateau(
         cached_payload = _cache_get(cache_key)
         if cached_payload is not None:
             return cached_payload
-
-    _engine_c = engine._engine_c
-    _can_fast_plateau = (
-        config["reanchor_mode"] == "none"
-        and engine.prepare_bars is engine._ORIG_PREPARE_BARS
-        and engine.run_backtest is engine._ORIG_RUN_BACKTEST
-        and data.load_bars_with_adjustflag is data._ORIG_LOAD_BARS_WITH_FLAG
-        and metrics.compute_metrics is metrics._ORIG_COMPUTE_METRICS
-    )
 
     master_cap = None
     day_starts: tuple[int, ...] = ()
@@ -1491,40 +1580,81 @@ def run_plateau(
     grouped: dict[str, list[dict]] = {}
 
     if _can_fast_plateau:
-        raw_5m, adjustflag_5m = data.load_raw_bars_with_adjustflag(
-            normalized_probe, "5", config["start"], config["end"], path=path
+        series_cache_key = (
+            (normalized_probe, config["start"], config["end"], watermark)
+            if watermark is not None
+            else None
         )
-        packed_raw = _engine_c.pack_raw_rows_c(raw_5m) if raw_5m else None
-        if packed_raw is not None and packed_raw[3] and packed_raw[3][-1] >= MIN_BARS_5M:
-            master_cap, days_tup, day_starts, day_ends, day_mins = packed_raw
-            daily, adjustflag_daily = data.load_bars_with_adjustflag(
-                normalized_probe, "d", None, None, path=path
-            )
-            if not daily:
-                raise InsufficientDataError(
-                    f"{normalized_probe} 没有日线数据，无法在不用未来数据的情况下计算区间 / ATR"
-                )
+        cached_series = _series_cache_get(series_cache_key)
+        if cached_series is not None:
+            (
+                master_cap,
+                days_tup,
+                day_starts,
+                day_ends,
+                day_mins,
+                adjustflag_5m,
+                daily,
+                adjustflag_daily,
+                daily_days,
+            ) = cached_series
             normalized = normalized_probe
-            daily_days = _daily_day_index(daily)
-            if config["start"] is None and days_tup and daily_days:
-                if bisect_left(daily_days, days_tup[0]) < DAILY_CONTEXT_MIN:
-                    elig = next(
-                        (
-                            idx
-                            for idx, d in enumerate(days_tup)
-                            if bisect_left(daily_days, d) >= DAILY_CONTEXT_MIN
-                        ),
-                        None,
-                    )
-                    if elig is not None and elig > 0 and (day_ends[-1] - day_starts[elig]) >= MIN_BARS_5M:
-                        days_tup = days_tup[elig:]
-                        day_starts = day_starts[elig:]
-                        day_ends = day_ends[elig:]
-                        day_mins = day_mins[elig:]
             days = list(days_tup)
             bars_5m_count = int(day_ends[-1] - day_starts[0])
         else:
-            master_cap = None
+            raw_5m, adjustflag_5m, daily, adjustflag_daily = data.load_plateau_raw_bundle(
+                normalized_probe,
+                config["start"],
+                config["end"],
+                path=path,
+                min_bars_5m=MIN_BARS_5M,
+            )
+            packed_raw = (
+                _engine_c.pack_raw_rows_c(raw_5m)
+                if raw_5m and len(raw_5m) >= MIN_BARS_5M
+                else None
+            )
+            if packed_raw is not None and packed_raw[3] and packed_raw[3][-1] >= MIN_BARS_5M:
+                master_cap, days_tup, day_starts, day_ends, day_mins = packed_raw
+                if not daily:
+                    raise InsufficientDataError(
+                        f"{normalized_probe} 没有日线数据，无法在不用未来数据的情况下计算区间 / ATR"
+                    )
+                normalized = normalized_probe
+                daily_days = _daily_day_index(daily)
+                if config["start"] is None and days_tup and daily_days:
+                    if bisect_left(daily_days, days_tup[0]) < DAILY_CONTEXT_MIN:
+                        elig = next(
+                            (
+                                idx
+                                for idx, d in enumerate(days_tup)
+                                if bisect_left(daily_days, d) >= DAILY_CONTEXT_MIN
+                            ),
+                            None,
+                        )
+                        if elig is not None and elig > 0 and (day_ends[-1] - day_starts[elig]) >= MIN_BARS_5M:
+                            days_tup = days_tup[elig:]
+                            day_starts = day_starts[elig:]
+                            day_ends = day_ends[elig:]
+                            day_mins = day_mins[elig:]
+                _series_cache_put(
+                    series_cache_key,
+                    (
+                        master_cap,
+                        days_tup,
+                        day_starts,
+                        day_ends,
+                        day_mins,
+                        adjustflag_5m,
+                        daily,
+                        adjustflag_daily,
+                        daily_days,
+                    ),
+                )
+                days = list(days_tup)
+                bars_5m_count = int(day_ends[-1] - day_starts[0])
+            else:
+                master_cap = None
 
     if master_cap is None:
         normalized, bars_5m, daily, adjustflag_5m, adjustflag_daily = _load_series(
@@ -1654,6 +1784,7 @@ def run_plateau(
                     single_lot=config.get("single_lot", False),
                     auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
                     band_mode=config.get("band_mode", "60d_hl"),
+                    max_gap_pct=config["max_gap_pct"],
                     _context=_precomputed,
                 )
             except (BacktestError, ValueError):
@@ -1913,6 +2044,7 @@ def run_plateau(
                 single_lot=config.get("single_lot", False),
                 auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
                 band_mode=config.get("band_mode", "60d_hl"),
+                max_gap_pct=config["max_gap_pct"],
             )
         except (BacktestError, ValueError) as exc:
             skipped_folds.append(
@@ -1999,6 +2131,7 @@ def run_plateau(
                 "eval_fn": eval_in_sample,
                 "fold_metrics": fold_metrics,
                 "grid_for": grid_for,
+                "grids": grids,
                 "eval_dedup_cache": eval_dedup_cache,
                 "in_start_bar": in_start_bar,
                 "in_end_bar": in_end_bar,
@@ -2125,6 +2258,19 @@ def run_plateau(
                 if cand_key in ctx["fold_metrics"]
             ]
 
+    k_gap_mean: dict[float, float] = {}
+    k_gap_capped: dict[float, bool] = {}
+    for k in k_list:
+        fold_grids = [
+            ctx["grids"][k] for ctx in fold_contexts if k in ctx["grids"]
+        ]
+        if fold_grids:
+            k_gap_mean[k] = round(
+                sum(float(g["gap_pct"]) for g in fold_grids) / len(fold_grids),
+                4,
+            )
+            k_gap_capped[k] = any(bool(g.get("gap_capped")) for g in fold_grids)
+
     cells: list[dict] = []
     cells_total = len(k_list) * len(stop_losses)
     for k in k_list:
@@ -2139,6 +2285,8 @@ def run_plateau(
                     "stop_loss": stop,
                     "fold_count": len(found),
                     "sampled": bool(effective_sampler == "tpe"),
+                    "gap_pct": k_gap_mean.get(k),
+                    "gap_capped": k_gap_capped.get(k, False),
                     "metrics": aggregated,
                     "plateau_score": metrics.plateau_score(
                         aggregated, config["primary_metric"]
@@ -2217,6 +2365,7 @@ def run_plateau(
                     single_lot=config.get("single_lot", False),
                     auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
                     band_mode=config.get("band_mode", "60d_hl"),
+                    max_gap_pct=config["max_gap_pct"],
                 )
             except (BacktestError, ValueError):
                 b_grid = None
@@ -2291,6 +2440,7 @@ def run_plateau(
                 single_lot=config.get("single_lot", False),
                 auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
                 band_mode=config.get("band_mode", "60d_hl"),
+                max_gap_pct=config["max_gap_pct"],
             )
             if preview_grid["shares_per_grid"] > 0:
                 locked_grid_config = _grid_config(preview_grid, include_levels=True)
@@ -2375,6 +2525,8 @@ def run_plateau(
         "backfilled_evaluations": backfilled_evaluations,
         "unique_backtests_executed": unique_backtests_executed,
         "dedup_saved_backtests": dedup_saved_backtests,
+        "max_gap_pct": config["max_gap_pct"],
+        "gap_capped_k_count": sum(1 for k in k_list if k_gap_capped.get(k)),
         "cache_hit": False,
         "speedup_vs_grid": (
             round(cells_total * len(folds) / total_tpe_evals, 2)
@@ -2428,7 +2580,7 @@ def run_plateau(
         "bars_daily": len(daily),
         "min_bars_5m": MIN_BARS_5M,
     }
-    result_payload = _jsonable(
+    result_payload = _sanitize_json_inplace(
         {
             "context": context,
             "config": config,
@@ -2576,6 +2728,7 @@ def run_optimize(
                 single_lot=config.get("single_lot", False),
                 auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
                 band_mode=config.get("band_mode", "60d_hl"),
+                max_gap_pct=config["max_gap_pct"],
                 _context=opt_daily_ctx,
             )
             grid_cache[float(k)] = grid_dict
@@ -2663,6 +2816,7 @@ def run_optimize(
         single_lot=config.get("single_lot", False),
         auto_capital=config.get("single_lot", False) and config["capital"] <= 0,
         band_mode=config.get("band_mode", "60d_hl"),
+        max_gap_pct=config["max_gap_pct"],
     )
     if oos_grid["shares_per_grid"] <= 0:
         raise BacktestError("样本外网格每格资金不足一手，请增大总资金或换低价标的")
@@ -2746,6 +2900,7 @@ def run_optimize(
         "trials_evaluated": evaluated,
         "unique_backtests_executed": unique_backtests_executed,
         "dedup_saved_backtests": dedup_saved_backtests,
+        "max_gap_pct": config["max_gap_pct"],
         "cache_hit": False,
         "speedup_vs_grid": round(grid_points / evaluated, 2) if evaluated else None,
         "strategy": search["strategy"],

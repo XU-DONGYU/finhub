@@ -56,6 +56,7 @@ _FIELD_LABELS: dict[str, str] = {
     "reanchor_mode": "移网模式",
     "reanchor_days": "移网触发连续天数",
     "reanchor_cooldown_days": "移网冷却交易日",
+    "max_gap_pct": "最大格距上限",
     "equity_granularity": "权益粒度",
     "start": "开始日期",
     "end": "结束日期",
