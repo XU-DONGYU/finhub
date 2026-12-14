@@ -28,6 +28,16 @@ print("health", "db", d["data"]["db"], "version", d["data"].get("version"))
 PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
+step "native C99 extensions"
+if [ -f "/srv/finhub/setup.py" ]; then
+  if PYTHONPATH=/srv/finhub/src "$PY" -c "from finhub.backtest5m import _engine_c; from finhub.core import _stats_c; print('c99_ok', _engine_c.__file__, _stats_c.__file__)"; then
+    echo "[PASS] C99 原生扩展可导入"
+  else
+    echo "[FAIL] C99 原生扩展导入失败"
+    FAIL=$((FAIL+1))
+  fi
+fi
+
 step "screener assets"
 curl -s --max-time 15 "$BASE/api/v1/screener/assets" -o "$TMP/screener_assets.json"
 "$PY" - "$TMP/screener_assets.json" <<'PY'

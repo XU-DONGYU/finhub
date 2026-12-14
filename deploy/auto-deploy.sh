@@ -136,6 +136,55 @@ sync_units() {
   fi
 }
 
+ensure_c_toolchain() {
+  [ -x "$REPO/.venv/bin/python" ] || return 1
+  local need_pkg=0
+  if ! command -v gcc >/dev/null 2>&1; then
+    need_pkg=1
+  fi
+  if ! "$REPO/.venv/bin/python" -c 'import os, sysconfig; raise SystemExit(0 if os.path.isfile(os.path.join(sysconfig.get_path("include"), "Python.h")) else 1)' >/dev/null 2>&1; then
+    need_pkg=1
+  fi
+  [ "$need_pkg" -eq 0 ] && return 0
+
+  if ! command -v apt-get >/dev/null 2>&1; then
+    log "ERROR: 缺少 gcc 或 Python.h，且系统无 apt-get"
+    return 1
+  fi
+  local pyver=""
+  pyver="$("$REPO/.venv/bin/python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo 3)"
+  log "installing C99 build toolchain (gcc + python${pyver}-dev)"
+  if [ "$(id -u)" = "0" ]; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq >>"$LOG" 2>&1 || true
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc "python${pyver}-dev" >>"$LOG" 2>&1; then
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc python3-dev >>"$LOG" 2>&1 || return 1
+    fi
+  elif sudo -n true >/dev/null 2>&1; then
+    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update -qq >>"$LOG" 2>&1 || true
+    if ! sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc "python${pyver}-dev" >>"$LOG" 2>&1; then
+      sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc python3-dev >>"$LOG" 2>&1 || return 1
+    fi
+  else
+    log "ERROR: 缺少 gcc/Python.h 且当前无 root/免密 sudo 权限安装"
+    return 1
+  fi
+  command -v gcc >/dev/null 2>&1
+}
+
+build_native_extensions() {
+  [ -f "$REPO/setup.py" ] || return 0
+  [ -x "$REPO/.venv/bin/python" ] || return 1
+  ensure_c_toolchain || return 1
+  if ! "$REPO/.venv/bin/python" -c "import setuptools" >/dev/null 2>&1; then
+    "$REPO/.venv/bin/pip" install -q "setuptools>=68" >>"$LOG" 2>&1 || return 1
+  fi
+  ( cd "$REPO" && "$REPO/.venv/bin/python" setup.py build_ext --inplace >>"$LOG" 2>&1 ) || return 1
+  if [ "$(id -u)" = "0" ] && id -u ubuntu >/dev/null 2>&1; then
+    chown -R ubuntu:ubuntu "$REPO/src/finhub/backtest5m" "$REPO/src/finhub/core" "$REPO/build" 2>/dev/null || true
+  fi
+  PYTHONPATH="$REPO/src" "$REPO/.venv/bin/python" -c "import finhub.backtest5m._engine_c, finhub.core._stats_c" >>"$LOG" 2>&1
+}
+
 resolve_web_root() {
   local root=""
   if [ -x "$REPO/.venv/bin/python" ]; then
@@ -302,20 +351,26 @@ if ! git reset --hard "$REM" >>"$LOG" 2>&1; then
 fi
 log "reset ok, HEAD=$(short "$(head_sha)")"
 
+FAILED=0
 if [ -x "$REPO/.venv/bin/python" ]; then
-  "$REPO/.venv/bin/pip" install -q --no-deps -e "$REPO" >>"$LOG" 2>&1 \
-    || log "warn: editable 安装失败（不影响运行，可稍后手动处理）"
+  if [ -f "$REPO/setup.py" ] && ! build_native_extensions; then
+    log "ERROR: C99 原生扩展编译或导入验证失败"
+    FAILED=1
+  fi
+  if [ "$FAILED" = 0 ]; then
+    "$REPO/.venv/bin/pip" install -q --no-deps -e "$REPO" >>"$LOG" 2>&1 \
+      || log "warn: editable 安装失败（不影响运行，可稍后手动处理）"
+  fi
 else
   log "warn: 未找到 $REPO/.venv/bin/python，跳过依赖安装"
 fi
 
 # 单元里的 PYTHONPATH 指向源码目录，目录结构变化后必须同步，否则重启即 import 失败
-sync_units
+[ "$FAILED" = 0 ] && sync_units
 
 # ---- 5. 解压前端静态包（若传入）+ 重启 + 健康检查 + 冒烟 ----
-FAILED=0
 WEB_ROOT="$(resolve_web_root)"
-if [ "$HAS_WEB_ARCHIVE" = 1 ]; then
+if [ "$FAILED" = 0 ] && [ "$HAS_WEB_ARCHIVE" = 1 ]; then
   if extract_web_archive "$WEB_ROOT"; then
     log "web bundle extracted to $WEB_ROOT"
   else
