@@ -201,6 +201,39 @@ def test_tpe_plateau_backfills_locked_candidates_to_full_fold_count(tmp_path):
     assert locked_cell["fold_count"] == n_folds, "锁定参数必须经过全部滚动窗口考核"
 
 
+def test_tpe_plateau_heatmap_cells_match_grid_bit_for_bit(tmp_path):
+    """TPE 采样到的所有热力图格子都应补齐完整窗口，与穷举同一格子的指标与 plateau_score 完全一致。"""
+    daily = daily_series(190)
+    bars_5m = intraday_series(daily[90:])
+    db = write_cache(tmp_path / "tpe_grid_parity.sqlite3", daily_bars=daily, bars_5m=bars_5m)
+    common = {
+        "k_start": 0.5,
+        "k_end": 2.5,
+        "k_step": 0.2,
+        "stop_losses": [0.0, 3.0, 5.0, 8.0],
+        "window_days": 24,
+        "in_sample_ratio": 0.7,
+        "final_blind_days": 5,
+        "min_oos_days": 6,
+        "n_trials": 10,
+        "startup_trials": 4,
+        "seed": 42,
+    }
+    grid_res = service.run_plateau("600000", {**common, "sampler": "grid"}, path=str(db), use_cache=False)
+    tpe_res = service.run_plateau("600000", {**common, "sampler": "tpe"}, path=str(db), use_cache=False)
+
+    n_folds = len(tpe_res["folds"])
+    assert n_folds >= 4
+    assert len(tpe_res["cells"]) < len(grid_res["cells"])
+
+    grid_map = {(c["k"], c["stop_loss"]): c for c in grid_res["cells"]}
+    for tpe_cell in tpe_res["cells"]:
+        assert tpe_cell["fold_count"] == n_folds
+        grid_cell = grid_map[(tpe_cell["k"], tpe_cell["stop_loss"])]
+        assert tpe_cell["plateau_score"] == grid_cell["plateau_score"]
+        assert tpe_cell["metrics"] == grid_cell["metrics"]
+
+
 def test_single_lot_router_defaults_match_between_run_and_plateau(tmp_path, monkeypatch):
     """路由层 single_lot=True 省略 max_positions 时，/run 与 /plateau 均解析为 max_positions=0。"""
     db, _daily, _bars = default_bundle(tmp_path / "single_lot.sqlite3")

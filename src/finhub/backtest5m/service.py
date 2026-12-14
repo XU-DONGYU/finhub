@@ -1998,6 +1998,11 @@ def run_plateau(
             {
                 "eval_fn": eval_in_sample,
                 "fold_metrics": fold_metrics,
+                "grid_for": grid_for,
+                "eval_dedup_cache": eval_dedup_cache,
+                "in_start_bar": in_start_bar,
+                "in_end_bar": in_end_bar,
+                "in_min_price": in_min_price,
             }
         )
         # 只有样本外也成功的窗口才计入 cells，保证 fold_count 与 folds 一致
@@ -2018,39 +2023,107 @@ def run_plateau(
             f"实际 {actual_coverage} 个"
         )
 
-    # TPE 去偏补测：对所有被某窗口选中的组合及按均值排名前 5 的候选，在缺失窗口补齐
-    # 样本内回测，确保参与最终锁定的候选均具备完整 fold_count，杜绝「1 窗口偏科生胜出」。
+    # TPE 全窗口去偏补测：对所有被至少一个窗口采样到的候选均补齐完整 fold_count，
+    # 消除「部分格子仅含少数窗口均值且 stdev 虚低」造成的 plateau_score 与热力图色阶失真，
+    # 确保热力图上每个已采样格子与穷举口径 100% 逐字段一致。
     if effective_sampler == "tpe" and len(fold_contexts) > 1:
-        candidate_keys: set[tuple[float, float]] = {
-            (float(fold["selected_k"]), float(fold["selected_stop_loss"]))
-            for fold in folds
-        }
-        sampled_ranked = [
-            (
-                key,
-                _mean(
-                    [
-                        _metric_number(item.get(config["primary_metric"]))
-                        for item in items
-                    ]
-                ),
-            )
-            for key, items in cell_metrics.items()
-            if items
-        ]
-        sampled_ranked.sort(key=lambda pair: pair[1], reverse=not lower_is_better)
-        for key, _score in sampled_ranked[:5]:
-            candidate_keys.add(key)
-
-        for cand_k, cand_stop in sorted(candidate_keys):
-            cand_key = (cand_k, cand_stop)
+        sampled_keys = sorted(
+            key for key, items in cell_metrics.items() if items
+        )
+        if master_cap is not None and config["reanchor_mode"] == "none":
+            backfill_tasks: list[
+                tuple[dict[str, Any], tuple[tuple[Any, ...], float], dict, float, list[tuple[float, float]]]
+            ] = []
+            task_by_fold_dedup: dict[
+                tuple[int, tuple[tuple[Any, ...], float]], int
+            ] = {}
             for ctx in fold_contexts:
-                if cand_key in ctx["fold_metrics"]:
-                    continue
-                filled = ctx["eval_fn"](cand_k, cand_stop)
-                if filled is not None:
-                    cell_metrics[cand_key].append(filled)
-                    backfilled_evaluations += 1
+                ctx_id = id(ctx)
+                ctx_dedup = ctx["eval_dedup_cache"]
+                ctx_metrics = ctx["fold_metrics"]
+                ctx_min = ctx["in_min_price"]
+                ctx_grid_for = ctx["grid_for"]
+                for cand_k, cand_stop in sampled_keys:
+                    cand_key = (cand_k, cand_stop)
+                    if cand_key in ctx_metrics:
+                        continue
+                    built = ctx_grid_for(cand_k)
+                    if built is None:
+                        continue
+                    dkey = (
+                        _grid_signature(built),
+                        _effective_stop_key_min_price(
+                            built, cand_stop, ctx_min, config["reanchor_mode"]
+                        ),
+                    )
+                    cached_metric = ctx_dedup.get(dkey)
+                    if cached_metric is not None:
+                        dedup_saved_backtests += 1
+                        ctx_metrics[cand_key] = cached_metric
+                        backfilled_evaluations += 1
+                        continue
+                    tkey = (ctx_id, dkey)
+                    existing_idx = task_by_fold_dedup.get(tkey)
+                    if existing_idx is not None:
+                        dedup_saved_backtests += 1
+                        backfill_tasks[existing_idx][4].append(cand_key)
+                        backfilled_evaluations += 1
+                    else:
+                        task_by_fold_dedup[tkey] = len(backfill_tasks)
+                        backfill_tasks.append((ctx, dkey, built, cand_stop, [cand_key]))
+                        unique_backtests_executed += 1
+                        backfilled_evaluations += 1
+            if backfill_tasks:
+                def _run_tpe_backfill_task(
+                    item: tuple[dict[str, Any], tuple[tuple[Any, ...], float], dict, float, list[tuple[float, float]]],
+                ) -> dict:
+                    _ctx, _dkey, _built, _stop, _keys = item
+                    return _engine_c.run_backtest_slice_metrics_c(
+                        master_cap,
+                        _ctx["in_start_bar"],
+                        _ctx["in_end_bar"],
+                        float(_built["capital"]),
+                        int(_built["shares_per_grid"]),
+                        _built["levels"],
+                        float(_built["gap_pct"]),
+                        float(config["fee"]),
+                        float(config["min_fee"]),
+                        0.0,
+                        float(_stop),
+                        float(config["slippage_pct"]),
+                        int(config["max_positions"]),
+                        float(config["price_limit_pct"]),
+                        float(trade_rules["stamp_tax_rate"]),
+                        float(trade_rules["transfer_fee_pct"]),
+                        int(trade_rules["t_plus"]),
+                        bool(config.get("auto_base_position", False)),
+                    )
+
+                backfill_results = list(
+                    _get_plateau_executor().map(_run_tpe_backfill_task, backfill_tasks)
+                )
+                for (ctx, dkey, _built, _stop, keys_group), computed in zip(
+                    backfill_tasks, backfill_results
+                ):
+                    ctx["eval_dedup_cache"][dkey] = computed
+                    for k_pair in keys_group:
+                        ctx["fold_metrics"][k_pair] = computed
+        else:
+            for cand_k, cand_stop in sampled_keys:
+                cand_key = (cand_k, cand_stop)
+                for ctx in fold_contexts:
+                    if cand_key in ctx["fold_metrics"]:
+                        continue
+                    filled = ctx["eval_fn"](cand_k, cand_stop)
+                    if filled is not None:
+                        backfilled_evaluations += 1
+
+        for cand_key in sampled_keys:
+            cell_metrics[cand_key] = [
+                ctx["fold_metrics"][cand_key]
+                for ctx in fold_contexts
+                if cand_key in ctx["fold_metrics"]
+            ]
 
     cells: list[dict] = []
     cells_total = len(k_list) * len(stop_losses)

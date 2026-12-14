@@ -677,7 +677,8 @@ python -m pytest tests -q
   的 `round_scale_c` 复现 Python binary64 偶数舍入（与旧实现黄金快照逐笔一致）；
 - 数值主循环 `Py_BEGIN_ALLOW_THREADS` 释放 GIL；`run_plateau` 使用 `pack_raw_rows_c` +
   `run_backtest_slice_metrics_c` 零 `dict` 切片仿真并由最多 8 线程 `ThreadPoolExecutor` 并发执行，
-  且在检测到 `engine.run_backtest` / `metrics.compute_metrics` 等被 monkeypatch 时改走 `_engine_c.run_backtest_c` 兼容测试替身。
+  且在检测到 `engine.run_backtest` / `metrics.compute_metrics` 等被 monkeypatch 时改走 `_engine_c.run_backtest_c` 兼容测试替身；
+- TPE 全窗口热力图去偏：`run_plateau` 对所有被 TPE 至少采样到 1 次的 `(k, stop_loss)` 组合均通过并发去重内核补齐全部滚动窗口（`fold_count == len(folds)`），消除单窗口样本零标准差导致的热力图 `plateau_score` 虚高与色阶失真，保证每个已采样格子的指标与穷举完全一致。
 
 本机 5 次迭代中位数实测（Python 3.11.4, MSVC 14.42 x64, 20 CPU 上限 8 线程）：
 
