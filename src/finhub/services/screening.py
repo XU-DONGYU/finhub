@@ -250,7 +250,6 @@ def run_screen(repos: Repos, *, assets: Iterable[str] | None = None,
     use_fast_tuples = (
         type(repos.bar).stream_by_asset is BarRepository.stream_by_asset
         and hasattr(repos.bar, "stream_tuples_by_asset")
-        and indicators_stats._stats_c is not None
         and getattr(indicators_stats, "compute_metrics", None)
         is getattr(indicators_stats, "_ORIG_COMPUTE_METRICS", None)
     )

@@ -922,7 +922,7 @@ static PyObject *py_adf_tau_c(PyObject *self, PyObject *args) {
     Py_END_ALLOW_THREADS
     PyBuffer_Release(&view);
     if (singular) {
-        Py_RETURN_NONE;
+        return Py_BuildValue("(di)", NAN, 0);
     }
     return Py_BuildValue("(di)", tau, lag);
 }
@@ -1174,9 +1174,6 @@ static PyObject *py_compute_arrays_c(PyObject *self, PyObject *args) {
     double close_last = c[nc - 1];
     PyBuffer_Release(&vh); PyBuffer_Release(&vl); PyBuffer_Release(&vc); PyBuffer_Release(&vamt);
 
-    if (st.adf_singular) {
-        Py_RETURN_NONE;
-    }
     return build_metrics_dict(
         asset_c, as_of_obj, start_date_obj, nc, close_last, &st, turnover_obj, canonical_override
     );
@@ -1332,11 +1329,6 @@ static PyObject *py_compute_from_tuples_c(PyObject *self, PyObject *args) {
 
     double close_last = c[n - 1];
     if (heap) { free(h); free(l); free(c); free(amt); free(valid_idx); }
-
-    if (st.adf_singular) {
-        Py_DECREF(tail_dates); Py_DECREF(start_date_obj); Py_DECREF(as_of_obj);
-        Py_RETURN_NONE;
-    }
 
     PyObject *dict = build_metrics_dict(
         asset_c, as_of_obj, start_date_obj, n, close_last, &st, turnover_obj, canonical_override
@@ -1571,11 +1563,6 @@ static PyObject *py_compute_from_dicts_c(PyObject *self, PyObject *args) {
 
     double close_last = c[n - 1];
     if (heap) { free(h); free(l); free(c); free(amt); free(valid_idx); }
-
-    if (st.adf_singular) {
-        Py_DECREF(tail_dates); Py_DECREF(start_date_obj); Py_DECREF(as_of_obj);
-        Py_RETURN_NONE;
-    }
 
     PyObject *dict = build_metrics_dict(
         asset_c, as_of_obj, start_date_obj, n, close_last, &st, turnover_obj, canonical_override

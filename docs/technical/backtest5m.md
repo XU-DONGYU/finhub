@@ -24,8 +24,8 @@ finhub/backtest5m/
 ├── __init__.py      # 包说明与版本
 ├── data.py          # 只读 SQLite（缓存路径、代码归一化、load_bars、可用标的）
 ├── grid.py          # ATR14 Wilder / 60 日区间 / 固定锚定 / 等比网格（支持 window_context 复用）
-├── engine.py        # 事件驱动回测（T+1、费用、印花税、涨跌停、滑点、止损、权益）+ PreparedBars 预编译；优先委托 _engine_c
-├── _engine_c.c      # 可选 C99 原生回测内核（Py_BEGIN_ALLOW_THREADS 释放 GIL、零 dict 切片指标；编译失败自动回退纯 Python）
+├── engine.py        # 事件驱动回测（静态模式强制委托 _engine_c；滚动移网 breakout 在独立分支）+ PreparedBars 预编译
+├── _engine_c.c      # 强制构建的 C99 原生回测内核（Py_BEGIN_ALLOW_THREADS 释放 GIL、零 dict 切片指标；纯 Python 已归档 python-only）
 ├── metrics.py       # 日权益/收益、年化、Sharpe/Sortino/Calmar、回撤、聚合（math.fsum）
 ├── optimizer.py     # 参数搜索：optuna TPE（延迟导入）+ 确定性网格兜底
 ├── report.py        # 绩效 HTML：内置自包含渲染 + 可选 quantstats
@@ -42,7 +42,7 @@ finhub/backtest5m/
 `test_backtest5m_performance.py`（热循环调用数与内存基准）、
 `test_backtest5m_prepared_service.py`（窗口级预编译复用与零重复 DB IO）、
 `test_backtest5m_reanchor.py`（滚动再锚定触发/无未来函数/换手成本与 T+1）、
-`test_native_acceleration.py`（`_engine_c` 与纯 Python 逐笔等价及降级测试）
+`test_native_acceleration.py`（`_engine_c` 与黄金快照/不变量校验及强制 C99 守卫）
 （离线，使用临时 SQLite）。
 
 ---
@@ -666,17 +666,18 @@ python -m pytest tests -q
 > 本机为 0.307 s（2.55x），仍满足 ≥2.5x；参数高原 / 参数搜索走 `PreparedBars`
 > 复用路径。
 
-### 8.2 可选 C99 原生加速内核与多核无锁基准（2026-12）
+### 8.2 强制 C99 原生内核与多核无锁基准（2026-12）
 
-在不新增任何第三方运行时依赖的前提下，新增可选 C99 Python C-API 扩展
-`finhub.backtest5m._engine_c`（`_engine_c.c`，`setup.py` 以 `optional=True` 构建，编译器缺失时
-自动无损退回纯 Python `_run_backtest_py`）：
+在不新增任何第三方运行时依赖的前提下，新增 C99 Python C-API 扩展
+`finhub.backtest5m._engine_c`（`_engine_c.c`）。合入 `python-only` 分支归档旧版（`d4c767f`）后，
+`main` 分支通过 `setup.py`（`optional=False`）**强制编译并仅保留 C99 引擎**，移除静态回测与全市场筛选的
+纯 Python 兜底分支（`reanchor_mode="breakout"` 滚动移网分支暂保留在 `engine.py`）：
 
-- 严格 IEEE-754 精度（MSVC `/O2 /fp:precise`、GCC/Clang `-O3 -std=c99`），通过基于 `fma`
-  的 `round_scale_c` 复现 Python binary64 偶数舍入（与旧实现黄金快照及 55 组随机场景逐笔一致）；
+- 严格 IEEE-754 精度（MSVC `/O2 /fp:precise`、GCC/Clang `-O3 -std=c99 -ffp-contract=off`），通过基于 `fma`
+  的 `round_scale_c` 复现 Python binary64 偶数舍入（与旧实现黄金快照逐笔一致）；
 - 数值主循环 `Py_BEGIN_ALLOW_THREADS` 释放 GIL；`run_plateau` 使用 `pack_raw_rows_c` +
   `run_backtest_slice_metrics_c` 零 `dict` 切片仿真并由最多 8 线程 `ThreadPoolExecutor` 并发执行，
-  且在检测到 `engine.run_backtest` / `metrics.compute_metrics` 等被 monkeypatch 时自动绕过以兼容测试替身。
+  且在检测到 `engine.run_backtest` / `metrics.compute_metrics` 等被 monkeypatch 时改走 `_engine_c.run_backtest_c` 兼容测试替身。
 
 本机 5 次迭代中位数实测（Python 3.11.4, MSVC 14.42 x64, 20 CPU 上限 8 线程）：
 
