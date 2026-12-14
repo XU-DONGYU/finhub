@@ -115,48 +115,22 @@ def _quantile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
 
 
-def build_grid(
+def precompute_context(
     daily_bars: list[dict],
     *,
-    capital: float,
-    k: float,
-    fee_pct: float = 0.025,
-    min_fee: float = 5.0,
-    spread_pct: float = 0.0,
-    slippage_pct: float = 0.0,
     anchor_price: float | None = None,
-    max_gap_pct: float = MAIN_GAP_CAP * 100,
     min_daily_bars: int = 20,
-    stamp_tax_rate: float = STAMP_TAX,
-    transfer_fee_pct: float = 0.0,
-    tick_size: float = 0.001,
-    lot_size: int = LOT_SIZE,
     lower_override: float | None = None,
     upper_override: float | None = None,
-    single_lot: bool = False,
-    auto_capital: bool = False,
     band_mode: str = "60d_hl",
 ) -> dict:
-    """根据“测试窗之前”的日线构建一套固定主网格。
-
-    所有用到的日线必须早于回测窗口（无未来函数由调用方保证）。
-    返回 dict 包含 ``engine.run_backtest`` 需要的 ``capital`` /
-    ``shares_per_grid`` / ``levels`` / ``gap_pct``，以及区间、ATR 等诊断字段。
-    """
-    capital = float(capital)
-    if capital <= 0 and not (single_lot and auto_capital):
-        raise ValueError(f"资金必须大于 0，收到：{capital}")
-    if k <= 0:
-        raise ValueError(f"网格密度 K 必须大于 0，收到：{k}")
+    """预计算日线上下文（ATR14、区间高低点、中轴与网格上下限），供同窗口多次 K 扫描复用。"""
     if not daily_bars:
         raise ValueError("日线为空，无法构建网格")
     if len(daily_bars) < int(min_daily_bars):
         raise ValueError(
             f"测试窗之前的日线只有 {len(daily_bars)} 根，至少需要 {int(min_daily_bars)} 根"
         )
-    if fee_pct < 0 or min_fee < 0 or spread_pct < 0 or slippage_pct < 0:
-        raise ValueError("费率 / 最低佣金 / 价差 / 滑点不能为负数")
-
     closes = [float(bar["close"]) for bar in daily_bars]
     if not all(close > 0 for close in closes):
         raise ValueError("日线收盘价必须全部大于 0")
@@ -210,6 +184,79 @@ def build_grid(
         range_source = "manual"
     if upper <= lower:
         raise ValueError("网格区间计算异常，请检查上下限或日线数据")
+    return {
+        "last_close": last_close,
+        "anchor": anchor,
+        "anchor_date": _bar_day(daily_bars[-1]),
+        "atr": atr,
+        "atr_pct": atr_pct,
+        "range_low": range_low,
+        "range_high": range_high,
+        "range_source": range_source,
+        "range_days": len(window),
+        "lower": lower,
+        "upper": upper,
+        "mode": mode,
+    }
+
+
+def build_grid(
+    daily_bars: list[dict],
+    *,
+    capital: float,
+    k: float,
+    fee_pct: float = 0.025,
+    min_fee: float = 5.0,
+    spread_pct: float = 0.0,
+    slippage_pct: float = 0.0,
+    anchor_price: float | None = None,
+    max_gap_pct: float = MAIN_GAP_CAP * 100,
+    min_daily_bars: int = 20,
+    stamp_tax_rate: float = STAMP_TAX,
+    transfer_fee_pct: float = 0.0,
+    tick_size: float = 0.001,
+    lot_size: int = LOT_SIZE,
+    lower_override: float | None = None,
+    upper_override: float | None = None,
+    single_lot: bool = False,
+    auto_capital: bool = False,
+    band_mode: str = "60d_hl",
+    _context: dict | None = None,
+) -> dict:
+    """根据“测试窗之前”的日线构建一套固定主网格。
+
+    所有用到的日线必须早于回测窗口（无未来函数由调用方保证）。
+    返回 dict 包含 ``engine.run_backtest`` 需要的 ``capital`` /
+    ``shares_per_grid`` / ``levels`` / ``gap_pct``，以及区间、ATR 等诊断字段。
+    """
+    capital = float(capital)
+    if capital <= 0 and not (single_lot and auto_capital):
+        raise ValueError(f"资金必须大于 0，收到：{capital}")
+    if k <= 0:
+        raise ValueError(f"网格密度 K 必须大于 0，收到：{k}")
+    if fee_pct < 0 or min_fee < 0 or spread_pct < 0 or slippage_pct < 0:
+        raise ValueError("费率 / 最低佣金 / 价差 / 滑点不能为负数")
+
+    ctx = _context if _context is not None else precompute_context(
+        daily_bars,
+        anchor_price=anchor_price,
+        min_daily_bars=min_daily_bars,
+        lower_override=lower_override,
+        upper_override=upper_override,
+        band_mode=band_mode,
+    )
+    last_close = ctx["last_close"]
+    anchor = ctx["anchor"]
+    anchor_date = ctx["anchor_date"]
+    atr = ctx["atr"]
+    atr_pct = ctx["atr_pct"]
+    range_low = ctx["range_low"]
+    range_high = ctx["range_high"]
+    range_source = ctx["range_source"]
+    range_days = ctx["range_days"]
+    lower = ctx["lower"]
+    upper = ctx["upper"]
+    mode = ctx["mode"]
 
     lot = max(int(lot_size or LOT_SIZE), 1)
     ref_amount = max((capital / 20.0) if capital > 0 else 0.0, anchor * lot)
@@ -286,7 +333,7 @@ def build_grid(
         "lower": levels[0],
         "upper": levels[-1],
         "anchor_price": anchor,
-        "anchor_date": _bar_day(daily_bars[-1]),
+        "anchor_date": anchor_date,
         "last_close": last_close,
         "atr14": atr,
         "atr_pct": atr_pct,
@@ -294,7 +341,7 @@ def build_grid(
         "range_low": range_low,
         "range_high": range_high,
         "range_source": range_source,
-        "range_days": len(window),
+        "range_days": range_days,
         "capital": capital,
         "shares_per_grid": shares,
         "lot_size": lot,

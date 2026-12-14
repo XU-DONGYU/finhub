@@ -121,6 +121,16 @@ def sweep(code: str, *, repos: Repos, capital: float = 100_000, fee_pct: float =
     if not windows:
         raise ValidationError("没有可用的 walk-forward 窗口，请增加历史数据或减小窗口")
 
+    calib_cache: dict[int, tuple[list[dict], list[float], float]] = {}
+    test_cache: dict[tuple[int, int], list[dict]] = {}
+    for calib_end, test_end in windows:
+        if calib_end not in calib_cache:
+            cb = bars[:calib_end]
+            calib_cache[calib_end] = (cb, [b["close"] for b in cb], cb[-1]["close"])
+        if (calib_end, test_end) not in test_cache:
+            test_cache[(calib_end, test_end)] = bars[calib_end:test_end]
+    grid_cache: dict[tuple[int, float], Any] = {}
+
     cells: list[list[float | None]] = []
     best: dict | None = None
     for stop in stop_losses:
@@ -129,15 +139,24 @@ def sweep(code: str, *, repos: Repos, capital: float = 100_000, fee_pct: float =
             rets: list[float] = []
             drawdowns: list[float] = []
             for calib_end, test_end in windows:
-                calib = bars[:calib_end]
-                test = bars[calib_end:test_end]
-                for init_pos in init_positions:
+                gkey = (calib_end, gap)
+                if gkey not in grid_cache:
+                    calib, hist_closes, base_price = calib_cache[calib_end]
                     try:
                         main, _aux, _axis, _vol = grid_engine.build_grids(
-                            calib, calib[-1]["close"], capital, True, 1.0, 0.05,
-                            fee_pct, min_fee, history_closes=[b["close"] for b in calib],
+                            calib, base_price, capital, True, 1.0, 0.05,
+                            fee_pct, min_fee, history_closes=hist_closes,
                             gap_scale=gap,
                         )
+                        grid_cache[gkey] = main
+                    except Exception:  # noqa: BLE001 - 单窗口失败不拖垮整张图
+                        grid_cache[gkey] = None
+                main = grid_cache[gkey]
+                if main is None:
+                    continue
+                test = test_cache[(calib_end, test_end)]
+                for init_pos in init_positions:
+                    try:
                         bt = grid_engine.run_backtest(test, main, fee_pct, min_fee,
                                                       init_pos, stop)
                         rets.append(float(bt.get("return_pct") or 0.0))

@@ -383,6 +383,32 @@ class BarRepository:
                 if len(rows) >= min_days:
                     yield iid, [dict(r) for r in rows]
 
+    def stream_tuples_by_asset(
+        self,
+        asset: str,
+        *,
+        adjust: str = "qfq",
+        min_days: int = 250,
+        limit_days: int = 750,
+    ) -> Iterator[tuple[int, list[tuple]]]:
+        """零 dict 流式产出 (instrument_id, [(date, open, high, low, close, amount), ...])。"""
+        with self.db.read() as conn:
+            ids = [int(r["id"]) for r in conn.execute(
+                "SELECT id FROM instrument WHERE asset=? AND is_active=1 ORDER BY id", (asset,))]
+            cur = conn.cursor()
+            cur.row_factory = None
+            for iid in ids:
+                rows = cur.execute(
+                    """SELECT date, open, high, low, close, amount FROM (
+                           SELECT date, open, high, low, close, amount
+                           FROM bar_daily WHERE instrument_id=? AND adjust=?
+                           ORDER BY date DESC LIMIT ?
+                       ) ORDER BY date""",
+                    (iid, adjust, limit_days),
+                ).fetchall()
+                if len(rows) >= min_days:
+                    yield iid, rows
+
     def series(self, instrument_id: int, days: int = 330) -> list[dict]:
         return self.load(instrument_id, days)
 

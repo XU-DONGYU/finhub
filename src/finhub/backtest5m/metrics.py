@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import math
-import statistics
+from typing import Sequence
 
 TRADING_DAYS = 243
 
@@ -102,24 +102,45 @@ def annualized_return_pct(initial: float, final: float, trading_days: int) -> fl
     return (value - 1.0) * 100.0
 
 
-def sharpe_ratio(returns: list[float], periods: int = TRADING_DAYS) -> float:
-    if len(returns) < 2:
+def _fast_mean(values: Sequence[float]) -> float:
+    n = len(values)
+    if n == 0:
         return 0.0
-    stdev = statistics.stdev(returns)
+    return math.fsum(values) / n
+
+
+def _fast_stdev(values: Sequence[float]) -> float:
+    n = len(values)
+    if n < 2:
+        return 0.0
+    m = math.fsum(values) / n
+    ss = math.fsum((x - m) * (x - m) for x in values)
+    return math.sqrt(ss / (n - 1))
+
+
+def sharpe_ratio(returns: list[float], periods: int = TRADING_DAYS) -> float:
+    n = len(returns)
+    if n < 2:
+        return 0.0
+    m = math.fsum(returns) / n
+    ss = math.fsum((x - m) * (x - m) for x in returns)
+    stdev = math.sqrt(ss / (n - 1))
     if stdev <= 0:
         return 0.0
-    value = statistics.mean(returns) / stdev * math.sqrt(periods)
+    value = m / stdev * math.sqrt(periods)
     return value if math.isfinite(value) else 0.0
 
 
 def sortino_ratio(returns: list[float], periods: int = TRADING_DAYS) -> float:
-    if len(returns) < 2:
+    n = len(returns)
+    if n < 2:
         return 0.0
-    downside = [min(0.0, value) for value in returns]
-    downside_dev = math.sqrt(sum(value * value for value in downside) / len(downside))
+    m = math.fsum(returns) / n
+    downside_ss = math.fsum(x * x for x in returns if x < 0.0)
+    downside_dev = math.sqrt(downside_ss / n)
     if downside_dev <= 0:
         return 0.0
-    value = statistics.mean(returns) / downside_dev * math.sqrt(periods)
+    value = m / downside_dev * math.sqrt(periods)
     return value if math.isfinite(value) else 0.0
 
 
@@ -217,8 +238,8 @@ def aggregate_metrics(metrics_list: list[dict]) -> dict:
         if values:
             worst = max(values) if key in LOWER_IS_BETTER else min(values)
             result[key] = {
-                "mean": statistics.mean(values),
-                "stdev": statistics.stdev(values) if len(values) > 1 else 0.0,
+                "mean": _fast_mean(values),
+                "stdev": _fast_stdev(values) if len(values) > 1 else 0.0,
                 "worst": worst,
                 "count": len(values),
             }
@@ -235,3 +256,6 @@ def plateau_score(aggregated: dict, primary_metric: str) -> float:
     if primary_metric in LOWER_IS_BETTER:
         return -(mean + stdev)
     return mean - stdev
+
+
+_ORIG_COMPUTE_METRICS = compute_metrics

@@ -23,6 +23,11 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+try:
+    from . import _engine_c  # type: ignore[attr-defined]
+except ImportError:
+    _engine_c = None
+
 ENV_CACHE = "FINHUB_INTRADAY_CACHE"
 DEFAULT_RELATIVE = Path("data") / "intraday.sqlite3"
 SUPPORTED_FREQUENCIES: tuple[str, ...] = ("5", "d")
@@ -226,14 +231,15 @@ def load_bars_with_adjustflag(
     return _load_bars_with_flag(code, frequency, start, end, path=path)
 
 
-def _load_bars_with_flag(
+def load_raw_bars_with_adjustflag(
     code: str,
     frequency: str,
-    start: str | None,
-    end: str | None,
+    start: str | None = None,
+    end: str | None = None,
     *,
-    path: str | Path | None,
-) -> tuple[list[dict[str, Any]], str]:
+    path: str | Path | None = None,
+) -> tuple[list[tuple[Any, ...]], str]:
+    """返回原始 SQLite 行元组与复权标记，供零中间字典 C99 快路径使用。"""
     if frequency not in SUPPORTED_FREQUENCIES:
         raise ValueError(
             f"不支持的周期：{frequency!r}，只支持 {'/'.join(SUPPORTED_FREQUENCIES)}"
@@ -262,21 +268,49 @@ def _load_bars_with_flag(
         rows = conn.execute(sql, params).fetchall()
     finally:
         conn.close()
+    return rows, flag
+
+
+def _load_bars_with_flag(
+    code: str,
+    frequency: str,
+    start: str | None,
+    end: str | None,
+    *,
+    path: str | Path | None,
+) -> tuple[list[dict[str, Any]], str]:
+    rows, flag = load_raw_bars_with_adjustflag(code, frequency, start, end, path=path)
+    if _engine_c is not None:
+        fast_bars = _engine_c.rows_to_bar_dicts_c(rows)
+        if fast_bars is not None:
+            return fast_bars, flag
 
     bars: list[dict[str, Any]] = []
+    append = bars.append
     for timestamp, trading_day, open_, high, low, close, volume, amount in rows:
-        try:
+        if (
+            isinstance(open_, (int, float))
+            and isinstance(high, (int, float))
+            and isinstance(low, (int, float))
+            and isinstance(close, (int, float))
+        ):
             o = float(open_)
             h = float(high)
             low_v = float(low)
             c = float(close)
-        except (TypeError, ValueError):
-            continue
+        else:
+            try:
+                o = float(open_)
+                h = float(high)
+                low_v = float(low)
+                c = float(close)
+            except (TypeError, ValueError):
+                continue
         if c <= 0 or o <= 0 or h < low_v or h <= 0 or low_v <= 0:
             continue
-        day = str(trading_day or "")
-        stamp = str(timestamp or day)
-        bars.append(
+        day = trading_day if isinstance(trading_day, str) else str(trading_day or "")
+        stamp = (timestamp if isinstance(timestamp, str) and timestamp else str(timestamp or day))
+        append(
             {
                 "timestamp": stamp,
                 "trading_day": day,
@@ -285,11 +319,14 @@ def _load_bars_with_flag(
                 "high": h,
                 "low": low_v,
                 "close": c,
-                "volume": float(volume or 0.0),
-                "amount": float(amount or 0.0),
+                "volume": float(volume) if isinstance(volume, (int, float)) else float(volume or 0.0),
+                "amount": float(amount) if isinstance(amount, (int, float)) else float(amount or 0.0),
             }
         )
     return bars, flag
+
+
+_ORIG_LOAD_BARS_WITH_FLAG = load_bars_with_adjustflag
 
 
 def list_available_codes(

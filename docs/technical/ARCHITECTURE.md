@@ -107,7 +107,8 @@ finhub/
 │  │  ├─ intraday.py       # 5 分钟缓存：BaoStock → 东方财富 → 腾讯 provider 链
 │  │  └─ registry.py       # 能力链、熔断、源状态上报
 │  ├─ core/
-│  │  ├─ indicators.py     # ATR/HV/布林/ADF/Hurst/半衰期/ADX/通道
+│  │  ├─ _stats_c.c        # 可选 C99 筛选指标内核（Wilder/ADF/Hurst/OU/ADX；无 GIL；编译失败自动回退）
+│  │  ├─ indicators.py     # ATR/HV/布林/ADF/Hurst/半衰期/ADX/通道（indicators_stats.py 优先委托 _stats_c）
 │  │  ├─ grid.py           # 中轴、间距、主辅网格、资金约束
 │  │  ├─ backtest.py       # core 兼容层：单向委托 backtest5m.engine 与统一交易规则解析
 │  │  ├─ portfolio.py      # 2~3 只 ETF 组合：公共日对齐、资金分摊、联合净值/Sharpe/相关性
@@ -120,8 +121,9 @@ finhub/
 │  │  ├─ etf_flow.py       # 份额变化、z 值、P99、L1/L2 信号
 │  │  └─ overlap.py        # Σmin、覆盖率、Jaccard、矩阵、行业
 │  ├─ backtest5m/          # 独立 5 分钟历史回测（不 import core/services/sources/web）
-│  │  ├─ data.py           # 只读 SQLite 5m/daily 缓存
-│  │  ├─ grid.py           # 独立区间/ATR/等比网格
+│  │  ├─ _engine_c.c       # 可选 C99 回测内核（zero-dict 切片仿真、无 GIL；编译失败自动回退）
+│  │  ├─ data.py           # 只读 SQLite 5m/daily 缓存（含 raw tuples 快路径）
+│  │  ├─ grid.py           # 独立区间/ATR/等比网格（含 precompute_context）
 │  │  ├─ engine.py         # T+1、费用、印花税、涨跌停、停牌、滑点、止损、权益；PreparedBars 窗口预编译
 │  │  ├─ metrics.py        # 收益/回撤/Sharpe/Calmar/胜率
 │  │  ├─ optimizer.py      # optuna TPE 参数搜索（缺包退化网格）
@@ -552,6 +554,7 @@ JSON（stdout 可解析、traceback 仅在 stderr）；`sync --help` 的目标�
 | 参数高原 / 参数搜索窗口级预编译复用，结果组装零重复 `adjustflag_for` DB IO | `tests/test_backtest5m_prepared_service.py::test_plateau_precompiles_once_per_window_and_reuses_across_trials`、`::test_optimize_precompiles_in_sample_and_oos_once`、`::test_load_series_returns_adjustflags_without_extra_connection` |
 | 重计算门禁（`FINHUB_HEAVY_BACKTEST_ENABLED=0` 下 `/plateau` 与 `/optimize` 返回 403，默认开启）与 `FINHUB_QUANTSTATS_ENABLED=0` 禁用 | `tests/test_backtest5m_router.py::test_production_heavy_backtest_guard_and_override`、`tests/test_backtest5m_report.py::test_quantstats_disabled_by_env_never_imports`、`tests/test_backtest5m_service.py::test_run_single_respects_quantstats_disable_in_production` |
 | `core/backtest.py` 单向委托 `backtest5m/engine.py` 收敛双份引擎 | `tests/test_grid_backtest.py::test_core_backtest_converged_with_backtest5m_engine` |
+| C99 `_engine_c` / `_stats_c` 与纯 Python 逐字段等价（含随机回测、zero-dict `run_plateau`、100 只合成筛选、`canonical_override` 与缺失扩展自动降级）；5,300 只×750 根筛选核心 20.50 s → 0.149 s（137.6×），300 只端到端峰值 tracemalloc 52.2 MB | `tests/test_native_acceleration.py::test_backtest5m_c_matches_python_legacy_and_random`、`::test_backtest5m_plateau_zero_dict_matches_standard`、`::test_stats_c_matches_python_across_synthetic_stocks`、`::test_stats_c_canonical_override_matches_canonical_module`、`::test_pure_python_fallback_when_c_extensions_missing` |
 | §9.1 自身每条锚点都可解析到真实测试函数 | `tests/test_docs_evidence.py::test_architecture_evidence_ids_exist` |
 | 文档（technical/product/pm prompt）引用的测试文件与函数均真实存在 | `tests/test_docs_evidence.py::test_all_doc_test_references_exist` |
 
