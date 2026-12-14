@@ -101,6 +101,8 @@ class PreparedBars:
         "trading_days",
         "first_open",
         "last_close",
+        "min_price",
+        "max_price",
     )
 
     def __init__(
@@ -108,12 +110,16 @@ class PreparedBars:
         rows: tuple[tuple[float, float, float, float, float | None, str, str], ...],
         prev_day_close: tuple[float | None, ...],
         trading_days: int,
+        min_price: float = 0.0,
+        max_price: float = 0.0,
     ) -> None:
         self.rows = rows
         self.prev_day_close = prev_day_close
         self.trading_days = int(trading_days)
         self.first_open = float(rows[0][0]) if rows else 0.0
         self.last_close = float(rows[-1][1]) if rows else 0.0
+        self.min_price = float(min_price)
+        self.max_price = float(max_price)
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -138,6 +144,8 @@ def prepare_bars(klines) -> PreparedBars:
     last_day: str | None = None
     day_close: float | None = None
     prev_day_close: float | None = None
+    min_price = math.inf
+    max_price = -math.inf
     for bar in klines:
         day = _bar_day(bar)
         stamp = _bar_stamp(bar)
@@ -155,9 +163,30 @@ def prepare_bars(klines) -> PreparedBars:
             day_close = None
         day_close = close
         days_seen.add(day)
+        if open_ < min_price:
+            min_price = open_
+        if low < min_price:
+            min_price = low
+        if close < min_price:
+            min_price = close
+        if open_ > max_price:
+            max_price = open_
+        if high > max_price:
+            max_price = high
+        if close > max_price:
+            max_price = close
         rows.append((open_, close, high, low, volume, day, stamp))
         prev_closes.append(prev_day_close)
-    return PreparedBars(tuple(rows), tuple(prev_closes), len(days_seen))
+    if not rows:
+        min_price = 0.0
+        max_price = 0.0
+    return PreparedBars(
+        tuple(rows),
+        tuple(prev_closes),
+        len(days_seen),
+        min_price=min_price,
+        max_price=max_price,
+    )
 
 
 def _empty_backtest() -> dict:
@@ -780,6 +809,7 @@ def run_backtest(
         nonlocal cash, skipped_buys, buy_count, total_fees, turnover
         nonlocal rate_commission, min_fee_surcharge, min_fee_trades
         nonlocal holding_shares, holding_cost, min_sell_level
+        nonlocal bracket_lo, bracket_hi
 
         info = pending_reanchor
         if info is None:
@@ -861,6 +891,8 @@ def run_backtest(
 
         levels = tuple(float(level) for level in new_grid["levels"])
         buyable = levels[:-1]
+        bracket_lo = -math.inf
+        bracket_hi = -math.inf
         shares = int(new_grid["shares_per_grid"])
         gap_frac = float(new_grid.get("gap_pct") or 0.0) / 100.0
         current_lower = float(new_grid.get("lower") or levels[0])
@@ -945,6 +977,10 @@ def run_backtest(
     limit_locked_bars = 0
     limit_locked_days: list[str] = []
     final_row = rows[-1]
+    # 无触线 O(1) 快路径缓存：记录 prev_close 所在的相邻档位开区间 (bracket_lo, bracket_hi)。
+    bracket_lo = -math.inf
+    bracket_hi = -math.inf
+    n_levels = len(levels)
 
     for bar_index, (o, c, h, low, volume, current_day, stamp) in enumerate(rows):
         day_prev_close = prepared.prev_day_close[bar_index]
@@ -972,6 +1008,8 @@ def run_backtest(
                 last_attempt_day = current_day
             record_bar(c, current_day, stamp)
             prev_close = c
+            bracket_lo = -math.inf
+            bracket_hi = -math.inf
             continue
 
         if reanchor_enabled:
@@ -1010,6 +1048,8 @@ def run_backtest(
                 liquidate(o, current_day, stamp, "stop_liquidation")
             record_bar(c, current_day, stamp)
             prev_close = c
+            bracket_lo = -math.inf
+            bracket_hi = -math.inf
             continue
 
         # 开盘即跌破止损线：若未封死跌停则按开盘价清仓；封死跌停则标记停牌/止损待后续开板清仓
@@ -1024,6 +1064,8 @@ def run_backtest(
             stop_fill_price = o if (limit_down_px is None or o > limit_down_px + 1e-9) else 0.0
             record_bar(c, current_day, stamp)
             prev_close = c
+            bracket_lo = -math.inf
+            bracket_hi = -math.inf
             continue
 
         if (
@@ -1034,6 +1076,31 @@ def run_backtest(
             # 次一交易日首根可撮合 bar 的开盘前执行；阻塞时保留 pending 顺延。
             last_attempt_day = current_day
             attempt_reanchor(o, current_day, stamp, limit_down_px)
+            n_levels = len(levels)
+
+        # O(1) 无触线快路径：本根 bar 全部价格严格位于相邻两档之间，且既不触发止损
+        # 也不触发任何持仓卖价或底仓目标价，必然零成交，直接跳过 4 段撮合循环。
+        if prev_close is not None:
+            b_min = prev_close if prev_close < o else o
+            if low < b_min:
+                b_min = low
+            if c < b_min:
+                b_min = c
+            b_max = prev_close if prev_close > o else o
+            if h > b_max:
+                b_max = h
+            if c > b_max:
+                b_max = c
+            if (
+                b_min > bracket_lo
+                and b_max < bracket_hi
+                and (stop_price is None or b_min > stop_price)
+                and (min_sell_level is None or b_max < min_sell_level)
+                and (base_lot is None or b_max < base_lot["target"])
+            ):
+                record_bar(c, current_day, stamp)
+                prev_close = c
+                continue
 
         # 开盘时，已持有仓位的卖价若已低于开盘价（含 T+1 解锁与跳空），立即按开盘价卖出。
         # min_sell_level 剪枝：开盘价未达到任一在持格的目标价时，无需遍历持仓字典。
@@ -1118,6 +1185,10 @@ def run_backtest(
 
         record_bar(c, current_day, stamp)
         prev_close = c
+        if not (bracket_lo < c < bracket_hi):
+            b_idx = bisect_right(levels, c)
+            bracket_lo = levels[b_idx - 1] if b_idx > 0 else -math.inf
+            bracket_hi = levels[b_idx] if b_idx < n_levels else math.inf
         if stopped_today:
             # 当日买入的仓位受 T+1 限制，留待后续交易日清仓
             continue

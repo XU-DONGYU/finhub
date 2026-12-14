@@ -138,6 +138,15 @@ def _require_sampler(value: Any) -> str:
     return name
 
 
+def _require_direction(value: Any) -> str:
+    if not isinstance(value, str):
+        raise OptimizerError(f"direction 必须是字符串，收到：{value!r}")
+    name = value.strip().lower()
+    if name not in {"maximize", "minimize"}:
+        raise OptimizerError(f"direction 只能是 'maximize' 或 'minimize'，收到：{value!r}")
+    return name
+
+
 # ---------------------------------------------------------------------------
 # optuna 延迟导入
 # ---------------------------------------------------------------------------
@@ -232,19 +241,36 @@ def _run_tpe(
     seed: int,
     startup_trials: int,
     timeout: float | None,
+    direction: str,
     module: Any,
 ) -> tuple[list[dict], _Evaluator]:
     keys = tuple(normalized)
     evaluator = _Evaluator(evaluate, keys)
+    if hasattr(module, "logging") and hasattr(module.logging, "set_verbosity"):
+        try:
+            module.logging.set_verbosity(module.logging.WARNING)
+        except Exception:  # noqa: BLE001 - 兼容测试注入的精简 optuna stub
+            pass
     sampler_obj = module.samplers.TPESampler(
         seed=seed, n_startup_trials=startup_trials
     )
-    study = module.create_study(direction="maximize", sampler=sampler_obj)
+    study = module.create_study(direction=direction, sampler=sampler_obj)
+    # 数值有序维度优先按排序后下标做 suggest_int，保留近邻距离信息供 TPE 核密度估计使用。
+    sorted_choices: dict[str, list[int | float]] = {
+        key: sorted(normalized[key]) for key in keys
+    }
+    indexed_names: dict[str, str] = {key: f"{key}__idx" for key in keys}
 
     def objective(trial: Any) -> float:
-        params = {
-            key: trial.suggest_categorical(key, normalized[key]) for key in keys
-        }
+        use_ordinal = hasattr(trial, "suggest_int")
+        params: dict[str, int | float] = {}
+        for key in keys:
+            choices = sorted_choices[key]
+            if use_ordinal and len(choices) > 1:
+                idx = int(trial.suggest_int(indexed_names[key], 0, len(choices) - 1))
+                params[key] = choices[idx]
+            else:
+                params[key] = trial.suggest_categorical(key, normalized[key])
         state, value = evaluator.run(params)
         if state != _COMPLETE or value is None:
             # 用 TrialPruned 而不是普通异常：TPE 会把 PRUNED trial 当作“差”的
@@ -263,10 +289,17 @@ def _run_tpe(
             value: float | None = float(trial.value)
         else:
             state, value = _FAILED, None
+        resolved_params: dict[str, Any] = {}
+        for key in keys:
+            idx_key = indexed_names[key]
+            if idx_key in trial.params:
+                resolved_params[key] = sorted_choices[key][int(trial.params[idx_key])]
+            else:
+                resolved_params[key] = trial.params[key]
         trials.append(
             {
                 "number": int(trial.number),
-                "params": {key: trial.params[key] for key in keys},
+                "params": resolved_params,
                 "value": value,
                 "state": state,
             }
@@ -278,14 +311,18 @@ def _run_tpe(
 # 结果组装
 # ---------------------------------------------------------------------------
 
-def _best_trial(trials: list[dict]) -> dict:
-    """返回得分最高的 complete trial；没有成功 trial 时 value 为 None。"""
+def _best_trial(trials: list[dict], *, direction: str = "maximize") -> dict:
+    """按 direction 返回得分最优的 complete trial；没有成功 trial 时 value 为 None。"""
+    minimize = direction == "minimize"
     best: dict = {"params": {}, "value": None}
     for trial in trials:
         if trial["state"] != _COMPLETE or trial["value"] is None:
             continue
-        if best["value"] is None or trial["value"] > best["value"]:
-            best = {"params": dict(trial["params"]), "value": float(trial["value"])}
+        val = float(trial["value"])
+        if best["value"] is None or (
+            val < best["value"] if minimize else val > best["value"]
+        ):
+            best = {"params": dict(trial["params"]), "value": val}
     return best
 
 
@@ -300,6 +337,7 @@ def _make_result(
     trials: list[dict],
     started: float,
     fallback_reason: str | None,
+    direction: str = "maximize",
 ) -> dict:
     return {
         "strategy": strategy,
@@ -308,7 +346,7 @@ def _make_result(
         "grid_points": grid_points,
         "evaluated": evaluator.calls,
         "n_trials": n_trials,
-        "best": _best_trial(trials),
+        "best": _best_trial(trials, direction=direction),
         "trials": trials,
         "duration_ms": max(
             0, int(round((time.perf_counter() - started) * 1000.0))
@@ -330,8 +368,9 @@ def search(
     sampler: str = "tpe",
     startup_trials: int = 8,
     timeout: float | None = None,
+    direction: str = "maximize",
 ) -> dict:
-    """在离散参数空间上做黑盒最大化搜索。
+    """在离散参数空间上做黑盒单目标搜索（支持 maximize / minimize）。
 
     返回 ``{"strategy", "sampler", "seed", "grid_points", "evaluated",
     "n_trials", "best", "trials", "duration_ms", "fallback_reason"}``：
@@ -354,6 +393,7 @@ def search(
     startup = _require_int("startup_trials", startup_trials, minimum=0)
     limit_seconds = _require_timeout(timeout)
     sampler_name = _require_sampler(sampler)
+    direction_name = _require_direction(direction)
     grid_points = _space_product(normalized)
     started = time.perf_counter()
 
@@ -369,6 +409,7 @@ def search(
             trials=trials,
             started=started,
             fallback_reason="sampler='grid'：按要求执行确定性网格穷举",
+            direction=direction_name,
         )
 
     module = _load_optuna()
@@ -384,6 +425,7 @@ def search(
             trials=trials,
             started=started,
             fallback_reason="optuna 不可导入：已退化为确定性网格穷举",
+            direction=direction_name,
         )
 
     trials, evaluator = _run_tpe(
@@ -393,6 +435,7 @@ def search(
         seed=seed_value,
         startup_trials=startup,
         timeout=limit_seconds,
+        direction=direction_name,
         module=module,
     )
     return _make_result(
@@ -405,4 +448,5 @@ def search(
         trials=trials,
         started=started,
         fallback_reason=None,
+        direction=direction_name,
     )

@@ -41,10 +41,35 @@ EXTRA_KEYS: tuple[str, ...] = (
 LOWER_IS_BETTER = frozenset({"max_drawdown_pct"})
 
 
+def is_lower_better(metric_key: str) -> bool:
+    """判断指标是否属于越小越好（如 max_drawdown_pct）。"""
+    return str(metric_key or "") in LOWER_IS_BETTER
+
+
 def daily_equity(equity_curve: list[dict]) -> list[tuple[str, float]]:
     """按交易日取最后一个权益点，返回按日期升序的 (day, equity)。"""
+    if not equity_curve:
+        return []
+    # 快路径：引擎 daily_equity_only=True 已输出按 trading_day 严格升序去重的日末净值。
+    fast: list[tuple[str, float]] = []
+    prev_day = ""
+    is_strictly_sorted = True
+    for point in equity_curve:
+        day = str(point.get("trading_day") or point.get("date") or "")
+        if not day:
+            continue
+        eq = float(point["equity"])
+        if day > prev_day:
+            fast.append((day, eq))
+            prev_day = day
+        else:
+            is_strictly_sorted = False
+            break
+    if is_strictly_sorted:
+        return fast
+
     last_by_day: dict[str, float] = {}
-    for point in equity_curve or []:
+    for point in equity_curve:
         day = str(point.get("trading_day") or point.get("date") or "")
         if day:
             last_by_day[day] = float(point["equity"])
@@ -190,10 +215,11 @@ def aggregate_metrics(metrics_list: list[dict]) -> dict:
             if math.isfinite(number):
                 values.append(number)
         if values:
+            worst = max(values) if key in LOWER_IS_BETTER else min(values)
             result[key] = {
                 "mean": statistics.mean(values),
                 "stdev": statistics.stdev(values) if len(values) > 1 else 0.0,
-                "worst": min(values),
+                "worst": worst,
                 "count": len(values),
             }
         else:
