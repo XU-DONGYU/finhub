@@ -76,7 +76,7 @@ def test_options_endpoint_lists_cached_codes(client):
     assert defaults["plateau"]["price_limit_pct"] is None
     assert len(defaults["plateau"]["stop_losses"]) == 4
     assert defaults["plateau"]["primary_metric"] in {
-        "total_return_pct", "sharpe", "calmar", "annual_pct",
+        "total_annual_pct", "total_return_pct", "sharpe", "calmar", "annual_pct",
     }
 
 

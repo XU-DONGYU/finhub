@@ -82,9 +82,10 @@ def test_ensure_insufficient_5m_bars_returns_503(monkeypatch, client):
     assert "2000" in error["message"]
 
 
-def test_ensure_concurrent_request_returns_400(monkeypatch, client):
+def test_ensure_concurrent_request_returns_409_on_timeout(monkeypatch, client):
     from finhub.api.routers import backtest as backtest_router
 
+    monkeypatch.setattr(backtest_router, "_ENSURE_WAIT_TIMEOUT_S", 0.05)
     monkeypatch.setattr(
         backtest_router,
         "IntradayRepository",
@@ -96,6 +97,7 @@ def test_ensure_concurrent_request_returns_400(monkeypatch, client):
     finally:
         backtest_router._ENSURE_LOCK.release()
 
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "INVALID_ARGUMENT"
+    assert response.status_code == 409
+    assert response.headers.get("Retry-After") == "5"
+    assert response.json()["error"]["code"] == "CONFLICT"
     assert "已有回测数据补数任务在运行" in response.json()["error"]["message"]

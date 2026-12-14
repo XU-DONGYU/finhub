@@ -294,10 +294,9 @@ Calmar、胜率、交易次数、费用、止损次数等；`summary.metrics_eng
 该接口**不会**被 `/run` 或 CLI 隐式触发；前端工作台仅在用户点击运行且检测到缓存缺失时按需调用一次 `/backtest5m/ensure` 补齐近 3 年 5m 缓存。
 响应字段与 200/400/503 边界由 `tests/api/test_backtest5m_ensure_contract.py` 离线锁定。
 
-`ensure` 在应用进程内用 `threading.Lock`（`api/routers/backtest.py::_ENSURE_LOCK`）互斥：
-同一时刻只允许 1 个补数任务，重复请求返回 400 `INVALID_ARGUMENT`，message 为
-「已有回测数据补数任务在运行，请稍后重试」。锁只在单个 uvicorn 进程内有效；
-多 worker 部署时不同进程不会共享该锁。并发请求串行化与释放后可再次补数的语义见
+`ensure` 在应用进程内由 `api/routers/backtest.py::_EnsureCoordinator`（含底层锁 `_ENSURE_LOCK`）协调：
+同标的并发补数通过 Singleflight 共享同一次上游拉取并全部返回 200；不同标的串行执行并允许最多 4 个排队等待（上限 45 秒），满队或超时返回 409 `CONFLICT`（附 `Retry-After: 5`），message 为「已有回测数据补数任务在运行，请稍后重试」。支持 `incremental=true` 增量补尾部（15 分钟冷却，外部源失败且本地已有 ≥2000 根时降级返回本地缓存与 `warning`）。协调器只在单个 uvicorn 进程内有效；
+多 worker 部署时不同进程不会共享该锁。并发协调与降级语义见
 `docs/technical/ARCHITECTURE.md` §9.1 的 ensure 并发条目。
 
 空库冷启动的并发验证可运行 `python scripts/verify_concurrency.py --workers 4 --tasks 6`：
