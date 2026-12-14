@@ -230,7 +230,7 @@ def test_grid_summary_geometric_and_min_fee_guard():
     summary_start = grid_tsx.index('id="grid-summary"')
     summary_block = grid_tsx[summary_start:]
     assert "最低佣金侵蚀警示" in summary_block
-    assert '<InlineNotice tone="warn"' in summary_block
+    assert '<InlineNotice tone={feeWarning.severity}' in summary_block
     assert "{feeWarning && (" in summary_block
     for label in ("触发门槛", "实际单边佣金率", "双边总成本率", "含卖出印花税与双边过户费", "每格手数", "网格间距 k"):
         assert label in summary_block, f"最低佣金警示缺少口径：{label}"
