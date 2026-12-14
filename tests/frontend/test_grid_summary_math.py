@@ -276,8 +276,58 @@ def test_min_fee_erosion_warning_threshold_and_rates():
     assert cb["roundTripCostPct"] == pytest.approx(0.2)
     assert cb["suggestedLots"] == 4
 
+    # 兼容旧调用（省略 gapPct 时保持 severity="warn"、gapPct=None）
+    assert etf["gapPct"] is None
+    assert etf["severity"] == "warn"
+    assert etf["roundTripCostAmount"] == pytest.approx(2.0)
+
     # min_fee=0、恰好达到门槛、价格足够高或没有现价时都不显示警示。
     assert out["warnings"]["min_fee_zero"] is None
     assert out["warnings"]["threshold_equal"] is None
     assert out["warnings"]["price_high"] is None
     assert out["warnings"]["no_price"] is None
+
+
+def test_min_fee_erosion_severity_grading_and_cost_breakdown():
+    """传入 gapPct 时：格距充分覆盖（成本占格距 ≤ 15%）降级为 info；真侵蚀保持 warn。"""
+    out = _run_node(
+        {
+            "warnings": {
+                # 鸿路钢构真实场景：18.55 元 × 100 股 = 1855 元，费率 0.00854%，最低 1 元，格距 3.12%
+                "covered_gap": {
+                    "code": "002541",
+                    "currentPrice": 18.55,
+                    "feePct": 0.00854,
+                    "minFee": 1.0,
+                    "stampTaxPct": 0.05,
+                    "transferFeePct": 0.001,
+                    "gapPct": 3.12,
+                },
+                # 窄格距真侵蚀：10 元 × 100 股 = 1000 元，最低 5 元，往返 10.52 元（1.052%），格距仅 1.0%
+                "narrow_erosion": {
+                    "code": "600000",
+                    "currentPrice": 10.0,
+                    "feePct": 0.025,
+                    "minFee": 5.0,
+                    "stampTaxPct": 0.05,
+                    "transferFeePct": 0.001,
+                    "gapPct": 1.0,
+                },
+            }
+        }
+    )
+
+    covered = out["warnings"]["covered_gap"]
+    assert covered["severity"] == "info"
+    assert covered["rawOneWayCommission"] == pytest.approx(1855.0 * 0.0000854, rel=1e-6)
+    # 往返成本 = 1*2 + 1855*(0.05% + 0.002%) ≈ 2.9646 元
+    assert covered["roundTripCostAmount"] == pytest.approx(2.9646, rel=1e-3)
+    assert covered["costToGapRatioPct"] == pytest.approx(5.12, abs=0.15)
+    assert covered["coverMultiple"] > 19.0
+    assert covered["grossProfitAmount"] == pytest.approx(1855.0 * 0.0312, rel=1e-6)
+
+    narrow = out["warnings"]["narrow_erosion"]
+    assert narrow["severity"] == "warn"
+    assert narrow["roundTripCostPct"] == pytest.approx(1.052, rel=1e-3)
+    assert narrow["costToGapRatioPct"] > 100.0
+    assert narrow["coverMultiple"] < 1.0

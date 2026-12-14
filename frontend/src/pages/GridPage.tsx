@@ -382,6 +382,7 @@ export function GridPage(_props: Readonly<GridPageProps>) {
     minFee: Number(minFee),
     stampTaxPct: Number(stampTaxPct),
     transferFeePct: Number(transferFeePct),
+    gapPct: isNum(gapPct) ? gapPct : null,
   });
 
   const stopNum = Number(stopLossPct);
@@ -585,7 +586,7 @@ export function GridPage(_props: Readonly<GridPageProps>) {
                       baseShares: liveBaseShares,
                       estCapital: liveEstCapital,
                       minFee: Number(minFee),
-                      suggestedLots: feeWarning?.suggestedLots ?? null,
+                      suggestedLots: feeWarning?.severity === 'warn' ? feeWarning.suggestedLots : null,
                       digits: displayDigits,
                       regimeNote: regimeAppliedNote,
                     }),
@@ -662,12 +663,15 @@ export function GridPage(_props: Readonly<GridPageProps>) {
                 {
                   label: '每格委托数量',
                   value: `1 手（${lotSize} ${lotUnit}）`,
-                  tone: feeWarning ? 'warn' : '',
-                  sub: feeWarning
-                    ? `低于 ${num(Number(minFee), 1)} 元最低佣金，建议 ≥ ${feeWarning.suggestedLots ?? 2} 手`
-                    : isNum(lotCost)
-                      ? `单格约 ${money(lotCost)}`
-                      : undefined,
+                  tone: feeWarning?.severity === 'warn' ? 'warn' : '',
+                  sub:
+                    feeWarning?.severity === 'warn'
+                      ? `低于 ${num(Number(minFee), 1)} 元最低佣金，建议 ≥ ${feeWarning.suggestedLots ?? 2} 手`
+                      : feeWarning?.severity === 'info'
+                        ? `单格约 ${money(lotCost)} · 往返约 ${num(feeWarning.roundTripCostAmount, 2)} 元（占格距 ${pct(feeWarning.costToGapRatioPct, 1)}）`
+                        : isNum(lotCost)
+                          ? `单格约 ${money(lotCost)}`
+                          : undefined,
                 },
                 {
                   label: '建议初始底仓',
@@ -691,12 +695,31 @@ export function GridPage(_props: Readonly<GridPageProps>) {
             />
 
             {feeWarning && (
-              <InlineNotice tone="warn">
-                单格 1 手金额约 <span className="font-mono">{money(feeWarning.lotCost)}</span> 元，按最低佣金{' '}
-                <span className="font-mono">{money(Number(minFee))}</span> 元折算双边总成本约{' '}
-                <span className="font-mono">{pct(feeWarning.roundTripCostPct, 2)}</span>；建议每格提高至{' '}
-                <span className="font-mono">{feeWarning.suggestedLots ?? 2}</span> 手或将格距放宽至{' '}
-                <span className="font-mono">≥ {pct(feeWarning.suggestedGapPct, 2)}</span>。
+              <InlineNotice tone={feeWarning.severity}>
+                {feeWarning.severity === 'warn' ? (
+                  <>
+                    单格 1 手金额约 <span className="font-mono">{money(feeWarning.lotCost)}</span> 元，按最低佣金{' '}
+                    <span className="font-mono">{num(Number(minFee), 2)}</span> 元折算往返成本约{' '}
+                    <span className="font-mono">{num(feeWarning.roundTripCostAmount, 2)}</span> 元（{' '}
+                    <span className="font-mono">{pct(feeWarning.roundTripCostPct, 2)}</span>
+                    {feeWarning.costToGapRatioPct != null && (
+                      <>，占当前格距 <span className="font-mono">{pct(feeWarning.costToGapRatioPct, 1)}</span></>
+                    )}
+                    ）；建议每格提高至{' '}
+                    <span className="font-mono">{feeWarning.suggestedLots ?? 2}</span> 手或将格距放宽至{' '}
+                    <span className="font-mono">≥ {pct(feeWarning.suggestedGapPct, 2)}</span>。
+                  </>
+                ) : (
+                  <>
+                    单格 1 手金额约 <span className="font-mono">{money(feeWarning.lotCost)}</span> 元，按最低佣金{' '}
+                    <span className="font-mono">{num(Number(minFee), 2)}</span> 元折算往返成本约{' '}
+                    <span className="font-mono">{num(feeWarning.roundTripCostAmount, 2)}</span> 元（{' '}
+                    <span className="font-mono">{pct(feeWarning.roundTripCostPct, 2)}</span>），当前格距{' '}
+                    <span className="font-mono">{pct(feeWarning.gapPct, 2)}</span>（覆盖{' '}
+                    <span className="font-mono">{num(feeWarning.coverMultiple, 1)}</span> 倍，成本仅占单格毛利约{' '}
+                    <span className="font-mono">{pct(feeWarning.costToGapRatioPct, 1)}</span>），影响较小。
+                  </>
+                )}
               </InlineNotice>
             )}
 
@@ -959,24 +982,45 @@ export function GridPage(_props: Readonly<GridPageProps>) {
         }
       >
         {feeWarning && (
-          <InlineNotice tone="warn" className="mb-3">
+          <InlineNotice tone={feeWarning.severity} className="mb-3">
             <div className="space-y-1">
-              <div className="font-semibold">最低佣金侵蚀警示</div>
+              <div className="font-semibold">
+                {feeWarning.severity === 'warn' ? '最低佣金侵蚀警示' : '最低佣金提示（当前格距已充分覆盖）'}
+              </div>
               <p>
                 单格 1 手（{feeWarning.lotSize} {lotUnit}）金额约 <span className="font-mono">{money(feeWarning.lotCost)}</span> 元，
-                按 {num(Number(feePct), 3)}% 计算的单边佣金约{' '}
-                <span className="font-mono">{money(feeWarning.lotCost * (Number(feePct) / 100))}</span> 元，低于最低佣金{' '}
-                <span className="font-mono">{money(Number(minFee))}</span> 元；实际单边佣金率约{' '}
-                <span className="font-mono">{pct(feeWarning.actualOneWayFeePct, 3)}</span>，双边总成本率约{' '}
-                <span className="font-mono">{pct(feeWarning.roundTripCostPct, 3)}</span>（含卖出印花税与双边过户费）。
+                按 {num(Number(feePct), 3)}% 计算的名义单边佣金约{' '}
+                <span className="font-mono">{num(feeWarning.rawOneWayCommission, 2)}</span> 元，低于最低佣金{' '}
+                <span className="font-mono">{num(Number(minFee), 2)}</span> 元；实际单边佣金率约{' '}
+                <span className="font-mono">{pct(feeWarning.actualOneWayFeePct, 3)}</span>，买卖往返总成本约{' '}
+                <span className="font-mono">{num(feeWarning.roundTripCostAmount, 2)}</span> 元（双边总成本率约{' '}
+                <span className="font-mono">{pct(feeWarning.roundTripCostPct, 3)}</span>，含卖出印花税与双边过户费）。
               </p>
-              <p>
-                触发门槛：单格金额需 ≥ <span className="font-mono">{money(feeWarning.thresholdAmount)}</span> 元
-                （约 <span className="font-mono">{price(feeWarning.thresholdPrice, 3)}</span> 元/{lotUnit}）；
-                建议将每格手数提高至至少 <span className="font-mono">{feeWarning.suggestedLots ?? MISSING}</span> 手，
-                或将网格间距 k 调宽到使单格间距 ≥ <span className="font-mono">{pct(feeWarning.suggestedGapPct, 2)}</span>
-                （覆盖双边成本并留 0.15% 缓冲）。
-              </p>
+              {feeWarning.severity === 'info' ? (
+                <p>
+                  当前网格间距 <span className="font-mono">{pct(feeWarning.gapPct, 2)}</span>（单格毛利约{' '}
+                  <span className="font-mono">{num(feeWarning.grossProfitAmount, 2)}</span> 元），往返成本仅占单格毛利约{' '}
+                  <span className="font-mono">{pct(feeWarning.costToGapRatioPct, 1)}</span>（覆盖{' '}
+                  <span className="font-mono">{num(feeWarning.coverMultiple, 1)}</span> 倍），实际影响较小。
+                  免最低佣金阈值：单格金额 ≥ <span className="font-mono">{int(feeWarning.thresholdAmount)}</span> 元
+                  （约 <span className="font-mono">{price(feeWarning.thresholdPrice, 3)}</span> 元/{lotUnit}，对应{' '}
+                  <span className="font-mono">{feeWarning.suggestedLots ?? MISSING}</span> 手）时按费率实收。
+                </p>
+              ) : (
+                <p>
+                  {feeWarning.costToGapRatioPct != null && (
+                    <>
+                      当前网格间距 <span className="font-mono">{pct(feeWarning.gapPct, 2)}</span>，往返成本占单格毛利约{' '}
+                      <span className="font-mono">{pct(feeWarning.costToGapRatioPct, 1)}</span>；
+                    </>
+                  )}
+                  触发门槛：单格金额需 ≥ <span className="font-mono">{int(feeWarning.thresholdAmount)}</span> 元
+                  （约 <span className="font-mono">{price(feeWarning.thresholdPrice, 3)}</span> 元/{lotUnit}）；
+                  建议将每格手数提高至至少 <span className="font-mono">{feeWarning.suggestedLots ?? MISSING}</span> 手，
+                  或将网格间距 k 调宽到使单格间距 ≥ <span className="font-mono">{pct(feeWarning.suggestedGapPct, 2)}</span>
+                  （覆盖双边成本并留 0.15% 缓冲）。
+                </p>
+              )}
             </div>
           </InlineNotice>
         )}

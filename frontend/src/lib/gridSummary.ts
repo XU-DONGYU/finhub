@@ -57,11 +57,17 @@ export interface MinFeeErosionInput {
   readonly minFee: number;
   readonly stampTaxPct: number;
   readonly transferFeePct: number;
+  /** 当前网格间距（%），传入时按覆盖倍数与成本占单格毛利比判定侵蚀等级。 */
+  readonly gapPct?: number | null;
 }
 
 export interface MinFeeErosionWarning {
   readonly lotSize: number;
   readonly lotCost: number;
+  /** 按名义佣金率计算的单边佣金（元，未计最低佣金保底）。 */
+  readonly rawOneWayCommission: number;
+  /** 计入最低佣金、卖出印花税与双边过户费后的单次买卖往返总成本（元）。 */
+  readonly roundTripCostAmount: number;
   /** 单格佣金刚好达到最低佣金所需的成交金额（元）。 */
   readonly thresholdAmount: number | null;
   /** 按当前每手股数折算的触发价格（元/股或元/张）。 */
@@ -74,6 +80,16 @@ export interface MinFeeErosionWarning {
   readonly suggestedLots: number | null;
   /** 覆盖双边成本 + 0.15% 缓冲所需的最小网格间距（%）。 */
   readonly suggestedGapPct: number;
+  /** 当前网格间距（%）；未传入时为 null。 */
+  readonly gapPct: number | null;
+  /** 按当前格距估算的单格毛利金额（元）。 */
+  readonly grossProfitAmount: number | null;
+  /** 往返成本占单格毛利的百分比（%）。 */
+  readonly costToGapRatioPct: number | null;
+  /** 当前格距相对双边总成本率的覆盖倍数。 */
+  readonly coverMultiple: number | null;
+  /** 侵蚀严重程度：格距已充分覆盖且成本占比 ≤ 15% 时降级为 info，否则为 warn。 */
+  readonly severity: 'warn' | 'info';
 }
 
 function isNum(value: unknown): value is number {
@@ -265,19 +281,42 @@ export function minFeeErosion(input: MinFeeErosionInput): MinFeeErosionWarning |
     isNum(input.transferFeePct) && input.transferFeePct > 0 ? input.transferFeePct : 0;
   const actualOneWayFeePct = (minFee / amount) * 100;
   const roundTripCostPct = actualOneWayFeePct * 2 + stampTaxPct + transferFeePct * 2;
+  const roundTripCostAmount = minFee * 2 + (amount * (stampTaxPct + transferFeePct * 2)) / 100;
   const lotSize = lotSizeForCode(input.code);
   const thresholdAmount = feePct > 0 ? (minFee * 100) / feePct : null;
   const thresholdPrice = thresholdAmount != null ? thresholdAmount / lotSize : null;
   const suggestedLots = thresholdAmount != null ? Math.max(2, Math.ceil(thresholdAmount / amount)) : null;
+  const suggestedGapPct = roundTripCostPct + 0.15;
+
+  const gapPct = isPositive(input.gapPct) ? input.gapPct : null;
+  const grossProfitAmount = gapPct != null ? (amount * gapPct) / 100 : null;
+  const costToGapRatioPct =
+    gapPct != null ? (roundTripCostPct / gapPct) * 100 : null;
+  const coverMultiple =
+    gapPct != null && roundTripCostPct > 0 ? gapPct / roundTripCostPct : null;
+  const severity: 'warn' | 'info' =
+    gapPct != null &&
+    gapPct >= suggestedGapPct &&
+    costToGapRatioPct != null &&
+    costToGapRatioPct <= 15
+      ? 'info'
+      : 'warn';
 
   return {
     lotSize,
     lotCost: amount,
+    rawOneWayCommission: rawCommission,
+    roundTripCostAmount,
     thresholdAmount,
     thresholdPrice,
     actualOneWayFeePct,
     roundTripCostPct,
     suggestedLots,
-    suggestedGapPct: roundTripCostPct + 0.15,
+    suggestedGapPct,
+    gapPct,
+    grossProfitAmount,
+    costToGapRatioPct,
+    coverMultiple,
+    severity,
   };
 }
