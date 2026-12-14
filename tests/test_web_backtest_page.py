@@ -174,6 +174,12 @@ def test_plateau_scan_mode_controls_payload_and_stats():
                   "热力图覆盖", "cells_total", "cells_evaluated", "speedup_vs_grid"):
         assert label in page, f"参数高原结果区缺少 {label}"
     assert "TPE 只回测被采样组合，热力图可能不完整；需要完整热力图请用穷举。" in page
+    for control_id in ("bt-max-gap-pct", "bt-plateau-max-gap-pct", "bt-opt-max-gap-pct",
+                       "bt-heatmap-scale-continuous", "bt-heatmap-scale-row"):
+        assert f'id="{control_id}"' in page, f"缺少控件 {control_id}"
+    assert "max_gap_pct: Number(maxGapPct)" in page
+    assert "colorScale={heatmapScale}" in page
+    assert "gap_capped_k_count" in page
 
     assert "folds.some((r) => isObj(r.search))" in page
     assert "本次选参搜索" in page

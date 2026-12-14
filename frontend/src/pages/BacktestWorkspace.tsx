@@ -62,6 +62,7 @@ const DEFAULTS = {
   max_positions: 0,
   slippage_pct: 0.05,
   price_limit_pct: null as number | null,
+  max_gap_pct: 8,
   reanchor_mode: 'none' as 'none' | 'breakout',
   reanchor_days: 3,
   reanchor_cooldown_days: 5,
@@ -135,6 +136,8 @@ const FIELD_LABELS: Record<string, string> = {
   slippage_pct: '滑点率',
   max_positions: '最大持仓格数',
   price_limit_pct: '涨跌停阈值',
+  max_gap_pct: '最大格距上限',
+  gap_capped: '触及格距上限',
   stamp_tax_rate: '卖出印花税率',
   stamp_tax_pct: '卖出印花税率',
   transfer_fee_pct: '单边过户费率（买卖各收一次）',
@@ -376,6 +379,8 @@ export function BacktestWorkspace({
   const [maxPos, setMaxPos] = useState(() => String(store.number('bt-max-pos', DEFAULTS.max_positions)));
   const [slippage, setSlippage] = useState(() => String(store.number('bt-slippage', DEFAULTS.slippage_pct)));
   const [priceLimit, setPriceLimit] = useState(() => store.text('bt-price-limit', ''));
+  const [maxGapPct, setMaxGapPct] = useState(() => String(store.number('bt-max-gap-pct', DEFAULTS.max_gap_pct)));
+  const [heatmapScale, setHeatmapScale] = useState<'continuous' | 'row'>('continuous');
   const [reanchorMode, setReanchorMode] = useState(() => (store.text('bt-reanchor-mode', DEFAULTS.reanchor_mode) === 'breakout' ? 'breakout' : 'none'));
   const [reanchorDays, setReanchorDays] = useState(() => String(store.number('bt-reanchor-days', DEFAULTS.reanchor_days)));
   const [reanchorCooldown, setReanchorCooldown] = useState(() => String(store.number('bt-reanchor-cooldown', DEFAULTS.reanchor_cooldown_days)));
@@ -542,6 +547,7 @@ export function BacktestWorkspace({
       max_positions: Number(maxPos),
       slippage_pct: Number(slippage),
       price_limit_pct: asOptionalNum(priceLimit),
+      max_gap_pct: Number(maxGapPct),
       start: startDate.trim() || null,
       end: endDate.trim() || null,
     }));
@@ -567,6 +573,7 @@ export function BacktestWorkspace({
       max_positions: Number(maxPos),
       slippage_pct: Number(slippage),
       price_limit_pct: asOptionalNum(pPriceLimit),
+      max_gap_pct: Number(maxGapPct),
       primary_metric: pPrimary || DEFAULTS.primary_metric,
       start: startDate.trim() || null,
       end: endDate.trim() || null,
@@ -593,6 +600,7 @@ export function BacktestWorkspace({
       max_positions: Number(maxPos),
       slippage_pct: Number(slippage),
       price_limit_pct: asOptionalNum(oPriceLimit),
+      max_gap_pct: Number(maxGapPct),
       start: startDate.trim() || null,
       end: endDate.trim() || null,
     }));
@@ -620,6 +628,8 @@ export function BacktestWorkspace({
     if (!isNum(p.slippage_pct) || p.slippage_pct < 0) return '滑点不能为负';
     if (p.price_limit_pct != null && (!isNum(p.price_limit_pct) || p.price_limit_pct < 0 || p.price_limit_pct > 50))
       return '涨跌停阈值需在 0–50% 之间（留空 = 按标的自动，0 = 关闭）';
+    if (!isNum(p.max_gap_pct) || p.max_gap_pct < 0 || p.max_gap_pct > 100)
+      return '最大格距上限需在 0–100% 之间（0 = 不限）';
     const reanchorMsg = validateReanchor(p);
     if (reanchorMsg) return reanchorMsg;
     return '';
@@ -641,6 +651,8 @@ export function BacktestWorkspace({
       return '启动随机试验数需为 1–200 的整数';
     if (p.price_limit_pct != null && (!isNum(p.price_limit_pct) || p.price_limit_pct < 0 || p.price_limit_pct > 50))
       return '涨跌停阈值需在 0–50% 之间（留空 = 按标的自动，0 = 关闭）';
+    if (!isNum(p.max_gap_pct) || p.max_gap_pct < 0 || p.max_gap_pct > 100)
+      return '最大格距上限需在 0–100% 之间（0 = 不限）';
     const reanchorMsg = validateReanchor(p);
     if (reanchorMsg) return reanchorMsg;
     return '';
@@ -661,6 +673,8 @@ export function BacktestWorkspace({
     if (!['tpe', 'grid'].includes(p.sampler)) return '采样器只能是 TPE 或网格穷举';
     if (p.price_limit_pct != null && (!isNum(p.price_limit_pct) || p.price_limit_pct < 0 || p.price_limit_pct > 50))
       return '涨跌停阈值需在 0–50% 之间（留空 = 按标的自动，0 = 关闭）';
+    if (!isNum(p.max_gap_pct) || p.max_gap_pct < 0 || p.max_gap_pct > 100)
+      return '最大格距上限需在 0–100% 之间（0 = 不限）';
     const reanchorMsg = validateReanchor(p);
     if (reanchorMsg) return reanchorMsg;
     return '';
@@ -959,7 +973,7 @@ export function BacktestWorkspace({
               <div>
                 <label htmlFor="bt-plateau-sampler" className={labelCls}>扫描方式</label>
                 <select id="bt-plateau-sampler" value={pSampler} onChange={(e) => { setPSampler(e.target.value); store.save('bt-plateau-sampler', e.target.value); }} className={inputCls}>
-                  <option value="auto">自动（≤100 组合全穷举，推荐）</option>
+                  <option value="auto">自动（≤1000 组合全穷举，推荐）</option>
                   <option value="grid">穷举（热力图完整）</option>
                   <option value="tpe">贝叶斯采样（更快）</option>
                 </select>
@@ -1015,6 +1029,10 @@ export function BacktestWorkspace({
                   <label htmlFor="bt-plateau-price-limit" className={labelCls}>涨跌停阈值（%，留空自动）</label>
                   <input id="bt-plateau-price-limit" type="number" min="0" max="50" step="1" placeholder="自动" value={pPriceLimit} onChange={(e) => { setPPriceLimit(e.target.value); store.save('bt-plateau-price-limit', e.target.value); }} className={inputCls} />
                 </div>
+                <div>
+                  <label htmlFor="bt-plateau-max-gap-pct" className={labelCls}>最大格距上限（%，0=不限）</label>
+                  <input id="bt-plateau-max-gap-pct" type="number" min="0" max="100" step="1" value={maxGapPct} onChange={(e) => { setMaxGapPct(e.target.value); store.save('bt-max-gap-pct', e.target.value); }} className={inputCls} />
+                </div>
                 {renderReanchorFields('bt-plateau-reanchor')}
               </div>
             </details>
@@ -1058,6 +1076,8 @@ export function BacktestWorkspace({
             const cacheHit = Boolean(summary.cache_hit);
             const speedup = firstNum(summary, ['speedup_vs_grid']);
             const foldCount = firstNum(summary, ['fold_count']);
+            const maxGapUsed = firstNum(summary, ['max_gap_pct']) ?? firstNum(config, ['max_gap_pct']);
+            const gapCappedKCount = firstNum(summary, ['gap_capped_k_count']) ?? 0;
             const gridEvals = isNum(cellsTotal) && isNum(foldCount) ? cellsTotal * foldCount : null;
 
             const cellMap = new Map<string, Record<string, unknown>>();
@@ -1123,7 +1143,31 @@ export function BacktestWorkspace({
                 />
 
                 <div className="rounded-[8px] border border-border bg-surface-2/30 p-3 space-y-2">
-                  <h4 className="text-xs font-semibold text-ink">参数高原热力图（plateau_score）</h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-ink">参数高原热力图（plateau_score）</h4>
+                    <div className="inline-flex items-center gap-1 rounded-control border border-border bg-surface p-0.5 text-[11px]">
+                      <button
+                        id="bt-heatmap-scale-continuous"
+                        type="button"
+                        onClick={() => setHeatmapScale('continuous')}
+                        className={`rounded-[4px] px-2 py-0.5 font-medium transition-colors ${
+                          heatmapScale === 'continuous' ? 'bg-accent text-white' : 'text-ink-2 hover:text-ink'
+                        }`}
+                      >
+                        全局渐变
+                      </button>
+                      <button
+                        id="bt-heatmap-scale-row"
+                        type="button"
+                        onClick={() => setHeatmapScale('row')}
+                        className={`rounded-[4px] px-2 py-0.5 font-medium transition-colors ${
+                          heatmapScale === 'row' ? 'bg-accent text-white' : 'text-ink-2 hover:text-ink'
+                        }`}
+                      >
+                        按行对比
+                      </button>
+                    </div>
+                  </div>
                   <MatrixHeatmapChart
                     xLabels={kValues.map((k) => 'k ' + formatK(k))}
                     yLabels={stopLosses.map((s) => '止损 ' + formatK(s) + '%')}
@@ -1131,12 +1175,23 @@ export function BacktestWorkspace({
                       const c = cellMap.get(`${kValues[xi]}|${stopLosses[yi]}`);
                       return c && isNum(c.plateau_score) ? (c.plateau_score as number) : null;
                     }}
+                    tooltipExtra={(xi, yi) => {
+                      const c = cellMap.get(`${kValues[xi]}|${stopLosses[yi]}`);
+                      if (!c || !isNum(c.gap_pct)) return null;
+                      return `平均格距 ${pct(c.gap_pct, 2)}${c.gap_capped ? '（已触及上限）' : ''}`;
+                    }}
                     valueFormat={(v) => (isNum(v) ? v.toFixed(1) : MISSING)}
+                    colorScale={heatmapScale}
                     xTitle="k（× ATR%）"
                     yTitle="破网止损 %"
                     highlightCell={highlightXi >= 0 && highlightYi >= 0 ? { xi: highlightXi, yi: highlightYi } : null}
                     height={340}
                   />
+                  {gapCappedKCount > 0 && isNum(maxGapUsed) && maxGapUsed > 0 && (
+                    <InlineNotice tone="info">
+                      有 {int(gapCappedKCount)} 个 k 档因「最大格距上限 {formatK(maxGapUsed)}%」封顶而生成相同网格（颜色相同）；可在「高级参数 → 最大格距上限」调大或设为 0（不限）。
+                    </InlineNotice>
+                  )}
                   {isTpe && (
                     <p className="text-xs font-medium text-warn">
                       TPE 只回测被采样组合，热力图可能不完整；需要完整热力图请用穷举。
@@ -1265,6 +1320,10 @@ export function BacktestWorkspace({
                 <div>
                   <label htmlFor="bt-opt-price-limit" className={labelCls}>涨跌停阈值（%，留空自动）</label>
                   <input id="bt-opt-price-limit" type="number" min="0" max="50" step="1" placeholder="自动" value={oPriceLimit} onChange={(e) => { setOPriceLimit(e.target.value); store.save('bt-opt-price-limit', e.target.value); }} className={inputCls} />
+                </div>
+                <div>
+                  <label htmlFor="bt-opt-max-gap-pct" className={labelCls}>最大格距上限（%，0=不限）</label>
+                  <input id="bt-opt-max-gap-pct" type="number" min="0" max="100" step="1" value={maxGapPct} onChange={(e) => { setMaxGapPct(e.target.value); store.save('bt-max-gap-pct', e.target.value); }} className={inputCls} />
                 </div>
                 <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-control border border-border bg-surface px-2.5 text-xs text-ink">
                   <input id="bt-opt-compare" type="checkbox" checked={oCompare} onChange={(e) => { setOCompare(e.target.checked); store.saveChecked('bt-opt-compare', e.target.checked); }} />
@@ -1543,6 +1602,10 @@ export function BacktestWorkspace({
                   <div>
                     <label htmlFor="bt-max-pos" className={labelCls}>最大持仓格（0=不限）</label>
                     <input id="bt-max-pos" type="number" min="0" max="50" step="1" value={maxPos} onChange={(e) => { setMaxPos(e.target.value); store.save('bt-max-pos', e.target.value); }} className={inputCls} />
+                  </div>
+                  <div>
+                    <label htmlFor="bt-max-gap-pct" className={labelCls}>最大格距上限（%，0=不限）</label>
+                    <input id="bt-max-gap-pct" type="number" min="0" max="100" step="1" value={maxGapPct} onChange={(e) => { setMaxGapPct(e.target.value); store.save('bt-max-gap-pct', e.target.value); }} className={inputCls} />
                   </div>
                   <div>
                     <label htmlFor="bt-start" className={labelCls}>开始日期（留空=全部）</label>

@@ -368,6 +368,10 @@ def test_backtest_plateau_sampler_and_report_auto_defaults():
                   "TPE 只回测被采样组合，热力图可能不完整；需要完整热力图请用穷举。",
                   "本次选参搜索", "fallback_reason"):
         assert label in page, f"参数高原结果区缺少 {label}"
+    assert "自动（≤1000 组合全穷举，推荐）" in page
+    assert 'id="bt-plateau-max-gap-pct"' in page
+    assert 'id="bt-heatmap-scale-row"' in page
+    assert "gap_capped" in page
 
     assert "report_engine: 'builtin'" in page
     assert page.index("['builtin', '内置（自包含，默认）']") < page.index("['auto', '自动（优先 quantstats）']"), \

@@ -268,6 +268,52 @@ def load_raw_bars_with_adjustflag(
     return rows, flag
 
 
+def load_plateau_raw_bundle(
+    code: str,
+    start: str | None = None,
+    end: str | None = None,
+    *,
+    path: str | Path | None = None,
+    min_bars_5m: int = 0,
+) -> tuple[list[tuple[Any, ...]], str, list[dict[str, Any]], str]:
+    """单次只读连接同时读取 5 分钟原始行与全量日线字典列表，减少 SQLite 重复建连开销。"""
+    normalized = normalize_code(code)
+    start_day = _validate_date(start, "start")
+    end_day = _validate_date(end, "end")
+    if start_day and end_day and start_day > end_day:
+        raise ValueError(f"start（{start_day}）不能晚于 end（{end_day}）")
+
+    conn = _open_readonly(Path(path) if path is not None else cache_path())
+    try:
+        flag_5m = _adjustflag(conn, normalized, "5")
+        sql_5m = (
+            "SELECT timestamp, trading_day, open, high, low, close, volume, amount "
+            "FROM bars WHERE code=? AND frequency='5' AND adjustflag=?"
+        )
+        params_5m: list[Any] = [normalized, flag_5m]
+        if start_day:
+            sql_5m += " AND trading_day >= ?"
+            params_5m.append(start_day)
+        if end_day:
+            sql_5m += " AND trading_day <= ?"
+            params_5m.append(end_day)
+        sql_5m += " ORDER BY timestamp"
+        rows_5m = conn.execute(sql_5m, params_5m).fetchall()
+        if int(min_bars_5m) > 0 and len(rows_5m) < int(min_bars_5m):
+            return rows_5m, flag_5m, [], ""
+
+        flag_daily = _adjustflag(conn, normalized, "d")
+        rows_daily = conn.execute(
+            "SELECT timestamp, trading_day, open, high, low, close, volume, amount "
+            "FROM bars WHERE code=? AND frequency='d' AND adjustflag=? "
+            "ORDER BY timestamp",
+            (normalized, flag_daily),
+        ).fetchall()
+    finally:
+        conn.close()
+    return rows_5m, flag_5m, _engine_c.rows_to_bar_dicts_c(rows_daily), flag_daily
+
+
 def _load_bars_with_flag(
     code: str,
     frequency: str,
@@ -281,6 +327,7 @@ def _load_bars_with_flag(
 
 
 _ORIG_LOAD_BARS_WITH_FLAG = load_bars_with_adjustflag
+_ORIG_LOAD_RAW_BARS_WITH_FLAG = load_raw_bars_with_adjustflag
 
 
 def list_available_codes(

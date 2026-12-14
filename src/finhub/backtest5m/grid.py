@@ -210,7 +210,7 @@ def build_grid(
     spread_pct: float = 0.0,
     slippage_pct: float = 0.0,
     anchor_price: float | None = None,
-    max_gap_pct: float = MAIN_GAP_CAP * 100,
+    max_gap_pct: float | None = MAIN_GAP_CAP * 100,
     min_daily_bars: int = 20,
     stamp_tax_rate: float = STAMP_TAX,
     transfer_fee_pct: float = 0.0,
@@ -275,8 +275,18 @@ def build_grid(
     )
     gap_target = k * atr_pct / 100.0
     gap = max(gap_target, min_gap)
-    gap = min(gap, max(float(max_gap_pct), 0.0) / 100.0)
-    gap = max(gap, min_gap)
+    cap_pct = (
+        float(max_gap_pct)
+        if (max_gap_pct is not None and float(max_gap_pct) > 0.0)
+        else 0.0
+    )
+    if cap_pct > 0.0:
+        cap = cap_pct / 100.0
+        gap_capped = gap_target > cap + 1e-12
+        gap = min(gap, cap)
+        gap = max(gap, min_gap)
+    else:
+        gap_capped = False
     if gap <= 0:
         raise ValueError("网格间距计算失败（<=0）")
 
@@ -357,7 +367,8 @@ def build_grid(
         "gap_pct": gap * 100.0,
         "gap_target_pct": gap_target * 100.0,
         "min_gap_pct": min_gap * 100.0,
-        "max_gap_pct": float(max_gap_pct),
+        "max_gap_pct": cap_pct,
+        "gap_capped": bool(gap_capped),
         "round_trip_cost_pct": rt_pct,
         "k": float(k),
         "fee_pct": float(fee_pct),

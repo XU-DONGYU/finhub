@@ -14,10 +14,11 @@ export interface MatrixHeatmapChartProps {
   readonly yTitle?: string;
   readonly ariaLabel?: string;
   readonly height?: number;
-  readonly colorScale?: 'linear' | 'rank';
+  readonly colorScale?: 'linear' | 'rank' | 'continuous' | 'row';
   readonly symmetricSelect?: boolean;
   readonly hideZeroLabel?: boolean;
   readonly highlightCell?: { readonly xi: number; readonly yi: number } | null;
+  readonly tooltipExtra?: (xi: number, yi: number) => string | null;
   readonly onCellClick?: (xi: number, yi: number, value: number | null) => void;
 }
 
@@ -73,6 +74,7 @@ export function MatrixHeatmapChart({
   symmetricSelect = false,
   hideZeroLabel = false,
   highlightCell,
+  tooltipExtra,
   onCellClick,
 }: Readonly<MatrixHeatmapChartProps>) {
   const { resolvedDark } = useTheme();
@@ -82,22 +84,28 @@ export function MatrixHeatmapChart({
   const xs = xLabels;
   const ys = yLabels;
 
-  const { values, min, max, pool } = useMemo(() => {
+  const { values, min, max, pool, rowBounds } = useMemo(() => {
     const vals: number[] = [];
     const offDiagPos: number[] = [];
+    const bounds: { min: number; max: number }[] = [];
     for (let yi = 0; yi < ys.length; yi += 1) {
+      let rMin = Infinity;
+      let rMax = -Infinity;
       for (let xi = 0; xi < xs.length; xi += 1) {
         const v = getValue(xi, yi);
         if (isNum(v)) {
           vals.push(v);
+          if (v < rMin) rMin = v;
+          if (v > rMax) rMax = v;
           if (v > 0 && xi !== yi) offDiagPos.push(v);
         }
       }
+      bounds.push(Number.isFinite(rMin) ? { min: rMin, max: rMax } : { min: 0, max: 0 });
     }
     offDiagPos.sort((a, b) => a - b);
     const minVal = isNum(minValue) ? minValue : vals.length ? Math.min(...vals) : 0;
     const maxVal = isNum(maxValue) ? maxValue : vals.length ? Math.max(...vals) : 1;
-    return { values: vals, min: minVal, max: maxVal, pool: offDiagPos };
+    return { values: vals, min: minVal, max: maxVal, pool: offDiagPos, rowBounds: bounds };
   }, [xs, ys, getValue, minValue, maxValue]);
 
   if (!xs.length || !ys.length || !values.length) {
@@ -166,6 +174,29 @@ export function MatrixHeatmapChart({
       };
     }
 
+    if (colorScale === 'continuous') {
+      const span = Math.max(max - min, 1e-6);
+      const t = Math.max(0, Math.min(1, (value - min) / span));
+      return {
+        fill: sampleRamp(rampStops, t),
+        strong: t >= 0.62,
+        isSelf: false,
+        isZero: false,
+      };
+    }
+
+    if (colorScale === 'row') {
+      const rb = rowBounds[yi] || { min, max };
+      const rSpan = rb.max - rb.min;
+      const t = rSpan < 1e-6 ? 0.5 : Math.max(0, Math.min(1, (value - rb.min) / rSpan));
+      return {
+        fill: sampleRamp(rampStops, t),
+        strong: t >= 0.62,
+        isSelf: false,
+        isZero: false,
+      };
+    }
+
     const span = Math.max(max - min, 1e-6);
     const ratio = Math.max(0, Math.min(1, (value - min) / span));
     const bucket = Math.min(4, Math.floor(ratio * 5));
@@ -192,6 +223,10 @@ export function MatrixHeatmapChart({
   };
 
   const hoverVal = hasHover ? getValue(activeXi, activeYi) : null;
+  const hoverExtra = hasHover && tooltipExtra ? tooltipExtra(activeXi, activeYi) : null;
+  const gradientCss = `linear-gradient(to right, ${rampStops
+    .map(([pos, [r, g, b]]) => `rgb(${r},${g},${b}) ${Math.round(pos * 100)}%`)
+    .join(', ')})`;
 
   return (
     <div
@@ -404,17 +439,25 @@ export function MatrixHeatmapChart({
         ) : null}
       </svg>
 
-      {/* Compact discrete legend */}
+      {/* Compact legend */}
       <div className="mt-2 flex items-center gap-1.5 text-[11px] text-ink-3 px-0.5">
         <span>低</span>
-        {swatches.map((hex, i) => (
-          <i
-            key={i}
-            className="inline-block h-2.5 w-4 rounded-[2px] border border-border/50"
-            style={{ backgroundColor: hex }}
+        {colorScale === 'continuous' || colorScale === 'row' ? (
+          <span
+            className="inline-block h-2.5 w-24 rounded-[2px] border border-border/50"
+            style={{ background: gradientCss }}
           />
-        ))}
+        ) : (
+          swatches.map((hex, i) => (
+            <i
+              key={i}
+              className="inline-block h-2.5 w-4 rounded-[2px] border border-border/50"
+              style={{ backgroundColor: hex }}
+            />
+          ))
+        )}
         <span>高</span>
+        {colorScale === 'row' && <span className="ml-1 text-[10px] text-ink-3">（各行独立色阶）</span>}
         <span className="ml-auto font-mono">
           {valueFormat(min)} ~ {valueFormat(max)}
         </span>
@@ -430,6 +473,7 @@ export function MatrixHeatmapChart({
             {ys[activeYi]} × {xs[activeXi]}
           </div>
           <div className="font-mono font-semibold text-ink">{valueFormat(hoverVal)}</div>
+          {hoverExtra && <div className="mt-0.5 text-[11px] text-ink-3">{hoverExtra}</div>}
         </div>
       )}
     </div>
