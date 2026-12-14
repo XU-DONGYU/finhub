@@ -1474,10 +1474,9 @@ def run_plateau(
         if cached_payload is not None:
             return cached_payload
 
-    _engine_c = getattr(engine, "_engine_c", None)
+    _engine_c = engine._engine_c
     _can_fast_plateau = (
-        _engine_c is not None
-        and config["reanchor_mode"] == "none"
+        config["reanchor_mode"] == "none"
         and engine.prepare_bars is engine._ORIG_PREPARE_BARS
         and engine.run_backtest is engine._ORIG_RUN_BACKTEST
         and data.load_bars_with_adjustflag is data._ORIG_LOAD_BARS_WITH_FLAG
@@ -1584,7 +1583,6 @@ def run_plateau(
     backfilled_evaluations = 0
     use_parallel_grid = (
         effective_sampler == "grid"
-        and getattr(engine, "_engine_c", None) is not None
         and config["reanchor_mode"] == "none"
     )
     executor = _get_plateau_executor() if use_parallel_grid else None

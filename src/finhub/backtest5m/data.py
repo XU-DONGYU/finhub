@@ -23,10 +23,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-try:
-    from . import _engine_c  # type: ignore[attr-defined]
-except ImportError:
-    _engine_c = None
+from . import _engine_c  # type: ignore[attr-defined]
 
 ENV_CACHE = "FINHUB_INTRADAY_CACHE"
 DEFAULT_RELATIVE = Path("data") / "intraday.sqlite3"
@@ -280,50 +277,7 @@ def _load_bars_with_flag(
     path: str | Path | None,
 ) -> tuple[list[dict[str, Any]], str]:
     rows, flag = load_raw_bars_with_adjustflag(code, frequency, start, end, path=path)
-    if _engine_c is not None:
-        fast_bars = _engine_c.rows_to_bar_dicts_c(rows)
-        if fast_bars is not None:
-            return fast_bars, flag
-
-    bars: list[dict[str, Any]] = []
-    append = bars.append
-    for timestamp, trading_day, open_, high, low, close, volume, amount in rows:
-        if (
-            isinstance(open_, (int, float))
-            and isinstance(high, (int, float))
-            and isinstance(low, (int, float))
-            and isinstance(close, (int, float))
-        ):
-            o = float(open_)
-            h = float(high)
-            low_v = float(low)
-            c = float(close)
-        else:
-            try:
-                o = float(open_)
-                h = float(high)
-                low_v = float(low)
-                c = float(close)
-            except (TypeError, ValueError):
-                continue
-        if c <= 0 or o <= 0 or h < low_v or h <= 0 or low_v <= 0:
-            continue
-        day = trading_day if isinstance(trading_day, str) else str(trading_day or "")
-        stamp = (timestamp if isinstance(timestamp, str) and timestamp else str(timestamp or day))
-        append(
-            {
-                "timestamp": stamp,
-                "trading_day": day,
-                "date": day,
-                "open": o,
-                "high": h,
-                "low": low_v,
-                "close": c,
-                "volume": float(volume) if isinstance(volume, (int, float)) else float(volume or 0.0),
-                "amount": float(amount) if isinstance(amount, (int, float)) else float(amount or 0.0),
-            }
-        )
-    return bars, flag
+    return _engine_c.rows_to_bar_dicts_c(rows), flag
 
 
 _ORIG_LOAD_BARS_WITH_FLAG = load_bars_with_adjustflag
