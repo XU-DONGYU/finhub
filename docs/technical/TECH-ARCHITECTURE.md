@@ -119,7 +119,8 @@ flowchart LR
 | `finhub.service` | 常驻 | uvicorn 单进程，`MemoryMax=700M`，`User=ubuntu` |
 | `finhub-screen.timer` | 交易日 16:52（随机延迟 ≤2 分钟） | 回填日 K → 重算四类资产筛选 |
 | `finhub-track.timer` | 周二至周六 08:45 | ETF 份额/净值/权重 → 申赎信号与重叠 |
-| `finhub-dragon.timer` | 交易日 18:30 | 龙虎榜（全部/机构/游资） |
+| `finhub-dragon.timer` | 交易日 19:30 | 龙虎榜（全部/机构/游资） |
+| `finhub-universe.timer` | 每周日 04:15 | 标的目录同步（A股/ETF） |
 | `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3） |
 
 ### 2.3 数据与日志位置（生产）

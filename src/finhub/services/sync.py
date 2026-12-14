@@ -8,7 +8,7 @@ from typing import Any, Sequence
 
 from ..api.deps import get_registry
 from ..db.connection import Database
-from ..db.repositories import Repos
+from ..db.repositories import Repos, now_iso
 from ..errors import SourceRateLimited
 from . import market as market_service, screening, tracking
 
@@ -433,3 +433,72 @@ def sync_all(db: Database, repos: Repos, *, do_screen: bool = True, do_track: bo
     except Exception:  # noqa: BLE001
         log.debug("warm compare cache skipped", exc_info=True)
     return out
+
+
+def sync_universe(
+    repos: Repos,
+    *,
+    assets: tuple[str, ...] = ("stock", "etf"),
+    registry: Any | None = None,
+) -> dict[str, Any]:
+    """定期刷新 A 股与 ETF 标的目录，使新上市标的可进入后续增量同步。"""
+    reg = registry or get_registry()
+    out: dict[str, dict[str, Any]] = {}
+    total_upserted = 0
+    total_added = 0
+
+    for asset in assets:
+        existing_codes = {
+            str(it["code"])
+            for it in repos.instrument.list_by_asset(asset, active_only=False)
+            if it.get("code")
+        }
+        try:
+            items = reg.universe(asset) or []
+        except Exception as exc:  # noqa: BLE001
+            out[asset] = {"fetched": 0, "upserted": 0, "added": 0, "error": str(exc)}
+            continue
+
+        rows: list[dict[str, Any]] = []
+        for item in items:
+            code = str(getattr(item, "code", "") or "").strip()
+            name = str(getattr(item, "name", "") or "").strip()
+            if not code or not name:
+                continue
+            rows.append({
+                "asset": asset,
+                "code": code,
+                "name": name,
+                "exchange": getattr(item, "exchange", None),
+                "market": getattr(item, "market", None),
+                "listing_date": getattr(item, "listing_date", None),
+                "sector": getattr(item, "sector", None),
+                "is_st": bool(getattr(item, "is_st", False)),
+                "is_active": True,
+            })
+
+        upserted = repos.instrument.upsert_many(rows) if rows else 0
+        added = sum(1 for r in rows if r["code"] not in existing_codes)
+        total_upserted += upserted
+        total_added += added
+        out[asset] = {"fetched": len(items), "upserted": upserted, "added": added}
+
+    if total_upserted > 0:
+        try:
+            repos.ops.set_source(
+                "fuyao:universe",
+                "标的目录同步 (stock/etf)",
+                kind="market",
+                data_date=dt.date.today().isoformat(),
+                ok=True,
+            )
+            repos.ops.set_meta("last_universe_sync", now_iso())
+        except Exception:  # noqa: BLE001
+            log.debug("record universe source status failed", exc_info=True)
+
+    return {
+        "ok": total_upserted > 0,
+        "assets": out,
+        "total_upserted": total_upserted,
+        "total_added": total_added,
+    }

@@ -2,7 +2,7 @@
 Description=Run finhub dragon-tiger sync on trading days
 
 [Timer]
-OnCalendar=Mon..Fri 18:30
+OnCalendar=Mon..Fri 19:30
 Persistent=true
 
 [Install]

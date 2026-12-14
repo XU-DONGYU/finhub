@@ -1163,6 +1163,18 @@ class OpsRepository:
                 out.append(d)
             return out
 
+    def delete_sources(self, source_ids: Iterable[str]) -> int:
+        ids = [str(sid).strip() for sid in source_ids if str(sid or "").strip()]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self.db.write() as conn:
+            cur = conn.execute(
+                f"DELETE FROM source_status WHERE source_id IN ({placeholders})",
+                ids,
+            )
+            return int(cur.rowcount or 0)
+
     def create_job(self, job: str, trigger: str = "manual") -> int:
         with self.db.write() as conn:
             cur = conn.execute(

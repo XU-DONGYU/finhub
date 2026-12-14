@@ -461,3 +461,29 @@ def test_shared_screen_run_helper_is_used_by_both_services():
     assert _health_last_screen_run(repos) == screening.last_screen_run_at(repos)
     digest = notify.build_weekly_digest(repos, assets=("etf",))
     assert digest["screen_has_run"] is screening.screen_has_run(repos)
+
+
+def test_last_screen_run_prefers_newer_cli_screen_run_over_older_job_run(tmp_path):
+    """网页手动任务早于 CLI 定时筛选时，/health 与周报应取更新的 CLI screen_run 时间。"""
+    _db, repos = _real_repos(tmp_path)
+    old_job_id = repos.ops.create_job("screen", "web")
+    repos.ops.finish_job(old_job_id, "success")
+    with repos.ops.db.write() as conn:
+        conn.execute(
+            "UPDATE job_run SET started_at=?, finished_at=? WHERE id=?",
+            ("2026-11-28T22:08:19+08:00", "2026-11-28T22:13:11+08:00", old_job_id),
+        )
+
+    cli_run_id = repos.screen.start_run("cli")
+    repos.screen.finish_run(cli_run_id, "success", data_as_of="2026-12-11")
+    with repos.screen.db.write() as conn:
+        conn.execute(
+            "UPDATE screen_run SET started_at=?, finished_at=? WHERE id=?",
+            ("2026-12-11T16:57:31+08:00", "2026-12-11T16:59:16+08:00", cli_run_id),
+        )
+
+    assert screening.last_screen_run_at(repos) == "2026-12-11T16:59:16+08:00"
+    assert _health_last_screen_run(repos) == "2026-12-11T16:59:16+08:00"
+    digest, health_ts = _assert_digest_matches_health(repos, True)
+    assert health_ts == "2026-12-11T16:59:16+08:00"
+    assert digest["screen_has_run"] is True

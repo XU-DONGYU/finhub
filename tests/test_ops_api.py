@@ -164,3 +164,36 @@ def test_ops_status_filters_legacy_sources(ops_client):
     assert "finhub:flow" not in ids
     assert "tencent:bars:us_etf" not in ids
     assert "tencent:bars:etf" in ids
+
+
+def test_health_prefers_newer_meta_track_sync_and_prune_legacy_sources(ops_client):
+    client, repos, _settings = ops_client
+    from finhub.services import ops as ops_service
+
+    job_id = repos.ops.create_job("track", trigger="web")
+    repos.ops.finish_job(job_id, "success")
+    with repos.ops.db.write() as conn:
+        conn.execute(
+            "UPDATE job_run SET finished_at=? WHERE id=?",
+            ("2026-11-28T08:45:00+08:00", job_id),
+        )
+    repos.ops.set_meta("last_track_sync", "2026-12-12T08:45:15+08:00")
+
+    r_health = client.get("/api/v1/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["data"]["last_track_sync"] == "2026-12-12T08:45:15+08:00"
+
+    for sid in ops_service.RETIRED_LEGACY_SOURCE_IDS:
+        repos.ops.set_source(sid, f"retired:{sid}", kind="legacy", data_date="2026-10-01", ok=True)
+    repos.ops.set_source("tencent:bars:stock", "腾讯日K stock", kind="market", data_date="2026-12-11", ok=True)
+    repos.ops.set_source("track:etf_share", "ETF 份额", kind="market", data_date="2026-12-11", ok=True)
+    repos.ops.set_source("fuyao", "浮摇数据", kind="market", data_date="2026-12-10", ok=True)
+    repos.ops.set_source("tencent:bars:us_etf", "腾讯日K us_etf", kind="market", data_date="2026-12-10", ok=True)
+
+    deleted = ops_service.prune_legacy_sources(repos)
+    assert deleted == len(ops_service.RETIRED_LEGACY_SOURCE_IDS)
+    remaining = {s["source_id"] for s in repos.ops.sources()}
+    for sid in ops_service.RETIRED_LEGACY_SOURCE_IDS:
+        assert sid not in remaining
+    assert {"tencent:bars:stock", "track:etf_share", "fuyao", "tencent:bars:us_etf"} <= remaining
+    assert ops_service.prune_legacy_sources(repos) == 0

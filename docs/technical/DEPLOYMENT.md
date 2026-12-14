@@ -11,7 +11,7 @@
 ```bash
 systemctl status finhub.service
 systemctl restart finhub.service
-systemctl status finhub-screen.timer finhub-track.timer finhub-dragon.timer finhub-backup.timer
+systemctl status finhub-screen.timer finhub-track.timer finhub-dragon.timer finhub-universe.timer finhub-backup.timer
 systemctl list-timers --all 'finhub*'
 ```
 
@@ -19,7 +19,8 @@ systemctl list-timers --all 'finhub*'
 |---|---|---|
 | `finhub-screen.timer` | 周一至周五 16:52 | 腾讯批量快照+日K同步 & fuyao 真实成交额补齐 → 重算四类资产筛选 |
 | `finhub-track.timer` | 周二至周六 08:45 | 交易所份额/天天基金净值/指数权重 → 重建 ETF 申赎信号与指数重叠 |
-| `finhub-dragon.timer` | 周一至周五 18:30 | fuyao 龙虎榜（全部/机构/游资） |
+| `finhub-dragon.timer` | 周一至周五 19:30 | fuyao 龙虎榜（全部/机构/游资） |
+| `finhub-universe.timer` | 每周日 04:15 | fuyao 标的目录同步（A股/ETF 新股新基纳入） |
 | `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3） |
 
 手动执行：
