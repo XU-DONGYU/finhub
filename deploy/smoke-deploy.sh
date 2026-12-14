@@ -52,7 +52,8 @@ print("codes", len(codes), "first", codes[:3])
 defaults = d["data"]["defaults"]
 assert defaults["price_limit_pct"] is None, defaults
 assert defaults["plateau"]["price_limit_pct"] is None, defaults["plateau"]
-assert defaults["plateau"]["sampler"] == "tpe", defaults["plateau"]
+assert defaults["plateau"]["sampler"] == "auto", defaults["plateau"]
+assert defaults["plateau"]["primary_metric"] == "total_annual_pct", defaults["plateau"]
 caps = d["data"].get("capabilities")
 assert isinstance(caps, dict) and "heavy_backtest_enabled" in caps, d["data"]
 open(sys.argv[2] + "/heavy_enabled.txt", "w").write("1" if caps["heavy_backtest_enabled"] else "0")

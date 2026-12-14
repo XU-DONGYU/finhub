@@ -1,10 +1,14 @@
 """锁定金融真实性相关的配置默认值，防止手册与代码再次漂移。"""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from finhub.backtest5m import router, service
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_min_oos_days_default_30():
@@ -50,3 +54,12 @@ def test_min_oos_days_service_rejects_negative():
     """绕过 API 直接调用 service 时仍保留运行时校验。"""
     with pytest.raises(service.BacktestError):
         service.resolve_plateau_params({"min_oos_days": -1})
+
+
+def test_smoke_deploy_defaults_match_service_constants():
+    """部署冒烟脚本校验的默认 sampler 与主指标必须与 service 常量一致，防止发版误回滚。"""
+    smoke_text = (PROJECT_ROOT / "deploy" / "smoke-deploy.sh").read_text(encoding="utf-8")
+    expected_sampler = f'defaults["plateau"]["sampler"] == "{service.DEFAULT_PLATEAU_PARAMS["sampler"]}"'
+    expected_metric = f'defaults["plateau"]["primary_metric"] == "{service.DEFAULT_PLATEAU_PARAMS["primary_metric"]}"'
+    assert expected_sampler in smoke_text
+    assert expected_metric in smoke_text

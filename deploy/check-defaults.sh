@@ -44,4 +44,4 @@ PY
 echo "== frontend defaults =="
 curl -s "$BASE/static/js/pages/backtest.js" -o "$TMP/bt.js"
 grep -o "price_limit_pct: 9.9" "$TMP/bt.js" | head -1
-grep -o "plateau_sampler: 'tpe'" "$TMP/bt.js" | head -1
+grep -o "plateau_sampler: 'auto'" "$TMP/bt.js" | head -1
