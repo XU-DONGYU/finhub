@@ -1,0 +1,12 @@
+[Unit]
+Description=Run finhub weekly Juejin Stage-1 funnel (60d 5m coarse backtest)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=finhub
+WorkingDirectory=/srv/finhub
+EnvironmentFile=-/etc/finhub/finhub.env
+ExecStart=/srv/finhub/.venv/bin/python -m finhub.cli juejin-funnel
+Nice=10
+TimeoutStartSec=1800

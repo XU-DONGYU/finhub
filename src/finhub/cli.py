@@ -149,6 +149,22 @@ def main(argv: list[str] | None = None) -> int:
     p_nat.add_argument("--force", action="store_true")
     p_nat.add_argument("--date", default=None)
 
+    p_jf = sub.add_parser("juejin-funnel", help="执行阶段一 60 日 5m 粗筛并生成掘金周度任务单")
+    p_jf.add_argument("--top-n", type=int, default=None)
+    p_jf.add_argument("--promote-k", type=int, default=None)
+    p_jf.add_argument("--days", type=int, default=None)
+    p_jf.add_argument("--batch-id", default=None)
+    p_jf.add_argument("--no-ensure-5m", action="store_true")
+    p_jf.add_argument("--sleep-seconds", type=float, default=1.0)
+    p_jf.add_argument("--dry-run", action="store_true")
+
+    sub.add_parser("juejin-paper-track", help="刷新历史推荐 1/4/12 周复盘表现")
+
+    p_jn = sub.add_parser("juejin-notify", help="发送掘金周度精测决策简报")
+    p_jn.add_argument("--batch-id", required=True)
+    p_jn.add_argument("--webhook", default=None)
+    p_jn.add_argument("--dry-run", action="store_true")
+
     args = parser.parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -249,6 +265,34 @@ def main(argv: list[str] | None = None) -> int:
             print(res.get("text", ""))
             return 0
         print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "juejin-funnel":
+        from .services import juejin_funnel
+        result = juejin_funnel.build_weekly_batch(
+            repos,
+            top_n=args.top_n,
+            promote_k=args.promote_k,
+            coarse_days=args.days,
+            ensure_5m=not args.no_ensure_5m,
+            batch_id=args.batch_id,
+            sleep_seconds=args.sleep_seconds,
+            dry_run=args.dry_run,
+        )
+        _print_json(result)
+        return 0
+    if args.cmd == "juejin-paper-track":
+        from .services import juejin_funnel
+        _print_json(juejin_funnel.refresh_paper_track(repos))
+        return 0
+    if args.cmd == "juejin-notify":
+        from .services import juejin_funnel
+        res = juejin_funnel.send_juejin_weekly_notify(
+            repos, args.batch_id, webhook=args.webhook, dry_run=args.dry_run
+        )
+        if args.dry_run or res.get("skipped"):
+            print(res.get("text", ""))
+            return 0
+        _print_json(res)
         return 0 if res.get("ok") else 1
     return 2
 

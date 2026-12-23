@@ -406,3 +406,84 @@ CREATE TABLE IF NOT EXISTS notify_log (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_notify_log_sent_unique
     ON notify_log(kind, trade_date) WHERE status = 'sent';
+
+-- ---------------------------------------------------------------- 掘金双层漏斗精测、复盘与仿真聚合
+CREATE TABLE IF NOT EXISTS juejin_batch (
+    batch_id            TEXT PRIMARY KEY,
+    status              TEXT NOT NULL CHECK (status IN ('pending','running','completed','partial','failed')),
+    assets_json         TEXT NOT NULL DEFAULT '[]',
+    config_json         TEXT NOT NULL DEFAULT '{}',
+    stage1_summary_json TEXT NOT NULL DEFAULT '{}',
+    candidates_json     TEXT NOT NULL DEFAULT '[]',
+    worker_host         TEXT,
+    created_at          TEXT NOT NULL,
+    claimed_at          TEXT,
+    finished_at         TEXT,
+    error               TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_juejin_batch_created ON juejin_batch(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS juejin_candidate_result (
+    batch_id            TEXT NOT NULL REFERENCES juejin_batch(batch_id) ON DELETE CASCADE,
+    code                TEXT NOT NULL,
+    asset               TEXT NOT NULL,
+    name                TEXT,
+    stage1_rank         INTEGER,
+    stage1_return_pct   REAL,
+    stage1_annual_pct   REAL,
+    stage1_mdd_pct      REAL,
+    stage1_granularity  TEXT,
+    mdd_180d_pct        REAL,
+    adx_14              REAL,
+    best_strategy       TEXT,
+    final_score         REAL,
+    recommended         INTEGER NOT NULL DEFAULT 0,
+    reject_reasons_json TEXT NOT NULL DEFAULT '[]',
+    ablation_json       TEXT NOT NULL DEFAULT '[]',
+    attribution_json    TEXT NOT NULL DEFAULT '{}',
+    equity_series_json  TEXT NOT NULL DEFAULT '[]',
+    updated_at          TEXT NOT NULL,
+    PRIMARY KEY (batch_id, code)
+);
+CREATE INDEX IF NOT EXISTS idx_juejin_res_batch_score
+    ON juejin_candidate_result(batch_id, recommended DESC, final_score DESC);
+
+CREATE TABLE IF NOT EXISTS juejin_paper_track (
+    source_batch_id      TEXT NOT NULL REFERENCES juejin_batch(batch_id) ON DELETE CASCADE,
+    code                 TEXT NOT NULL,
+    asset                TEXT NOT NULL,
+    name                 TEXT,
+    best_strategy        TEXT,
+    rec_date             TEXT NOT NULL,
+    rec_price            REAL NOT NULL,
+    grid_lower           REAL,
+    grid_upper           REAL,
+    horizon_weeks        INTEGER NOT NULL CHECK (horizon_weeks IN (1, 4, 12)),
+    eval_date            TEXT,
+    eval_price           REAL,
+    stock_return_pct     REAL,
+    benchmark_return_pct REAL,
+    excess_return_pct    REAL,
+    hit_band_break       INTEGER NOT NULL DEFAULT 0,
+    status               TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','evaluated')),
+    updated_at           TEXT NOT NULL,
+    PRIMARY KEY (source_batch_id, code, horizon_weeks)
+);
+CREATE INDEX IF NOT EXISTS idx_juejin_paper_track_status
+    ON juejin_paper_track(horizon_weeks, status, rec_date DESC);
+
+CREATE TABLE IF NOT EXISTS juejin_sim_snapshot (
+    strategy_key     TEXT PRIMARY KEY,
+    strategy_name    TEXT NOT NULL,
+    worker_host      TEXT,
+    as_of            TEXT NOT NULL,
+    status           TEXT NOT NULL CHECK (status IN ('running','idle','warning','error')),
+    nav              REAL,
+    cash             REAL,
+    market_value     REAL,
+    daily_pnl        REAL,
+    total_return_pct REAL,
+    positions_json   TEXT NOT NULL DEFAULT '[]',
+    health_json      TEXT NOT NULL DEFAULT '{}',
+    updated_at       TEXT NOT NULL
+);
