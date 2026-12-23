@@ -18,7 +18,7 @@ from ..logging import configure_logging
 from .deps import get_db, get_repos
 from ..backtest5m import router as backtest5m_router
 from .routers import backtest as backtest_ensure
-from .routers import active_grid, grid, ops, overlap, overview, portfolio, screener, track
+from .routers import active_grid, grid, juejin, ops, overlap, overview, portfolio, screener, track
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +115,11 @@ _FIELD_LABELS: dict[str, str] = {
     "status": "运行状态",
     "note": "策略备注",
     "force": "强制发送",
+    "batch_id": "批次编号",
+    "worker_host": "Worker 主机",
+    "horizon_weeks": "复盘周期(周)",
+    "strategy_key": "策略标识",
+    "strategy_name": "策略名称",
 }
 
 _LOCATION_LABELS = {
@@ -341,6 +346,7 @@ def create_app() -> FastAPI:
     app.include_router(overlap.router, prefix="/api/v1")
     app.include_router(portfolio.router, prefix="/api/v1")
     app.include_router(active_grid.router, prefix="/api/v1")
+    app.include_router(juejin.router, prefix="/api/v1")
     app.include_router(ops.router, prefix="/api/v1")
     app.include_router(backtest_ensure.router, prefix="/api/v1")
     app.include_router(backtest5m_router.router, prefix="/api/v1")

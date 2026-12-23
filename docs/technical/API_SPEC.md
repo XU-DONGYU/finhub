@@ -508,3 +508,28 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 | DELETE | `/my-grids/{id}` | 删除网格记录（需 `X-CSRF-Token`） |
 
 写操作在 nginx 层复用 `/_kb_check` 登录门禁，应用层再校验 CSRF；两者缺一不可。
+
+
+## 掘金双层漏斗、精测回写与统一看板（`/juejin`）
+
+### Worker 写入接口（需 `Authorization: Bearer <FINHUB_JUEJIN_WORKER_TOKEN>`）
+
+未配置 `FINHUB_JUEJIN_WORKER_TOKEN` 时返回 HTTP `503`；令牌缺失或错误返回 `401`；请求体超过 `5MB` 返回 `413`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/juejin/worker/next-batch` | 拉取最新 `pending/running/partial` 批次及已完成标的列表 `completed_codes`（支持 `?batch_id=`） |
+| POST | `/juejin/worker/batches/{batch_id}/claim` | 标记 Worker 已认领（`worker_host`）并进入 `running` |
+| POST | `/juejin/worker/batches/{batch_id}/results` | 逐只标的幂等提交多策略消融、归因与净值序列（支持断点续跑） |
+| POST | `/juejin/worker/batches/{batch_id}/complete` | 完成批次（`completed/partial/failed`），自动触发 Paper-Track 复盘与可选 Webhook 周报推送 |
+| POST | `/juejin/worker/sim-snapshot` | 上报本地掘金仿真挂机净值、盈亏、持仓与健康快照 |
+
+### 看板只读接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/juejin/batches` | 列出历史周度批次摘要（含候选数、回传数、推荐数） |
+| GET | `/juejin/batches/{batch_id}` | 批次详情、漏斗统计、精测结果列表（含近 4 周蝉联次数 `streak_4w`）及粗筛 vs 精测校准对照 |
+| GET | `/juejin/batches/{batch_id}/candidates/{code}` | 单只标的完整多策略消融矩阵、Alpha/Beta、国盛实盘费率精算与日末净值曲线 |
+| GET | `/juejin/paper-track` | 历史推荐 1/4/12 周复盘统计汇总与明细（支持 `?horizon_weeks=`） |
+| GET | `/juejin/sim-status` | 本地仿真挂机最新状态与持仓（含 `stale` 陈旧判定） |

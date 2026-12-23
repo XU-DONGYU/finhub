@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule finhub weekly Juejin Stage-1 funnel every Friday after close
+
+[Timer]
+OnCalendar=Fri 17:30
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

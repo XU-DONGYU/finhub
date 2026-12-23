@@ -1422,7 +1422,11 @@ class Repos:
     track: TrackRepository
     ops: OpsRepository
     active_grid: ActiveGridRepository | None = None
+    juejin: "object | None" = None
 
     def __post_init__(self) -> None:
         if self.active_grid is None and hasattr(self.ops, "db"):
             self.active_grid = ActiveGridRepository(self.ops.db)
+        if self.juejin is None and hasattr(self.ops, "db"):
+            from .juejin_repo import JuejinRepository
+            self.juejin = JuejinRepository(self.ops.db)

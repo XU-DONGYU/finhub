@@ -1275,3 +1275,14 @@ YAML 出现未映射语法时测试显式失败，而不是被 `eval` 静默求�
 - 锚点：`tests/scripts/test_remote_agent_helpers.py::test_remote_environment_manifest_and_setup_script`、`tests/scripts/test_remote_agent_helpers.py::test_architect_sleep_state_transitions_and_validation`、`tests/scripts/test_remote_agent_helpers.py::test_fetch_prod_telemetry_script_security_and_fallback`、`tests/scripts/test_remote_agent_helpers.py::test_remote_automations_spec_covers_all_three_schedules_without_windows_paths`、`tests/scripts/test_remote_agent_helpers.py::test_dev_rework_workflow_recognizes_arch_review_comments`。
 
 
+
+
+## 16. finhub × 掘金周度双层漏斗与可迁移 Worker 架构（Issue #189）
+
+为结合 `finhub`（云端 2C2G Linux）的高速 C99 筛选/回测与本地国盛掘金终端（Windows 主机，未来平滑迁移至 N100/N150 Windows 小主机）的高仿真多策略撮合与实盘通道能力，系统采用 **Outbound HTTPS（本地 Worker 主动拉取 + 逐标的回写云端）** 解耦架构：
+
+- **数据层**：`src/finhub/db/schema.sql` 新增 4 张向后兼容表 `juejin_batch`、`juejin_candidate_result`、`juejin_paper_track`、`juejin_sim_snapshot`，由 `src/finhub/db/juejin_repo.py`（挂载为 `repos.juejin`）统一管理；
+- **阶段一漏斗服务**：`src/finhub/services/juejin_funnel.py`（单向调用 `backtest5m`、`core.indicators_stats` 与 `sources.intraday`，不反向修改 `backtest5m` 独立包）。按周对 `stock` / `etf` / `cb` 各取筛选 Top 10 → 串行低频补 5m → 执行严格 60 日回测（三级降级：`5m_60d` → `5m_available` → `daily_60d`）→ 附加 180 日日线抗单边副标签 → 每类晋级 Top K 生成待精测批次；同时提供 `refresh_paper_track()` 评估 1/4/12 周历史推荐表现与 `send_juejin_weekly_notify()` 周报推送；
+- **接口与安全边界**：`src/finhub/api/routers/juejin.py` 区分 Worker 写入接口（`/api/v1/juejin/worker/*`，强制 `Authorization: Bearer <FINHUB_JUEJIN_WORKER_TOKEN>` + `hmac.compare_digest` 常数时间校验，未配置返回 HTTP `503`，请求体上限 5MB）与看板只读接口（`/api/v1/juejin/batches*`、`/paper-track`、`/sim-status`）；
+- **调度**：CLI 新增 `juejin-funnel`、`juejin-paper-track`、`juejin-notify`，配套 `deploy/finhub-juejin-funnel.{service,timer}`（每周五 17:30 触发）；
+- **前端看板**：新增 `#/juejin`（`frontend/src/pages/JuejinPage.tsx`），展示漏斗全链路、多策略消融抽屉、粗筛 vs 精测误差校准、Paper-Track 复盘与本地仿真挂机状态。

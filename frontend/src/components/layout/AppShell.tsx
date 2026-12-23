@@ -9,6 +9,7 @@ import {
   Layers,
   Database,
   BookOpen,
+  FlaskConical,
   ChevronDown,
   Sun,
   Moon,
@@ -33,6 +34,7 @@ export const PRIMARY_NAV_ITEMS: readonly NavRouteItem[] = [
 ];
 
 export const SECONDARY_NAV_ITEMS: readonly NavRouteItem[] = [
+  { key: 'juejin', path: '/juejin', label: '掘金精测', icon: FlaskConical },
   { key: 'overview', path: '/overview', label: '总览', icon: LayoutGrid },
   { key: 'overlap', path: '/overlap', label: 'ETF 重叠', icon: Layers },
   { key: 'wiki', path: '/wiki', label: '网格百科', icon: BookOpen },

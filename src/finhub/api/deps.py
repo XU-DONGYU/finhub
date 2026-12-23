@@ -8,6 +8,7 @@ import threading
 
 from ..config import Settings, get_settings
 from ..db.connection import Database
+from ..db.juejin_repo import JuejinRepository
 from ..db.repositories import (ActiveGridRepository, BarRepository, InstrumentRepository,
                                MetricRepository, OpsRepository, Repos,
                                ScreenRepository, TrackRepository)
@@ -48,6 +49,7 @@ def get_repos() -> Repos:
             track=TrackRepository(db),
             ops=OpsRepository(db),
             active_grid=ActiveGridRepository(db),
+            juejin=JuejinRepository(db),
         )
         _state["repos"] = repos
     return repos  # type: ignore[return-value]

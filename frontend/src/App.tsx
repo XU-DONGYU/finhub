@@ -14,6 +14,7 @@ import { TrackPage } from '@/pages/TrackPage';
 import { OverlapPage } from '@/pages/OverlapPage';
 import { OpsPage } from '@/pages/OpsPage';
 import { WikiPage } from '@/pages/WikiPage';
+import { JuejinPage } from '@/pages/JuejinPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -34,6 +35,7 @@ const ROUTE_TITLES: Record<string, string> = {
   backtest: '网格分析 · 5 分钟回测',
   track: '国家队资金',
   overlap: 'ETF 重叠分析',
+  juejin: '掘金精测',
   ops: '数据与任务',
   wiki: '网格百科',
 };
@@ -68,6 +70,7 @@ export function App() {
                   <Route path="/backtest" element={<GridPage defaultMode="5m" />} />
                   <Route path="/track" element={<TrackPage />} />
                   <Route path="/overlap" element={<OverlapPage />} />
+                  <Route path="/juejin" element={<JuejinPage />} />
                   <Route path="/ops" element={<OpsPage />} />
                   <Route path="/wiki" element={<WikiPage />} />
                   <Route path="*" element={<Navigate to="/overview" replace />} />

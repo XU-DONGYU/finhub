@@ -108,6 +108,14 @@ class Settings:
     default_stop_loss_pct: float = 5.0
     default_page_size: int = 50
 
+    # 掘金双层漏斗与 Worker 鉴权（Token 只从环境变量读取，不进日志/前端）
+    juejin_worker_token: str = field(default="", repr=False)
+    juejin_funnel_top_n: int = 10
+    juejin_promote_top_k: int = 5
+    juejin_coarse_days: int = 60
+    juejin_notify_webhook: str = field(default="", repr=False)
+    public_base_url: str = ""
+
     @classmethod
     def from_env(cls) -> "Settings":
         base = Path(_env("FINHUB_HOME", ".")).resolve()
@@ -148,6 +156,12 @@ class Settings:
             default_main_ratio=_env_float("FINHUB_DEFAULT_MAIN_RATIO", 0.7),
             default_stop_loss_pct=_env_float("FINHUB_DEFAULT_STOP_LOSS", 5.0),
             default_page_size=_env_int("FINHUB_DEFAULT_PAGE_SIZE", 50),
+            juejin_worker_token=_env("FINHUB_JUEJIN_WORKER_TOKEN"),
+            juejin_funnel_top_n=max(1, min(50, _env_int("FINHUB_JUEJIN_FUNNEL_TOP_N", 10))),
+            juejin_promote_top_k=max(1, min(30, _env_int("FINHUB_JUEJIN_PROMOTE_TOP_K", 5))),
+            juejin_coarse_days=max(20, min(250, _env_int("FINHUB_JUEJIN_COARSE_DAYS", 60))),
+            juejin_notify_webhook=_env("FINHUB_JUEJIN_WEBHOOK") or _env("FINHUB_NOTIFY_WEBHOOK"),
+            public_base_url=_env("FINHUB_PUBLIC_BASE_URL") or _env("FINHUB_HUB_URL"),
         )
 
 

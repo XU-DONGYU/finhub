@@ -393,4 +393,28 @@ export const api = {
   backup(options?: RequestOptions) {
     return post('ops/jobs/backup', {}, { timeoutMs: 60000, ...options });
   },
+
+  juejinBatches(limit = 20, options?: RequestOptions) {
+    return get('juejin/batches', { limit }, { timeoutMs: 15000, ...options });
+  },
+
+  juejinBatchDetail(batchId: string, asset?: string, options?: RequestOptions) {
+    return get('juejin/batches/' + encodeURIComponent(batchId), asset ? { asset } : null, { timeoutMs: 20000, ...options });
+  },
+
+  juejinCandidateDetail(batchId: string, code: string, options?: RequestOptions) {
+    return get(
+      'juejin/batches/' + encodeURIComponent(batchId) + '/candidates/' + encodeURIComponent(code),
+      null,
+      { timeoutMs: 20000, ...options },
+    );
+  },
+
+  juejinPaperTrack(horizonWeeks?: number, options?: RequestOptions) {
+    return get('juejin/paper-track', horizonWeeks ? { horizon_weeks: horizonWeeks } : null, { timeoutMs: 15000, ...options });
+  },
+
+  juejinSimStatus(options?: RequestOptions) {
+    return get('juejin/sim-status', null, { timeoutMs: 15000, ...options });
+  },
 };
