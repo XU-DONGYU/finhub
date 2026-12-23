@@ -134,3 +134,83 @@ def test_build_weekly_batch_daily_fallback_and_digest(tmp_path, monkeypatch) -> 
     assert "002541" in md
     assert "grid_cash_sweep" in md
     assert "8.4%" in md
+
+
+def test_ensure_symbol_receives_raw_code_without_dot_prefix(tmp_path, monkeypatch) -> None:
+    repos = _seed_repos(tmp_path)
+    seen_codes: list[str] = []
+
+    class FakeIntradayRepo:
+        def ensure_symbol(self, code: str, start_5m: str, start_daily: str, end_date: str):
+            seen_codes.append(code)
+            return [], []
+
+    monkeypatch.setattr(juejin_funnel, "IntradayRepository", FakeIntradayRepo)
+    monkeypatch.setattr(juejin_funnel.bt5m_data, "load_bars", lambda code, freq: [])
+
+    juejin_funnel.build_weekly_batch(
+        repos,
+        assets=("stock",),
+        top_n=2,
+        promote_k=1,
+        max_total=1,
+        coarse_days=60,
+        ensure_5m=True,
+        sleep_seconds=0.0,
+        batch_id="2026-W53",
+    )
+    assert seen_codes == ["002541"]
+
+
+def test_cross_asset_backfill_fills_up_to_max_total(tmp_path, monkeypatch) -> None:
+    db = Database(tmp_path / "backfill.db")
+    db.init()
+    repos = Repos(
+        instrument=InstrumentRepository(db),
+        bar=BarRepository(db),
+        metric=MetricRepository(db),
+        screen=ScreenRepository(db),
+        track=TrackRepository(db),
+        ops=OpsRepository(db),
+        juejin=JuejinRepository(db),
+    )
+    base = date(2025, 1, 2)
+    run_id = repos.screen.start_run("test")
+    stock_rows = []
+    for idx, code in enumerate(("600000", "600036", "000001", "002541")):
+        iid = repos.instrument.upsert("stock", code, f"S{idx}", exchange="SH" if code.startswith("6") else "SZ")
+        bars = []
+        p = 10.0 + idx
+        for i in range(180):
+            d = (base + timedelta(days=i)).isoformat()
+            p = max(5.0, p + (0.3 if i % 4 < 2 else -0.25))
+            bars.append({"date": d, "open": p, "high": p + 0.3, "low": p - 0.3, "close": p, "volume": 100000, "amount": 1e6})
+        repos.bar.upsert_many(iid, bars, adjust="qfq", source="test")
+        stock_rows.append({"instrument_id": iid, "code": code, "name": f"S{idx}", "passed": True, "score": 80 - idx, "grade": "A", "plan": {}})
+    repos.screen.save_results(run_id, "stock", stock_rows)
+
+    iid_e = repos.instrument.upsert("etf", "510300", "E0", exchange="SH")
+    ebars = [{"date": (base + timedelta(days=i)).isoformat(), "open": 4.0, "high": 4.1, "low": 3.9, "close": 4.0 + (0.05 if i % 2 == 0 else -0.04), "volume": 500000, "amount": 2e6} for i in range(180)]
+    repos.bar.upsert_many(iid_e, ebars, adjust="qfq", source="test")
+    repos.screen.save_results(run_id, "etf", [{"instrument_id": iid_e, "code": "510300", "name": "E0", "passed": True, "score": 75, "grade": "A", "plan": {}}])
+    repos.screen.finish_run(run_id, "success")
+    repos.screen.activate(run_id, ["stock", "etf", "cb"], as_of="2025-07-01")
+
+    monkeypatch.setattr(juejin_funnel.bt5m_data, "load_bars", lambda code, freq: [])
+    batch = juejin_funnel.build_weekly_batch(
+        repos,
+        assets=("stock", "etf", "cb"),
+        top_n=5,
+        promote_k=2,
+        max_total=4,
+        coarse_days=60,
+        ensure_5m=False,
+        batch_id="2026-W52-BF",
+    )
+    assert len(batch["candidates"]) == 4
+    promoted_codes = {c["code"] for c in batch["candidates"]}
+    assert "510300" in promoted_codes
+    assert len([c for c in batch["candidates"] if c["asset"] == "stock"]) == 3
+    pool_promoted = {r["code"] for r in batch["stage1_summary"]["screened_pool"] if r["promoted"]}
+    assert pool_promoted == promoted_codes
+

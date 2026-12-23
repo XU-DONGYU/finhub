@@ -529,7 +529,7 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/juejin/batches` | 列出历史周度批次摘要（含候选数、回传数、推荐数） |
-| GET | `/juejin/batches/{batch_id}` | 批次详情、漏斗统计、精测结果列表（含近 4 周蝉联次数 `streak_4w`）及粗筛 vs 精测校准对照 |
+| GET | `/juejin/batches/{batch_id}` | 批次详情、漏斗统计（默认每类 Top 25 → 每类 Top 10、总量上限 24 含跨类补位）、精测结果列表（含近 4 周蝉联次数 `streak_4w`）及粗筛 vs 精测校准对照 |
 | GET | `/juejin/batches/{batch_id}/candidates/{code}` | 单只标的完整多策略消融矩阵、Alpha/Beta、国盛实盘费率精算与日末净值曲线 |
 | GET | `/juejin/paper-track` | 历史推荐 1/4/12 周复盘统计汇总与明细（支持 `?horizon_weeks=`） |
 | GET | `/juejin/sim-status` | 本地仿真挂机最新状态与持仓（含 `stale` 陈旧判定） |
