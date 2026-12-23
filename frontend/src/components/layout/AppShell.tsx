@@ -27,15 +27,15 @@ export interface NavRouteItem {
 }
 
 export const PRIMARY_NAV_ITEMS: readonly NavRouteItem[] = [
+  { key: 'overview', path: '/overview', label: '总览', icon: LayoutGrid },
   { key: 'screener', path: '/screener', label: '网格筛选', icon: Filter },
   { key: 'grid', path: '/grid', label: '单票网格', icon: SlidersHorizontal },
-  { key: 'compare', path: '/compare', label: '区间对比', icon: ArrowLeftRight },
-  { key: 'track', path: '/track', label: '国家队资金', icon: Radar },
 ];
 
 export const SECONDARY_NAV_ITEMS: readonly NavRouteItem[] = [
+  { key: 'compare', path: '/compare', label: '区间对比', icon: ArrowLeftRight },
+  { key: 'track', path: '/track', label: '国家队资金', icon: Radar },
   { key: 'juejin', path: '/juejin', label: '掘金精测', icon: FlaskConical },
-  { key: 'overview', path: '/overview', label: '总览', icon: LayoutGrid },
   { key: 'overlap', path: '/overlap', label: 'ETF 重叠', icon: Layers },
   { key: 'wiki', path: '/wiki', label: '网格百科', icon: BookOpen },
 ];
@@ -136,7 +136,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             </Link>
           </div>
 
-          {/* Center: Clean 4-tab primary navigation + "更多" dropdown */}
+          {/* Center: Clean 3-tab primary navigation + "更多" dropdown */}
           <nav
             id="main-nav"
             aria-label="主导航"

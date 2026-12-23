@@ -162,6 +162,27 @@ def test_all_routes_registered_and_linked():
     assert "网格百科" in shell_tsx, "AppShell 导航缺少「网格百科」入口文案"
 
 
+def test_nav_primary_and_secondary_grouping():
+    shell_tsx = _read(APP_SHELL_TSX)
+    primary_match = re.search(
+        r"export const PRIMARY_NAV_ITEMS: readonly NavRouteItem\[\] = \[(.*?)\];",
+        shell_tsx,
+        re.DOTALL,
+    )
+    secondary_match = re.search(
+        r"export const SECONDARY_NAV_ITEMS: readonly NavRouteItem\[\] = \[(.*?)\];",
+        shell_tsx,
+        re.DOTALL,
+    )
+    assert primary_match, "未找到 PRIMARY_NAV_ITEMS 定义"
+    assert secondary_match, "未找到 SECONDARY_NAV_ITEMS 定义"
+    primary_keys = re.findall(r"key:\s*'([^']+)'", primary_match.group(1))
+    secondary_keys = re.findall(r"key:\s*'([^']+)'", secondary_match.group(1))
+    assert primary_keys == ["overview", "screener", "grid"]
+    assert "compare" not in primary_keys and "track" not in primary_keys
+    assert secondary_keys == ["compare", "track", "juejin", "overlap", "wiki"]
+
+
 def test_pages_export_components():
     for path in PAGE_FILES:
         if path.suffix in {".js", ".ts"}:
