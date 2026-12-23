@@ -152,10 +152,11 @@ def main(argv: list[str] | None = None) -> int:
     p_jf = sub.add_parser("juejin-funnel", help="执行阶段一 60 日 5m 粗筛并生成掘金周度任务单")
     p_jf.add_argument("--top-n", type=int, default=None)
     p_jf.add_argument("--promote-k", type=int, default=None)
+    p_jf.add_argument("--max-total", type=int, default=None)
     p_jf.add_argument("--days", type=int, default=None)
     p_jf.add_argument("--batch-id", default=None)
     p_jf.add_argument("--no-ensure-5m", action="store_true")
-    p_jf.add_argument("--sleep-seconds", type=float, default=1.0)
+    p_jf.add_argument("--sleep-seconds", type=float, default=0.8)
     p_jf.add_argument("--dry-run", action="store_true")
 
     sub.add_parser("juejin-paper-track", help="刷新历史推荐 1/4/12 周复盘表现")
@@ -272,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
             repos,
             top_n=args.top_n,
             promote_k=args.promote_k,
+            max_total=args.max_total,
             coarse_days=args.days,
             ensure_5m=not args.no_ensure_5m,
             batch_id=args.batch_id,

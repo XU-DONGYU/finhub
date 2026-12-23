@@ -233,7 +233,8 @@ def _run_stage1_backtest_for_symbol(
         start_5m = (today - timedelta(days=int(coarse_days * 2.2) + 30)).isoformat()
         start_daily = (today - timedelta(days=400)).isoformat()
         try:
-            intraday_repo.ensure_symbol(norm_5m_code, start_5m, start_daily, today.isoformat())
+            # IntradayRepository.ensure_symbol expects raw code (e.g. "601916"), not dot-prefixed "sh.601916".
+            intraday_repo.ensure_symbol(code, start_5m, start_daily, today.isoformat())
         except Exception as exc:  # noqa: BLE001 - 单只补数失败允许读已有缓存或降级日线
             warning = f"5m 增量补数失败（{type(exc).__name__}），尝试本地缓存/日线兜底"
 
@@ -305,11 +306,12 @@ def build_weekly_batch(
     assets: Iterable[str] = DEFAULT_FUNNEL_ASSETS,
     top_n: int | None = None,
     promote_k: int | None = None,
+    max_total: int | None = None,
     coarse_days: int | None = None,
     capital: float | None = None,
     ensure_5m: bool = True,
     batch_id: str | None = None,
-    sleep_seconds: float = 1.0,
+    sleep_seconds: float = 0.8,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Run Stage-1 screening funnel and persist a pending Juejin worker batch."""
@@ -320,6 +322,7 @@ def build_weekly_batch(
 
     use_top_n = max(1, int(top_n if top_n is not None else settings.juejin_funnel_top_n))
     use_promote_k = max(1, int(promote_k if promote_k is not None else settings.juejin_promote_top_k))
+    use_max_total = max(1, int(max_total if max_total is not None else settings.juejin_promote_max_total))
     use_coarse_days = max(20, int(coarse_days if coarse_days is not None else settings.juejin_coarse_days))
     use_capital = float(capital if capital is not None else settings.default_capital)
     bid = (batch_id or current_batch_id()).strip()
@@ -418,11 +421,32 @@ def build_weekly_batch(
         by_asset_all[asset] = asset_evaluated
         promoted.extend(asset_evaluated[:use_promote_k])
 
+    # Cross-asset backfill: if one asset (e.g. cb) lacks enough valid candidates,
+    # fill remaining slots up to use_max_total sorted by stage1_score DESC.
+    if len(promoted) > use_max_total:
+        # Keep balanced selection by rank first, then score
+        promoted.sort(key=lambda x: (int(x["stage1_rank"]), -float(x["stage1_score"])))
+        promoted = promoted[:use_max_total]
+    elif len(promoted) < use_max_total:
+        picked_keys = {(str(r["asset"]), str(r["code"])) for r in promoted}
+        leftovers = [
+            r
+            for a in chosen_assets
+            for r in by_asset_all.get(a, [])
+            if (str(r["asset"]), str(r["code"])) not in picked_keys
+        ]
+        leftovers.sort(key=lambda x: float(x["stage1_score"]), reverse=True)
+        promoted.extend(leftovers[: use_max_total - len(promoted)])
+
+    promoted.sort(key=lambda x: (str(x["asset"]), int(x["stage1_rank"])))
+    promoted_keys = {(str(r["asset"]), str(r["code"])) for r in promoted}
+
     stage1_summary: dict[str, Any] = {
         "generated_at": now_iso(),
         "assets": chosen_assets,
         "top_n_per_asset": use_top_n,
         "promote_k_per_asset": use_promote_k,
+        "max_total": use_max_total,
         "coarse_days": use_coarse_days,
         "screened_count": total_screened,
         "evaluated_count": sum(len(v) for v in by_asset_all.values()),
@@ -440,7 +464,7 @@ def build_weekly_batch(
                 "stage1_return_pct": r["stage1_return_pct"],
                 "stage1_mdd_pct": r["stage1_mdd_pct"],
                 "stage1_granularity": r["stage1_granularity"],
-                "promoted": r["stage1_rank"] <= use_promote_k,
+                "promoted": (str(r["asset"]), str(r["code"])) in promoted_keys,
             }
             for a in chosen_assets
             for r in by_asset_all.get(a, [])
@@ -449,6 +473,7 @@ def build_weekly_batch(
     config = {
         "top_n": use_top_n,
         "promote_k": use_promote_k,
+        "max_total": use_max_total,
         "coarse_days": use_coarse_days,
         "capital": use_capital,
         "ensure_5m": ensure_5m,
