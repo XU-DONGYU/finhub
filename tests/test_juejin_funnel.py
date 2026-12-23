@@ -214,3 +214,16 @@ def test_cross_asset_backfill_fills_up_to_max_total(tmp_path, monkeypatch) -> No
     pool_promoted = {r["code"] for r in batch["stage1_summary"]["screened_pool"] if r["promoted"]}
     assert pool_promoted == promoted_codes
 
+
+def test_default_funnel_quotas_are_60_15_30(monkeypatch) -> None:
+    from finhub.config import get_settings
+
+    for key in ("FINHUB_JUEJIN_FUNNEL_TOP_N", "FINHUB_JUEJIN_PROMOTE_TOP_K", "FINHUB_JUEJIN_PROMOTE_MAX_TOTAL"):
+        monkeypatch.delenv(key, raising=False)
+    get_settings.cache_clear()
+    s = get_settings()
+    assert s.juejin_funnel_top_n == 60
+    assert s.juejin_promote_top_k == 15
+    assert s.juejin_promote_max_total == 30
+    get_settings.cache_clear()
+
