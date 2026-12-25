@@ -145,8 +145,14 @@ finhub/
 │  │  ├─ engine.py         # T+1、费用、印花税、涨跌停、停牌、滑点、止损、权益；PreparedBars 窗口预编译
 │  │  ├─ metrics.py        # 收益/回撤/Sharpe/Calmar/胜率
 │  │  ├─ optimizer.py      # optuna TPE 参数搜索（缺包退化网格）
-│  │  ├─ report.py         # 自包含 HTML 绩效报告（可选 quantstats）
-│  │  ├─ service.py        # run_single / run_plateau / run_optimize
+│  │  ├─ params.py         # 环境变量开关、异常类型、参数默认值与校验/解析
+│  │  ├─ cache.py          # 进程内有界结果缓存与已打包行情缓存（按水位指纹失效）
+│  │  ├─ trade_rules.py    # 股票/ETF/可转债板块推导、涨跌停/税费/手数/T+N 解析与移网建网参数
+│  │  ├─ plateau_runner.py # 滚动窗口参数高原运行器（K × 止损扫描、TPE 去偏补测、盲测）
+│  │  ├─ optimize_runner.py # 单切分参数搜索运行器（optuna TPE / 网格穷举对照）
+│  │  ├─ report_render.py  # HTML 绩效报告格式化、数据提取、内联 SVG 与模板渲染
+│  │  ├─ report.py         # HTML 绩效报告门面（路径安全、quantstats 可选集成、build_report）
+│  │  ├─ service.py        # 回测编排门面（run_single / 行情载入 / 钩子转发与兼容重导出）
 │  │  └─ router.py         # /api/v1/backtest5m/*
 │  ├─ services/
 │  │  ├─ cache.py
