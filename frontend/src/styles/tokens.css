@@ -1,6 +1,6 @@
 /* FinHub Design Tokens — synchronized with .stitch/DESIGN.md */
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
   --font-code: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
@@ -42,6 +42,63 @@
 
   --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
   --shadow-md: 0 10px 30px rgba(17, 24, 39, 0.12);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]),
+:root:has(> head > meta[name="color-scheme"][content="only light"]) {
+  color-scheme: light;
+  color-scheme: only light;
+}
+
+html.light {
+  color-scheme: light;
+  color-scheme: only light;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not(.light) {
+    color-scheme: dark;
+    --bg: #0D1117;
+    --surface: #151B23;
+    --surface-2: #1C2430;
+    --surface-3: #232D3B;
+    --border: #26303D;
+    --border-strong: #374556;
+    --text: #E6EDF3;
+    --text-2: #B3C0CF;
+    --text-3: #8B949E;
+
+    --accent: #60A5FA;
+    --accent-2: #93C5FD;
+    --accent-soft: #172554;
+    --accent-line: #1E3A8A;
+
+    --up: #F87171;
+    --up-soft: rgba(248, 113, 113, 0.14);
+    --down: #4ADE80;
+    --down-soft: rgba(74, 222, 128, 0.14);
+    --warn: #FBBF24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --danger: #F87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+    --good: #4ADE80;
+    --good-soft: rgba(74, 222, 128, 0.14);
+    --info: #60A5FA;
+    --info-soft: rgba(96, 165, 250, 0.16);
+
+    --chart-main: #60A5FA;
+    --chart-aux: #FBBF24;
+    --chart-grid-line: #26303D;
+    --chart-axis-text: #8B949E;
+    --chart-tooltip-bg: rgba(21, 27, 35, 0.96);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.5);
+  }
 }
 
 html.dark {
