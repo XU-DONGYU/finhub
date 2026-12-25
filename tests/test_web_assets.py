@@ -16,6 +16,7 @@ ASSETS_DIR = WEB / "static" / "assets"
 FRONTEND = ROOT / "frontend"
 FE_SRC = FRONTEND / "src"
 FE_PAGES = FE_SRC / "pages"
+FE_COMPONENTS = FE_SRC / "components"
 FE_INDEX = FRONTEND / "index.html"
 CSS = FE_SRC / "index.css"
 TOKENS_CSS = FE_SRC / "styles" / "tokens.css"
@@ -63,6 +64,15 @@ ALLOWED_VENDOR_URL_PREFIXES = (
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+def _read_bundle(page_path: Path, component_dir: Path | None = None) -> str:
+    parts = [_read(page_path)]
+    if component_dir is not None and component_dir.is_dir():
+        for path in sorted(component_dir.rglob("*")):
+            if path.is_file() and path.suffix in {".ts", ".tsx"}:
+                parts.append(_read(path))
+    return "\n".join(parts)
 
 
 def _built_text_files() -> list[Path]:
@@ -216,7 +226,7 @@ def test_router_parses_query_params():
 
 
 def test_grid_page_integrates_backtest_and_grouped_inputs():
-    grid_tsx = _read(FE_PAGES / "GridPage.tsx")
+    grid_tsx = _read_bundle(FE_PAGES / "GridPage.tsx", FE_COMPONENTS / "grid")
     assert "BacktestWorkspace" in grid_tsx
     assert 'id="grid-form"' in grid_tsx
     assert 'id="grid-5m-workspace"' in grid_tsx
@@ -226,7 +236,8 @@ def test_grid_page_integrates_backtest_and_grouped_inputs():
 
 def test_grid_summary_geometric_and_min_fee_guard():
     """总结看板：精确等比档位 + 5m 回测优先 + 最低佣金侵蚀警示 + 文档/构建产物同步。"""
-    grid_tsx = _read(FE_PAGES / "GridPage.tsx")
+    grid_tsx = _read_bundle(FE_PAGES / "GridPage.tsx", FE_COMPONENTS / "grid")
+    summary_tsx = _read(FE_COMPONENTS / "grid" / "GridSummarySection.tsx")
     summary_ts = _read(FE_SRC / "lib" / "gridSummary.ts")
     guide = _read(ROOT / "docs" / "product" / "USER_GUIDE.md")
     architecture = _read(ROOT / "docs" / "technical" / "ARCHITECTURE.md")
@@ -248,8 +259,8 @@ def test_grid_summary_geometric_and_min_fee_guard():
     assert "LOT_SIZE_STOCK_ETF = 100" in summary_ts
 
     # 3) 警示必须位于 #grid-summary 内，且仅在触发时渲染。
-    summary_start = grid_tsx.index('id="grid-summary"')
-    summary_block = grid_tsx[summary_start:]
+    summary_start = summary_tsx.index('id="grid-summary"')
+    summary_block = summary_tsx[summary_start:]
     assert "最低佣金侵蚀警示" in summary_block
     assert '<InlineNotice tone={feeWarning.severity}' in summary_block
     assert "{feeWarning && (" in summary_block
@@ -271,7 +282,7 @@ def test_grid_summary_geometric_and_min_fee_guard():
 
 
 def test_backtest_page_is_independent_and_uses_contract():
-    page = _read(FE_PAGES / "BacktestWorkspace.tsx")
+    page = _read_bundle(FE_PAGES / "BacktestWorkspace.tsx", FE_COMPONENTS / "backtest")
     api_ts = _read(API_TS)
     for endpoint in ("backtest5mOptions", "backtest5mRun", "backtest5mPlateau"):
         assert endpoint in api_ts, f"api.ts 缺少 {endpoint}"
@@ -284,7 +295,7 @@ def test_backtest_page_is_independent_and_uses_contract():
 
 def test_screener_empty_state_distinguishes_never_screened():
     """空库（initdb 后未筛选）不能渲染成「没有符合条件的标的」。"""
-    page = _read(FE_PAGES / "ScreenerPage.tsx")
+    page = _read_bundle(FE_PAGES / "ScreenerPage.tsx", FE_COMPONENTS / "screener")
     assert "has_run" in page, "ScreenerPage 需要消费后端筛选运行状态 has_run"
     assert "尚未执行筛选" in page
     assert "没有符合条件的标的" in page
@@ -299,7 +310,7 @@ def test_screener_empty_state_distinguishes_never_screened():
 
 def test_backtest_page_price_limit_report_and_tpe():
     """本轮新增能力的前端接线：涨跌停阈值 / 绩效报告 / TPE 参数搜索。"""
-    page = _read(FE_PAGES / "BacktestWorkspace.tsx")
+    page = _read_bundle(FE_PAGES / "BacktestWorkspace.tsx", FE_COMPONENTS / "backtest")
     api_ts = _read(API_TS)
 
     assert re.search(
@@ -339,7 +350,7 @@ def test_backtest_page_price_limit_report_and_tpe():
 
 def test_backtest_workspace_min_fee_surcharge_warning():
     """单次回测结果区展示费率佣金 vs 最低佣金差额，并按 surcharge 渲染警示。"""
-    page = _read(FE_PAGES / "BacktestWorkspace.tsx")
+    page = _read_bundle(FE_PAGES / "BacktestWorkspace.tsx", FE_COMPONENTS / "backtest")
     for key in (
         "rate_commission",
         "min_fee_surcharge",
@@ -363,7 +374,7 @@ def test_backtest_workspace_min_fee_surcharge_warning():
 
 def test_backtest_plateau_sampler_and_report_auto_defaults():
     """参数高原扫描方式（grid/tpe）与报告默认引擎 auto 的前端接线。"""
-    page = _read(FE_PAGES / "BacktestWorkspace.tsx")
+    page = _read_bundle(FE_PAGES / "BacktestWorkspace.tsx", FE_COMPONENTS / "backtest")
 
     for field_id in ("bt-plateau-sampler", "bt-plateau-trials", "bt-plateau-seed", "bt-plateau-startup"):
         assert f'id="{field_id}"' in page, f"参数高原缺少字段 {field_id}"
@@ -408,7 +419,7 @@ def test_backtest_plateau_sampler_and_report_auto_defaults():
 
 def test_screener_column_tips_match_metric_units():
     """表头提示必须与后端公式 / 表格百分数展示同口径。"""
-    page = _read(FE_PAGES / "ScreenerPage.tsx")
+    page = _read_bundle(FE_PAGES / "ScreenerPage.tsx", FE_COMPONENTS / "screener")
     slope_tip = re.search(r"slope_ann:\s*'([^']*)'", page)
     assert slope_tip, "ScreenerPage 缺少 slope_ann 表头提示"
     assert "× 242" in slope_tip.group(1), "趋势斜率应按 A_SHARE_YEAR_DAYS=242 年化"
@@ -425,7 +436,7 @@ def test_screener_column_tips_match_metric_units():
 
 
 def test_screener_has_full_columns_and_header_info():
-    page = _read(FE_PAGES / "ScreenerPage.tsx")
+    page = _read_bundle(FE_PAGES / "ScreenerPage.tsx", FE_COMPONENTS / "screener")
     table_tsx = _read(DATA_TABLE_TSX)
     assert "SORT_KEYS" in page and "suspend_ratio" in page, "筛选页缺少 sort 白名单字段"
     assert "tip:" in page and "aria-label=" in table_tsx, "筛选页缺少表头指标解释弹窗"
@@ -440,7 +451,7 @@ def test_input_memory_module_and_url_code_priority():
     assert "finhub.memory.v1" in memory, "输入记忆 key 应带 finhub.memory.v1 前缀"
     assert "localStorage" in memory
     assert "csrf" in memory.lower() and "password" in memory.lower(), "记忆模块应跳过 CSRF / 密码类控件"
-    grid = _read(FE_PAGES / "GridPage.tsx")
+    grid = _read_bundle(FE_PAGES / "GridPage.tsx", FE_COMPONENTS / "grid")
     assert "saveValue" in grid and "useSearchParams" in grid and "safeCode" in grid, "网格页应支持输入记忆与 URL code 优先级"
     for field_id in ("g-code", "g-fee", "g-min-fee", "g-stamp-tax", "g-transfer-fee", "g-lower", "g-upper", "g-stop"):
         assert f'id="{field_id}"' in grid, f"网格表单缺少字段 {field_id}"
@@ -474,7 +485,7 @@ def test_plateau_error_copy_no_baostock_disabled_wording():
 
 def test_screener_table_numeric_alignment():
     table_tsx = _read(DATA_TABLE_TSX)
-    screener_tsx = _read(FE_PAGES / "ScreenerPage.tsx")
+    screener_tsx = _read_bundle(FE_PAGES / "ScreenerPage.tsx", FE_COMPONENTS / "screener")
     assert "font-mono" in table_tsx or "tabular-nums" in _read(CSS), "表格数值列应使用等宽对齐"
     assert "align: 'right'" not in screener_tsx and "align: 'center'" not in screener_tsx, "筛选表格全列应左对齐"
 
@@ -521,7 +532,7 @@ def test_portfolio_backtest_ui_built_assets_and_zero_cdn():
 
 def test_backtest_page_reanchor_controls():
     """Stage B2：单次回测页支持可选移网参数与移网次数/换手成本展示。"""
-    page = _read(FE_PAGES / "BacktestWorkspace.tsx")
+    page = _read_bundle(FE_PAGES / "BacktestWorkspace.tsx", FE_COMPONENTS / "backtest")
 
     # 单次回测使用字面 id；另外两个页签复用带前缀的同一组控件。
     for field_id in ("bt-reanchor-mode", "bt-reanchor-days", "bt-reanchor-cooldown"):

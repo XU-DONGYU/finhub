@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend" / "src"
 PAGE = FRONTEND / "pages" / "BacktestWorkspace.tsx"
+BACKTEST_COMPONENTS = FRONTEND / "components" / "backtest"
 API = FRONTEND / "lib" / "api.ts"
 CSS = FRONTEND / "index.css"
 
@@ -20,12 +21,21 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _read_page_bundle() -> str:
+    parts = [_read(PAGE)]
+    if BACKTEST_COMPONENTS.is_dir():
+        for path in sorted(BACKTEST_COMPONENTS.rglob("*")):
+            if path.is_file() and path.suffix in {".ts", ".tsx"}:
+                parts.append(_read(path))
+    return "\n".join(parts)
+
+
 # ---------------------------------------------------------------------------
 # 涨跌停阈值
 # ---------------------------------------------------------------------------
 
 def test_price_limit_inputs_in_all_three_forms():
-    page = _read(PAGE)
+    page = _read_page_bundle()
     for field_id in ("bt-price-limit", "bt-plateau-price-limit", "bt-opt-price-limit"):
         assert f'id="{field_id}"' in page, f"缺少涨跌停阈值输入框 {field_id}"
         pattern = re.compile(
@@ -46,7 +56,7 @@ def test_price_limit_inputs_in_all_three_forms():
 # ---------------------------------------------------------------------------
 
 def test_report_engine_and_panel_are_wired():
-    page = _read(PAGE)
+    page = _read_page_bundle()
     api_ts = _read(API)
 
     assert re.search(
@@ -89,7 +99,7 @@ def test_report_engine_and_panel_are_wired():
 # ---------------------------------------------------------------------------
 
 def test_tpe_optimize_form_and_result_sections():
-    page = _read(PAGE)
+    page = _read_page_bundle()
     api_ts = _read(API)
 
     assert re.search(
@@ -133,7 +143,7 @@ def test_tpe_optimize_form_and_result_sections():
 # ---------------------------------------------------------------------------
 
 def test_plateau_scan_mode_controls_payload_and_stats():
-    page = _read(PAGE)
+    page = _read_page_bundle()
 
     assert 'id="bt-plateau-sampler"' in page
     assert "穷举（热力图完整）" in page
@@ -191,7 +201,7 @@ def test_plateau_scan_mode_controls_payload_and_stats():
 # ---------------------------------------------------------------------------
 
 def test_report_default_engine_is_builtin_and_heavy_folded():
-    page = _read(PAGE)
+    page = _read_page_bundle()
     assert "report_engine: 'builtin'" in page, "DEFAULTS.report_engine 应改为 builtin"
     assert "engine: DEFAULTS.report_engine" in page
     assert "requested: DEFAULTS.report_engine" in page
@@ -212,7 +222,7 @@ def test_report_default_engine_is_builtin_and_heavy_folded():
 # ---------------------------------------------------------------------------
 
 def test_new_interactions_use_safe_react_and_no_external_urls():
-    page = _read(PAGE)
+    page = _read_page_bundle()
     # 禁止危险动态执行或 HTML 字符串直插
     assert "dangerouslySetInnerHTML" not in page
     assert "eval(" not in page and "new Function(" not in page
@@ -224,7 +234,7 @@ def test_new_interactions_use_safe_react_and_no_external_urls():
 
 
 def test_page_copy_mentions_new_capabilities_without_promising_returns():
-    page = _read(PAGE)
+    page = _read_page_bundle()
     api_ts = _read(API)
     assert "优先读取本地缓存" in page
     assert "按需" in page and "backtest5m/ensure" in page

@@ -1166,7 +1166,12 @@ def test_architecture_acceptance_table_covers_t1_and_suspension():
 
 def test_backtest_js_transfer_fee_label_is_single_side():
     """前端字段标签必须与引擎「单边过户费率」口径一致。"""
-    source = _read(ROOT / "frontend" / "src" / "pages" / "BacktestWorkspace.tsx")
+    parts = [_read(ROOT / "frontend" / "src" / "pages" / "BacktestWorkspace.tsx")]
+    bt_components = ROOT / "frontend" / "src" / "components" / "backtest"
+    for path in sorted(bt_components.rglob("*")):
+        if path.is_file() and path.suffix in {".ts", ".tsx"}:
+            parts.append(_read(path))
+    source = "\n".join(parts)
     assert "单边过户费率" in source
     assert "双边过户费率" not in source
 
