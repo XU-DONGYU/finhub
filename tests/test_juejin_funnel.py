@@ -227,3 +227,152 @@ def test_default_funnel_quotas_are_60_15_30(monkeypatch) -> None:
     assert s.juejin_promote_max_total == 30
     get_settings.cache_clear()
 
+
+def test_worker_recommended_and_delete_sim_snapshot_service(tmp_path) -> None:
+    repos = _seed_repos(tmp_path)
+    repos.juejin.create_or_replace_batch(
+        batch_id="2026-W54",
+        assets=["stock", "etf"],
+        config={},
+        stage1_summary={},
+        candidates=[
+            {"code": "002541", "asset": "stock", "plan": {"lower": 15.0, "upper": 21.0, "step_pct": 0.02}},
+            {"code": "510300", "asset": "etf", "plan": {"lower": 3.8, "upper": 4.2, "step_pct": 0.01}},
+        ],
+    )
+    repos.juejin.upsert_candidate_result(
+        "2026-W54",
+        {"code": "002541", "asset": "stock", "final_score": 21.0, "stage1_rank": 1, "recommended": True},
+    )
+    repos.juejin.upsert_candidate_result(
+        "2026-W54",
+        {"code": "510300", "asset": "etf", "final_score": 25.0, "stage1_rank": 1, "recommended": True},
+    )
+    repos.juejin.complete_batch("2026-W54", status="partial")
+
+    # Invalid asset is filtered to None (returns all valid assets)
+    all_rec = juejin_funnel.get_worker_recommended(repos, asset="invalid", limit=10)
+    assert all_rec["batch_id"] == "2026-W54"
+    assert [it["code"] for it in all_rec["items"]] == ["510300", "002541"]
+
+    etf_only = juejin_funnel.get_worker_recommended(repos, asset="etf", limit=10)
+    assert [it["code"] for it in etf_only["items"]] == ["510300"]
+
+    repos.juejin.upsert_sim_snapshot(
+        {"strategy_key": "etf_slot", "strategy_name": "ETF槽位", "as_of": "2026-12-23 15:10:00", "status": "running"}
+    )
+    assert juejin_funnel.delete_sim_snapshot(repos, "etf_slot") is True
+    assert juejin_funnel.delete_sim_snapshot(repos, "etf_slot") is False
+
+
+def test_sim_snapshots_summary_isolated_and_legacy_compat(tmp_path) -> None:
+    repos = _seed_repos(tmp_path)
+
+    # Empty state
+    empty = juejin_funnel.list_sim_snapshots_with_staleness(repos)
+    assert empty["total"] == 0
+    assert empty["items"] == []
+    assert empty["summary"] == {
+        "total_slots": 0,
+        "running_count": 0,
+        "isolated_count": 0,
+        "total_allocated_cash": None,
+        "total_nav": None,
+        "total_cash": None,
+        "total_market_value": None,
+        "total_daily_pnl": None,
+        "total_realized_pnl": None,
+        "total_fees": None,
+        "total_pnl": None,
+        "total_return_pct": None,
+    }
+
+    # Legacy single-symbol snapshot (no isolated health fields)
+    repos.juejin.upsert_sim_snapshot(
+        {
+            "strategy_key": "legacy_slot",
+            "strategy_name": "旧版仿真",
+            "as_of": "2026-12-23 15:10:00",
+            "status": "running",
+            "nav": 36000.0,
+            "cash": 12000.0,
+            "market_value": 24000.0,
+            "daily_pnl": 150.25,
+            "total_return_pct": 2.86,
+        }
+    )
+    leg = juejin_funnel.list_sim_snapshots_with_staleness(repos)
+    assert leg["total"] == 1
+    assert leg["summary"]["total_slots"] == 1
+    assert leg["summary"]["running_count"] == 1
+    assert leg["summary"]["isolated_count"] == 0
+    assert leg["summary"]["total_allocated_cash"] is None
+    assert leg["summary"]["total_nav"] == 36000.0
+    assert leg["summary"]["total_pnl"] is None
+    assert leg["summary"]["total_return_pct"] is None
+    assert leg["summary"]["total_realized_pnl"] is None
+    assert leg["summary"]["total_fees"] is None
+
+    # Multi-slot isolated subledger math (plus stale slot excluded from running_count)
+    juejin_funnel.delete_sim_snapshot(repos, "legacy_slot")
+    repos.juejin.upsert_sim_snapshot(
+        {
+            "strategy_key": "slot_1",
+            "strategy_name": "槽位1",
+            "as_of": "2026-12-25 15:10:00",
+            "status": "running",
+            "nav": 52000.0,
+            "cash": 20000.0,
+            "market_value": 32000.0,
+            "daily_pnl": 300.5,
+            "total_return_pct": 4.0,
+            "health": {
+                "slot_mode": "isolated_subledger",
+                "allocated_cash": 50000.0,
+                "realized_pnl": 850.25,
+                "total_fees": 18.4,
+            },
+        }
+    )
+    repos.juejin.upsert_sim_snapshot(
+        {
+            "strategy_key": "slot_2",
+            "strategy_name": "槽位2",
+            "as_of": "2026-12-25 15:10:00",
+            "status": "running",
+            "nav": 49500.0,
+            "cash": 19500.0,
+            "market_value": 30000.0,
+            "daily_pnl": -120.25,
+            "total_return_pct": -1.0,
+            "health": {
+                "slot_mode": "isolated_subledger",
+                "allocated_cash": 50000.0,
+                "realized_pnl": True,  # bool ignored safely
+                "total_fees": 12.1,
+            },
+        }
+    )
+    # Mark slot_2 stale directly in DB
+    with repos.juejin.db.write() as conn:
+        conn.execute(
+            "UPDATE juejin_sim_snapshot SET updated_at=? WHERE strategy_key=?",
+            ("2020-01-01T00:00:00+00:00", "slot_2"),
+        )
+
+    res = juejin_funnel.list_sim_snapshots_with_staleness(repos)
+    assert res["total"] == 2
+    s = res["summary"]
+    assert s["total_slots"] == 2
+    assert s["running_count"] == 1
+    assert s["isolated_count"] == 2
+    assert s["total_allocated_cash"] == 100000.0
+    assert s["total_nav"] == 101500.0
+    assert s["total_cash"] == 39500.0
+    assert s["total_market_value"] == 62000.0
+    assert s["total_daily_pnl"] == 180.25
+    assert s["total_realized_pnl"] == 850.25
+    assert s["total_fees"] == 30.5
+    assert s["total_pnl"] == 1500.0
+    assert s["total_return_pct"] == 1.5
+

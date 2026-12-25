@@ -572,3 +572,132 @@ class JuejinRepository:
                 d["health"] = _loads(d.pop("health_json", "{}"), {})
                 out.append(d)
             return out
+
+    def get_latest_recommended_candidates(
+        self,
+        *,
+        batch_id: str | None = None,
+        asset: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        safe_limit = max(1, min(100, int(limit)))
+        with self.db.read() as conn:
+            if batch_id:
+                row = conn.execute(
+                    "SELECT * FROM juejin_batch WHERE batch_id=?", (batch_id,)
+                ).fetchone()
+                if row is None:
+                    return {
+                        "batch_id": batch_id,
+                        "batch_status": None,
+                        "finished_at": None,
+                        "items": [],
+                    }
+            else:
+                row = conn.execute(
+                    """
+                    SELECT b.*
+                    FROM juejin_batch b
+                    WHERE b.status IN ('completed', 'partial')
+                      AND EXISTS (
+                          SELECT 1 FROM juejin_candidate_result r
+                          WHERE r.batch_id = b.batch_id AND r.recommended = 1
+                      )
+                    ORDER BY b.created_at DESC, b.batch_id DESC
+                    LIMIT 1
+                    """
+                ).fetchone()
+                if row is None:
+                    row = conn.execute(
+                        """
+                        SELECT * FROM juejin_batch
+                        ORDER BY created_at DESC, batch_id DESC
+                        LIMIT 1
+                        """
+                    ).fetchone()
+                if row is None:
+                    return {
+                        "batch_id": None,
+                        "batch_status": None,
+                        "finished_at": None,
+                        "items": [],
+                    }
+
+            batch = _decode_batch(row)
+            assert batch is not None
+            bid = batch["batch_id"]
+            cand_map: dict[str, dict[str, Any]] = {
+                str(c.get("code")): c
+                for c in (batch.get("candidates") or [])
+                if isinstance(c, dict) and c.get("code")
+            }
+
+            if asset:
+                res_rows = conn.execute(
+                    """
+                    SELECT code, asset, name, best_strategy, final_score,
+                           mdd_180d_pct, adx_14, stage1_rank,
+                           stage1_return_pct, stage1_annual_pct, stage1_mdd_pct
+                    FROM juejin_candidate_result
+                    WHERE batch_id=? AND recommended=1 AND asset=?
+                    ORDER BY COALESCE(final_score, -1e9) DESC,
+                             stage1_rank IS NULL ASC, stage1_rank ASC, code ASC
+                    LIMIT ?
+                    """,
+                    (bid, asset, safe_limit),
+                ).fetchall()
+            else:
+                res_rows = conn.execute(
+                    """
+                    SELECT code, asset, name, best_strategy, final_score,
+                           mdd_180d_pct, adx_14, stage1_rank,
+                           stage1_return_pct, stage1_annual_pct, stage1_mdd_pct
+                    FROM juejin_candidate_result
+                    WHERE batch_id=? AND recommended=1
+                    ORDER BY COALESCE(final_score, -1e9) DESC,
+                             stage1_rank IS NULL ASC, stage1_rank ASC, code ASC
+                    LIMIT ?
+                    """,
+                    (bid, safe_limit),
+                ).fetchall()
+
+            items: list[dict[str, Any]] = []
+            for r in res_rows:
+                code = str(r["code"])
+                cand = cand_map.get(code) or {}
+                raw_plan = cand.get("plan")
+                plan = dict(raw_plan) if isinstance(raw_plan, dict) else {}
+                items.append(
+                    {
+                        "code": code,
+                        "asset": str(r["asset"]),
+                        "name": r["name"] or code,
+                        "best_strategy": r["best_strategy"],
+                        "final_score": r["final_score"],
+                        "mdd_180d_pct": r["mdd_180d_pct"],
+                        "adx_14": r["adx_14"],
+                        "stage1_rank": r["stage1_rank"],
+                        "stage1_return_pct": r["stage1_return_pct"],
+                        "stage1_annual_pct": r["stage1_annual_pct"],
+                        "stage1_mdd_pct": r["stage1_mdd_pct"],
+                        "plan": plan,
+                    }
+                )
+
+            return {
+                "batch_id": bid,
+                "batch_status": batch["status"],
+                "finished_at": batch.get("finished_at"),
+                "items": items,
+            }
+
+    def delete_sim_snapshot(self, strategy_key: str) -> bool:
+        key = str(strategy_key).strip()[:80]
+        if not key:
+            return False
+        with self.db.write() as conn:
+            cur = conn.execute(
+                "DELETE FROM juejin_sim_snapshot WHERE strategy_key=?",
+                (key,),
+            )
+            return cur.rowcount > 0

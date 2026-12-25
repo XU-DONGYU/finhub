@@ -99,6 +99,20 @@ def worker_next_batch(
     return envelope({"batch": batch})
 
 
+@router.get("/worker/recommended", dependencies=[Depends(require_worker_token)])
+def worker_recommended(
+    batch_id: str | None = Query(None, max_length=32),
+    asset: str | None = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    return envelope(
+        juejin_funnel.get_worker_recommended(
+            repos, batch_id=batch_id, asset=asset, limit=limit
+        )
+    )
+
+
 @router.post("/worker/batches/{batch_id}/claim", dependencies=[Depends(require_worker_token)])
 def worker_claim_batch(
     batch_id: str,
@@ -148,6 +162,17 @@ def worker_submit_sim_snapshot(
 ) -> dict:
     saved = juejin_funnel.upsert_sim_snapshot(repos, req.model_dump())
     return envelope({"snapshot": saved})
+
+
+@router.delete("/worker/sim-snapshot/{strategy_key}", dependencies=[Depends(require_worker_token)])
+def worker_delete_sim_snapshot(
+    strategy_key: str,
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    deleted = juejin_funnel.delete_sim_snapshot(repos, strategy_key)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"未找到仿真槽位 {strategy_key}")
+    return envelope({"strategy_key": strategy_key, "deleted": True})
 
 
 # ---------------------------------------------------------------- 看板只读接口
