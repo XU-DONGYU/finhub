@@ -549,3 +549,47 @@ def test_backtest_page_reanchor_controls():
     for marker in ("bt-reanchor-mode", "移网模式", "移网次数", "移网换手费用", "reanchor_count"):
         assert marker in built, f"src/finhub/web 构建产物缺少移网能力：{marker}"
     assert not any(marker in built for marker in CDN_MARKERS)
+
+
+def test_mobile_theme_toggle_and_color_scheme_sync():
+    """移动端日/夜间模式切换：防强制暗色 (only light)、meta 同步、旧版 WebView 兜底与抽屉三态控件。"""
+    theme_tsx = _read(FE_SRC / "hooks" / "useTheme.tsx")
+    tokens_css = _read(TOKENS_CSS)
+    shell_tsx = _read(APP_SHELL_TSX)
+
+    for marker in (
+        'meta[name="color-scheme"]',
+        "only light",
+        'meta[name="theme-color"]',
+        "root.classList.toggle('light'",
+        "root.classList.toggle('dark'",
+        "addListener",
+        "visibilitychange",
+        "pageshow",
+        "'storage'",
+    ):
+        assert marker in theme_tsx, f"useTheme.tsx 缺少移动端主题同步逻辑：{marker}"
+
+    for marker in (
+        "color-scheme: light dark;",
+        "html.light",
+        "color-scheme: only light;",
+        "html:not(.light)",
+        "html.dark",
+    ):
+        assert marker in tokens_css, f"tokens.css 缺少主题样式规则：{marker}"
+
+    for marker in (
+        'id="theme-toggle"',
+        "touch-manipulation",
+        "外观主题",
+        "跟随系统",
+        "浅色",
+        "深色",
+    ):
+        assert marker in shell_tsx, f"AppShell.tsx 缺少移动端主题切换控件：{marker}"
+
+    built_js = "\n".join(_read(path) for path in sorted(ASSETS_DIR.glob("*.js")))
+    built_css = "\n".join(_read(path) for path in sorted(ASSETS_DIR.glob("*.css")))
+    assert "only light" in built_js and "外观主题" in built_js, "构建产物 JS 未包含最新移动端主题切换逻辑"
+    assert "only light" in built_css, "构建产物 CSS 未包含 only light 防强制暗色规则"

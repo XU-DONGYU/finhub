@@ -13,6 +13,7 @@ import {
   ChevronDown,
   Sun,
   Moon,
+  Monitor,
   Menu,
   X,
 } from 'lucide-react';
@@ -59,7 +60,7 @@ export interface AppShellProps {
 
 export function AppShell({ children }: Readonly<AppShellProps>) {
   const location = useLocation();
-  const { resolvedDark, toggleTheme } = useTheme();
+  const { mode, resolvedDark, setMode, toggleTheme } = useTheme();
   const { service } = useGlobalState();
 
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -116,7 +117,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
 
       {/* Fixed minimalist single-row top navigation bar */}
       <header className="fixed top-0 left-0 right-0 z-40 h-14 border-b border-border bg-surface/95 backdrop-blur-sm">
-        <div className="max-w-[1520px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+        <div className="max-w-[1520px] mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
           {/* Left: Domain wordmark as Home button */}
           <div className="flex items-center gap-2.5 shrink-0">
             <button
@@ -210,7 +211,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
           </nav>
 
           {/* Right: Health dot, ops icon, theme toggle, and primary CTA pill */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <div
               id="header-status"
               role="status"
@@ -240,18 +241,24 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
             </Link>
 
             <button
+              id="theme-toggle"
               type="button"
               onClick={toggleTheme}
+              aria-pressed={resolvedDark}
               aria-label={resolvedDark ? '切换为浅色主题' : '切换为深色主题'}
               title={resolvedDark ? '切换浅色模式' : '切换深色模式'}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
+              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 touch-manipulation cursor-pointer select-none items-center justify-center rounded-full border border-border bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
             >
-              {resolvedDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {resolvedDark ? (
+                <Sun className="h-4 w-4 pointer-events-none" aria-hidden="true" />
+              ) : (
+                <Moon className="h-4 w-4 pointer-events-none" aria-hidden="true" />
+              )}
             </button>
 
             <Link
               to="/grid"
-              className="inline-flex items-center rounded-full bg-ink px-4 py-1.5 text-xs font-semibold text-surface hover:opacity-90 active:translate-y-px transition-all hover:no-underline"
+              className="inline-flex items-center whitespace-nowrap rounded-full bg-ink px-3 sm:px-4 py-1.5 text-xs font-semibold text-surface hover:opacity-90 active:translate-y-px transition-all hover:no-underline"
             >
               开始分析
             </Link>
@@ -328,8 +335,44 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                 })}
               </nav>
             </div>
-            <div className="border-t border-border p-3 text-[11px] text-ink-3 font-mono">
-              {service.text}
+            <div className="border-t border-border">
+              <div className="p-3 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-medium text-ink-3">
+                  <span>外观主题</span>
+                  <span>{resolvedDark ? '当前：深色' : '当前：浅色'}</span>
+                </div>
+                <div role="group" aria-label="外观主题" className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { key: 'system', label: '跟随系统', icon: Monitor },
+                      { key: 'light', label: '浅色', icon: Sun },
+                      { key: 'dark', label: '深色', icon: Moon },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = mode === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setMode(opt.key)}
+                        aria-pressed={active}
+                        className={`flex flex-col items-center justify-center gap-1 rounded-[6px] border px-1.5 py-2 text-[11px] touch-manipulation cursor-pointer select-none transition-colors ${
+                          active
+                            ? 'bg-accent-soft text-accent border-accent/40 font-semibold'
+                            : 'border-border bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink font-medium'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 pointer-events-none" aria-hidden="true" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="border-t border-border px-3 py-2.5 text-[11px] text-ink-3 font-mono">
+                {service.text}
+              </div>
             </div>
           </aside>
         </div>
