@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from finhub.api.routers import backtest as ensure_router
 from finhub.backtest5m import data, router
+from finhub.services import intraday_ensure
 
 # 契约要求 message 中给出可直接复制的补数命令，而不是只提示「检查环境变量」。
 _EXPECTED_ENSURE = (
@@ -60,7 +61,7 @@ class _NoDownloadRepository:
 
 @pytest.fixture()
 def no_download(monkeypatch):
-    monkeypatch.setattr(ensure_router, "IntradayRepository", _NoDownloadRepository)
+    monkeypatch.setattr(intraday_ensure, "IntradayRepository", _NoDownloadRepository)
 
 
 def test_options_empty_cache_returns_empty_codes_without_download(tmp_path, monkeypatch,
