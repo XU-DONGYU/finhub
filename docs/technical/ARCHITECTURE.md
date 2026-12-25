@@ -100,7 +100,13 @@ finhub/
 │  │  ├─ schema.sql        # 全部 DDL（唯一事实来源；作为 package-data 随安装包分发）
 │  │  ├─ connection.py     # 连接、PRAGMA、事务、备份
 │  │  ├─ migrations.py     # schema_version 迁移
-│  │  └─ repositories.py   # Instrument/Bar/Metric/Screen/Track/Ops 仓库
+│  │  ├─ common.py         # 共享常量与序列化/时间工具（JSON_FIELDS/PERCENT_FIELDS/now_iso/dumps/loads/row_to_dict）
+│  │  ├─ market_repo.py    # Instrument/Bar/Metric 行情与指标仓库
+│  │  ├─ screen_repo.py    # Screen 筛选结果与运行账本仓库
+│  │  ├─ track_repo.py     # ETF 申赎、指数权重、重叠与龙虎榜仓库
+│  │  ├─ ops_repo.py       # Ops 运维/任务/锁/通知与 ActiveGrid 仓库
+│  │  ├─ juejin_repo.py    # 掘金漏斗批次、结果、纸面追踪与模拟快照仓库
+│  │  └─ repositories.py   # 门面与兼容重导出（Repos dataclass + 全部仓库类与共享工具）
 │  ├─ parsing/
 │  │  ├─ symbols.py        # 代码规范化、交易所推断、thscode
 │  │  ├─ tencent.py        # 腾讯行情/K线解析
