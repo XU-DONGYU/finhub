@@ -771,6 +771,26 @@ def upsert_sim_snapshot(repos: Repos, payload: dict[str, Any]) -> dict[str, Any]
     return repos.juejin.upsert_sim_snapshot(payload)
 
 
+def delete_sim_snapshot(repos: Repos, strategy_key: str) -> bool:
+    return repos.juejin.delete_sim_snapshot(strategy_key)
+
+
+def get_worker_recommended(
+    repos: Repos,
+    *,
+    batch_id: str | None = None,
+    asset: str | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    asset_filter = asset if asset in ("stock", "etf", "cb") else None
+    bid = batch_id.strip() or None if isinstance(batch_id, str) else None
+    return repos.juejin.get_latest_recommended_candidates(
+        batch_id=bid,
+        asset=asset_filter,
+        limit=limit,
+    )
+
+
 def list_batches(repos: Repos, *, limit: int = 20) -> list[dict[str, Any]]:
     return repos.juejin.list_batches(limit=limit)
 
@@ -871,6 +891,19 @@ def _is_snapshot_stale(updated_at: str | None, *, stale_hours: float = SIM_STALE
         return True
 
 
+def _sum_finite(values: Iterable[Any]) -> float | None:
+    total = 0.0
+    found = False
+    for val in values:
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            continue
+        f = float(val)
+        if math.isfinite(f):
+            total += f
+            found = True
+    return round(total, 2) if found else None
+
+
 def list_sim_snapshots_with_staleness(
     repos: Repos,
     *,
@@ -879,4 +912,36 @@ def list_sim_snapshots_with_staleness(
     items = repos.juejin.list_sim_snapshots()
     for it in items:
         it["stale"] = _is_snapshot_stale(it.get("updated_at"), stale_hours=stale_hours)
-    return {"items": items, "total": len(items)}
+
+    healths = [it.get("health") if isinstance(it.get("health"), dict) else {} for it in items]
+    running_count = sum(1 for it in items if it.get("status") == "running" and not it.get("stale"))
+    isolated_count = sum(1 for h in healths if h.get("slot_mode") == "isolated_subledger")
+    total_allocated_cash = _sum_finite(h.get("allocated_cash") for h in healths)
+    total_nav = _sum_finite(it.get("nav") for it in items)
+    total_cash = _sum_finite(it.get("cash") for it in items)
+    total_market_value = _sum_finite(it.get("market_value") for it in items)
+    total_daily_pnl = _sum_finite(it.get("daily_pnl") for it in items)
+    total_realized_pnl = _sum_finite(h.get("realized_pnl") for h in healths)
+    total_fees = _sum_finite(h.get("total_fees") for h in healths)
+
+    total_pnl: float | None = None
+    total_return_pct: float | None = None
+    if total_allocated_cash is not None and total_allocated_cash > 0 and total_nav is not None:
+        total_pnl = round(total_nav - total_allocated_cash, 2)
+        total_return_pct = round((total_nav / total_allocated_cash - 1.0) * 100.0, 2)
+
+    summary: dict[str, Any] = {
+        "total_slots": len(items),
+        "running_count": running_count,
+        "isolated_count": isolated_count,
+        "total_allocated_cash": total_allocated_cash,
+        "total_nav": total_nav,
+        "total_cash": total_cash,
+        "total_market_value": total_market_value,
+        "total_daily_pnl": total_daily_pnl,
+        "total_realized_pnl": total_realized_pnl,
+        "total_fees": total_fees,
+        "total_pnl": total_pnl,
+        "total_return_pct": total_return_pct,
+    }
+    return {"items": items, "total": len(items), "summary": summary}

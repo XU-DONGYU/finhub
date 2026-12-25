@@ -42,6 +42,12 @@ function fmtNum(v: unknown, digits = 2): string {
   return v.toFixed(digits);
 }
 
+function fmtSignedNum(v: unknown, digits = 2): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
+  const sign = v > 0 ? '+' : '';
+  return `${sign}${v.toFixed(digits)}`;
+}
+
 function pctTone(v: unknown): string {
   if (typeof v !== 'number' || !Number.isFinite(v) || v === 0) return 'text-ink-2';
   return v > 0 ? 'text-up' : 'text-down';
@@ -104,6 +110,8 @@ export function JuejinPage() {
   const best300 = drawerItem?.attribution?.best_300s || {};
   const best1d = drawerItem?.attribution?.best_1d || {};
   const equitySeries: any[] = drawerItem?.equity_series || [];
+  const simItems: any[] = simQ.data?.data?.items || [];
+  const simSummary: Record<string, any> = simQ.data?.data?.summary || {};
 
   const statusMeta = BATCH_STATUS_META[batch?.status || ''] || { label: batch?.status || '—', tone: 'idle' as BadgeTone };
 
@@ -521,78 +529,271 @@ export function JuejinPage() {
         <div className="space-y-4">
           {simQ.isLoading ? (
             <StateLoading mode="cards" text="正在加载本地仿真挂机状态…" />
-          ) : (simQ.data?.data?.items || []).length === 0 ? (
+          ) : simItems.length === 0 ? (
             <StateEmpty
               title="尚未收到本地掘金仿真挂机快照"
               desc="在本机或小主机执行 `python -m worker report-sim`（或安装 `install_worker.ps1` 后工作日 15:10 自动上报）即可在此汇总查看。"
             />
           ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {(simQ.data?.data?.items || []).map((s: any) => (
-                <div key={s.strategy_key} className="rounded-card border border-border bg-surface p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-ink">{s.strategy_name}</h3>
-                      <p className="mt-0.5 font-mono text-[11px] text-ink-3">
-                        主机: {s.worker_host || '—'} · 快照时间: {s.as_of}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {s.stale && <Badge label="心跳陈旧" tone="warn" />}
-                      <Badge
-                        label={s.status === 'running' ? '运行中' : s.status === 'warning' ? '告警' : s.status === 'error' ? '异常' : '空闲'}
-                        tone={s.status === 'running' ? 'good' : s.status === 'warning' ? 'warn' : s.status === 'error' ? 'bad' : 'idle'}
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
-                    <div className="rounded-[8px] bg-surface-2/60 p-2.5">
-                      <div className="text-[11px] text-ink-3">总净值</div>
-                      <div className="mt-0.5 font-mono font-bold text-ink">{fmtNum(s.nav)}</div>
-                    </div>
-                    <div className="rounded-[8px] bg-surface-2/60 p-2.5">
-                      <div className="text-[11px] text-ink-3">累计收益</div>
-                      <div className={`mt-0.5 font-mono font-bold ${pctTone(s.total_return_pct)}`}>
-                        {fmtPct(s.total_return_pct, true)}
-                      </div>
-                    </div>
-                    <div className="rounded-[8px] bg-surface-2/60 p-2.5">
-                      <div className="text-[11px] text-ink-3">当日盈亏</div>
-                      <div className={`mt-0.5 font-mono font-bold ${pctTone(s.daily_pnl)}`}>
-                        {fmtNum(s.daily_pnl)}
-                      </div>
-                    </div>
-                    <div className="rounded-[8px] bg-surface-2/60 p-2.5">
-                      <div className="text-[11px] text-ink-3">可用现金</div>
-                      <div className="mt-0.5 font-mono font-bold text-ink">{fmtNum(s.cash)}</div>
-                    </div>
-                  </div>
-                  {Array.isArray(s.positions) && s.positions.length > 0 && (
-                    <div className="overflow-x-auto rounded-[8px] border border-border">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-surface-2/60 text-ink-3">
-                          <tr>
-                            <th className="px-3 py-1.5">标的</th>
-                            <th className="px-3 py-1.5">角色</th>
-                            <th className="px-3 py-1.5 text-right">总持仓</th>
-                            <th className="px-3 py-1.5 text-right">可用(T+1)</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border/60 font-mono">
-                          {s.positions.map((p: any, idx: number) => (
-                            <tr key={idx}>
-                              <td className="px-3 py-1.5 text-ink">{p.symbol}</td>
-                              <td className="px-3 py-1.5 text-ink-3">{p.role === 'cash_etf' ? '现金管理' : '核心标的'}</td>
-                              <td className="px-3 py-1.5 text-right">{p.volume}</td>
-                              <td className="px-3 py-1.5 text-right">{p.available}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+            <div className="space-y-4">
+              {/* Multi-Symbol Isolated Sim Summary Strip */}
+              <div className="rounded-card border border-border bg-surface p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-ink">多标的独立仿真汇总</div>
+                  {(simSummary.isolated_count ?? 0) > 0 && (
+                    <Badge label="独立子账本 · 互不干扰" tone="info" />
                   )}
                 </div>
-              ))}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                  <div className="rounded-[8px] bg-surface-2/60 p-3">
+                    <div className="text-[11px] text-ink-3">运行槽位</div>
+                    <div className="mt-1 font-mono text-lg font-bold text-ink">
+                      {simSummary.running_count ?? 0} / {simSummary.total_slots ?? simItems.length}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-ink-3">
+                      {(simSummary.isolated_count ?? 0) > 0
+                        ? `隔离 ${simSummary.isolated_count} 槽`
+                        : '传统单账户快照'}
+                    </div>
+                  </div>
+                  <div className="rounded-[8px] bg-surface-2/60 p-3">
+                    <div className="text-[11px] text-ink-3">总分配预算</div>
+                    <div className="mt-1 font-mono text-lg font-bold text-ink">
+                      {fmtNum(simSummary.total_allocated_cash)}
+                    </div>
+                  </div>
+                  <div className="rounded-[8px] bg-surface-2/60 p-3">
+                    <div className="text-[11px] text-ink-3">合计净值</div>
+                    <div className="mt-1 font-mono text-lg font-bold text-ink">
+                      {fmtNum(simSummary.total_nav)}
+                    </div>
+                  </div>
+                  <div className="rounded-[8px] bg-surface-2/60 p-3">
+                    <div className="text-[11px] text-ink-3">合计累计收益 / 盈亏</div>
+                    <div className={`mt-1 font-mono text-lg font-bold ${pctTone(simSummary.total_return_pct ?? simSummary.total_pnl)}`}>
+                      {fmtPct(simSummary.total_return_pct, true)}
+                    </div>
+                    <div className={`mt-0.5 font-mono text-[11px] ${pctTone(simSummary.total_pnl)}`}>
+                      {fmtSignedNum(simSummary.total_pnl)}
+                    </div>
+                  </div>
+                  <div className="rounded-[8px] bg-surface-2/60 p-3">
+                    <div className="text-[11px] text-ink-3">合计当日盈亏</div>
+                    <div className={`mt-1 font-mono text-lg font-bold ${pctTone(simSummary.total_daily_pnl)}`}>
+                      {fmtSignedNum(simSummary.total_daily_pnl)}
+                    </div>
+                    {(typeof simSummary.total_realized_pnl === 'number' || typeof simSummary.total_fees === 'number') && (
+                      <div className="mt-0.5 font-mono text-[10px] text-ink-3">
+                        已实现 {fmtSignedNum(simSummary.total_realized_pnl)} · 费 {fmtNum(simSummary.total_fees)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Multi-Symbol Comparison Table */}
+              {simItems.length >= 2 && (
+                <div className="rounded-card border border-border bg-surface overflow-hidden">
+                  <div className="border-b border-border px-4 py-2.5">
+                    <h3 className="text-xs font-semibold text-ink">多标的独立仿真横向对比表</h3>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-border bg-surface-2/60 text-ink-3">
+                        <tr>
+                          <th className="px-3.5 py-2.5 font-semibold">标的 / 槽位</th>
+                          <th className="px-3 py-2.5 font-semibold">资产类型</th>
+                          <th className="px-3 py-2.5 font-semibold text-right">分配资金</th>
+                          <th className="px-3 py-2.5 font-semibold text-right">独立净值</th>
+                          <th className="px-3 py-2.5 font-semibold text-right">累计收益%</th>
+                          <th className="px-3 py-2.5 font-semibold text-right">当日盈亏</th>
+                          <th className="px-3 py-2.5 font-semibold text-right">已实现盈亏</th>
+                          <th className="px-3 py-2.5 font-semibold text-right">累计费用</th>
+                          <th className="px-3 py-2.5 font-semibold text-right">锚点 / 成交 / 拒单</th>
+                          <th className="px-3 py-2.5 font-semibold">状态</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60 font-mono">
+                        {simItems.map((s: any) => {
+                          const h: Record<string, any> = s.health && typeof s.health === 'object' ? s.health : {};
+                          const assetKey = typeof h.asset === 'string' ? h.asset : '';
+                          const statusLabel =
+                            s.status === 'running' ? '运行中' : s.status === 'warning' ? '告警' : s.status === 'error' ? '异常' : '空闲';
+                          const statusTone: BadgeTone =
+                            s.status === 'running' ? 'good' : s.status === 'warning' ? 'warn' : s.status === 'error' ? 'bad' : 'idle';
+                          const hasAnchorOrCounts =
+                            h.anchor !== undefined || h.fill_count !== undefined || h.reject_count !== undefined;
+                          return (
+                            <tr key={s.strategy_key} className="hover:bg-surface-2/50">
+                              <td className="px-3.5 py-2.5 font-sans">
+                                <div className="font-medium text-ink">{h.symbol || s.strategy_name}</div>
+                                <div className="font-mono text-[10px] text-ink-3">
+                                  {s.strategy_name}{s.strategy_key !== s.strategy_name ? ` (${s.strategy_key})` : ''}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5 font-sans">
+                                {assetKey ? (
+                                  <Badge label={ASSET_LABELS[assetKey] || assetKey} tone="idle" />
+                                ) : (
+                                  <span className="text-ink-3">—</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5 text-right text-ink-2">{fmtNum(h.allocated_cash)}</td>
+                              <td className="px-3 py-2.5 text-right font-semibold text-ink">{fmtNum(s.nav)}</td>
+                              <td className={`px-3 py-2.5 text-right font-semibold ${pctTone(s.total_return_pct)}`}>
+                                {fmtPct(s.total_return_pct, true)}
+                              </td>
+                              <td className={`px-3 py-2.5 text-right ${pctTone(s.daily_pnl)}`}>{fmtSignedNum(s.daily_pnl)}</td>
+                              <td className={`px-3 py-2.5 text-right ${pctTone(h.realized_pnl)}`}>{fmtSignedNum(h.realized_pnl)}</td>
+                              <td className="px-3 py-2.5 text-right text-ink-2">{fmtNum(h.total_fees)}</td>
+                              <td className="px-3 py-2.5 text-right text-ink-2">
+                                {hasAnchorOrCounts
+                                  ? `${fmtNum(h.anchor, 3)} / ${h.fill_count ?? '—'} / ${h.reject_count ?? '—'}`
+                                  : '—'}
+                              </td>
+                              <td className="px-3 py-2.5 font-sans">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge label={statusLabel} tone={statusTone} />
+                                  {s.stale && <Badge label="陈旧" tone="warn" />}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Slot Cards */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {simItems.map((s: any) => {
+                  const h: Record<string, any> = s.health && typeof s.health === 'object' ? s.health : {};
+                  const assetKey = typeof h.asset === 'string' ? h.asset : '';
+                  const isIsolated = h.slot_mode === 'isolated_subledger';
+                  const hasMetaTags = Boolean(h.symbol || assetKey || isIsolated || h.batch_id || h.best_strategy);
+                  const hasIsolatedMetrics =
+                    typeof h.allocated_cash === 'number' ||
+                    typeof h.realized_pnl === 'number' ||
+                    typeof h.total_fees === 'number' ||
+                    typeof h.anchor === 'number' ||
+                    typeof h.fill_count === 'number' ||
+                    typeof h.reject_count === 'number';
+                  return (
+                    <div key={s.strategy_key} className="rounded-card border border-border bg-surface p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold text-ink">{s.strategy_name}</h3>
+                          <p className="mt-0.5 font-mono text-[11px] text-ink-3">
+                            主机: {s.worker_host || '—'} · 快照时间: {s.as_of}
+                          </p>
+                          {hasMetaTags && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              {isIsolated && <Badge label="独立子账本" tone="info" />}
+                              {h.symbol && <Badge label={String(h.symbol)} tone="idle" />}
+                              {assetKey && <Badge label={ASSET_LABELS[assetKey] || assetKey} tone="idle" />}
+                              {h.batch_id && (
+                                <span className="font-mono text-[10px] text-ink-3">批次 {String(h.batch_id)}</span>
+                              )}
+                              {h.best_strategy && (
+                                <span className="font-mono text-[10px] text-ink-3">策略 {String(h.best_strategy)}</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {s.stale && <Badge label="心跳陈旧" tone="warn" />}
+                          <Badge
+                            label={s.status === 'running' ? '运行中' : s.status === 'warning' ? '告警' : s.status === 'error' ? '异常' : '空闲'}
+                            tone={s.status === 'running' ? 'good' : s.status === 'warning' ? 'warn' : s.status === 'error' ? 'bad' : 'idle'}
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+                        <div className="rounded-[8px] bg-surface-2/60 p-2.5">
+                          <div className="text-[11px] text-ink-3">总净值</div>
+                          <div className="mt-0.5 font-mono font-bold text-ink">{fmtNum(s.nav)}</div>
+                        </div>
+                        <div className="rounded-[8px] bg-surface-2/60 p-2.5">
+                          <div className="text-[11px] text-ink-3">累计收益</div>
+                          <div className={`mt-0.5 font-mono font-bold ${pctTone(s.total_return_pct)}`}>
+                            {fmtPct(s.total_return_pct, true)}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] bg-surface-2/60 p-2.5">
+                          <div className="text-[11px] text-ink-3">当日盈亏</div>
+                          <div className={`mt-0.5 font-mono font-bold ${pctTone(s.daily_pnl)}`}>
+                            {fmtSignedNum(s.daily_pnl)}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] bg-surface-2/60 p-2.5">
+                          <div className="text-[11px] text-ink-3">可用现金</div>
+                          <div className="mt-0.5 font-mono font-bold text-ink">{fmtNum(s.cash)}</div>
+                        </div>
+                      </div>
+                      {hasIsolatedMetrics && (
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 rounded-[8px] border border-border/80 bg-surface-2/30 px-3 py-2 text-[11px]">
+                          {typeof h.allocated_cash === 'number' && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-ink-3">分配资金</span>
+                              <span className="font-mono text-ink">{fmtNum(h.allocated_cash)}</span>
+                            </div>
+                          )}
+                          {typeof h.realized_pnl === 'number' && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-ink-3">已实现</span>
+                              <span className={`font-mono ${pctTone(h.realized_pnl)}`}>{fmtSignedNum(h.realized_pnl)}</span>
+                            </div>
+                          )}
+                          {typeof h.total_fees === 'number' && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-ink-3">累计费用</span>
+                              <span className="font-mono text-ink">{fmtNum(h.total_fees)}</span>
+                            </div>
+                          )}
+                          {typeof h.anchor === 'number' && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-ink-3">锚点价</span>
+                              <span className="font-mono text-ink">{fmtNum(h.anchor, 3)}</span>
+                            </div>
+                          )}
+                          {(typeof h.fill_count === 'number' || typeof h.reject_count === 'number') && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-ink-3">成交 / 拒单</span>
+                              <span className="font-mono text-ink">{h.fill_count ?? '—'} / {h.reject_count ?? '—'}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {Array.isArray(s.positions) && s.positions.length > 0 && (
+                        <div className="overflow-x-auto rounded-[8px] border border-border">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-surface-2/60 text-ink-3">
+                              <tr>
+                                <th className="px-3 py-1.5">标的</th>
+                                <th className="px-3 py-1.5">角色</th>
+                                <th className="px-3 py-1.5 text-right">总持仓</th>
+                                <th className="px-3 py-1.5 text-right">可用(T+1)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-border/60 font-mono">
+                              {s.positions.map((p: any, idx: number) => (
+                                <tr key={idx}>
+                                  <td className="px-3 py-1.5 text-ink">{p.symbol}</td>
+                                  <td className="px-3 py-1.5 text-ink-3">{p.role === 'cash_etf' ? '现金管理' : '核心标的'}</td>
+                                  <td className="px-3 py-1.5 text-right">{p.volume}</td>
+                                  <td className="px-3 py-1.5 text-right">{p.available}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
