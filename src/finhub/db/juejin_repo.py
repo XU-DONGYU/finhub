@@ -667,6 +667,8 @@ class JuejinRepository:
                 cand = cand_map.get(code) or {}
                 raw_plan = cand.get("plan")
                 plan = dict(raw_plan) if isinstance(raw_plan, dict) else {}
+                raw_profile = cand.get("profile")
+                profile = dict(raw_profile) if isinstance(raw_profile, dict) else {}
                 items.append(
                     {
                         "code": code,
@@ -681,6 +683,7 @@ class JuejinRepository:
                         "stage1_annual_pct": r["stage1_annual_pct"],
                         "stage1_mdd_pct": r["stage1_mdd_pct"],
                         "plan": plan,
+                        "profile": profile,
                     }
                 )
 

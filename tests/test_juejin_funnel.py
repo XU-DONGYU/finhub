@@ -376,3 +376,167 @@ def test_sim_snapshots_summary_isolated_and_legacy_compat(tmp_path) -> None:
     assert s["total_pnl"] == 1500.0
     assert s["total_return_pct"] == 1.5
 
+
+def test_build_symbol_profile_classifications_and_edge_cases() -> None:
+    # High-vol + strong mean-reverting stock (high_vol checked before low_vol)
+    high_mr = juejin_funnel.build_symbol_profile(
+        {
+            "vol_ann": 16.0,  # would be low_vol alone, overridden by atr_pct >= 3.0
+            "atr_pct": 3.4,
+            "hurst": 0.39,
+            "adf_p": 0.012,
+            "half_life": 5.5,
+            "adx": 18.0,
+            "slope_ann": 3.0,
+            "ch_width": 14.2,
+            "crossings": 9,
+            "avg_amount": 1.2e8,
+            "turnover": 0.035,
+        },
+        {"mdd_180d_pct": 12.0, "adx_14": 29.0},
+        "stock",
+        "002541",
+    )
+    assert high_mr["vol_regime"] == "high_vol"
+    assert high_mr["structure_regime"] == "strong_mean_revert"
+    assert high_mr["t0_capable"] is False
+    assert high_mr["cb_tier"] is None
+    assert high_mr["traits"] == ["高波动", "强均值回归", "T+1"]
+    assert "cb_price" not in high_mr
+    assert high_mr["crossings"] == 9
+    assert high_mr["half_life"] == 5.5
+
+    # Low-vol + trend-drift stock (trend triggered by slope_ann / adx / hurst)
+    low_trend = juejin_funnel.build_symbol_profile(
+        {
+            "vol_ann": 15.2,
+            "atr_pct": 1.4,
+            "hurst": 0.56,
+            "adx": None,  # falls back to aux.adx_14
+            "slope_ann": 15.8,
+        },
+        {"mdd_180d_pct": 9.5, "adx_14": 26.4},
+        "stock",
+        "600036",
+    )
+    assert low_trend["vol_regime"] == "low_vol"
+    assert low_trend["structure_regime"] == "trend_drift"
+    assert low_trend["adx"] == 26.4
+    assert low_trend["t0_capable"] is False
+    assert low_trend["traits"] == ["低波动", "趋势漂移", "T+1"]
+
+    # High mdd_180d_pct alone triggers high_vol even when vol/atr are missing
+    mdd_only = juejin_funnel.build_symbol_profile(
+        {"hurst": 0.48, "adx": 20.0},
+        {"mdd_180d_pct": 24.5},
+        "stock",
+        "300750",
+    )
+    assert mdd_only["vol_regime"] == "high_vol"
+    assert mdd_only["structure_regime"] == "range_bound"
+
+    # T+0 ETF (prefix and explicit code list) vs T+1 ETF
+    etf_prefix = juejin_funnel.build_symbol_profile(
+        {"vol_ann": 14.0, "atr_pct": 1.2, "hurst": 0.48, "adx": 16.0},
+        {"mdd_180d_pct": 6.0},
+        "etf",
+        "513180",
+    )
+    assert etf_prefix["t0_capable"] is True
+    assert etf_prefix["traits"] == ["低波动", "区间震荡", "T+0"]
+
+    etf_explicit = juejin_funnel.build_symbol_profile(
+        {"vol_ann": 22.0, "atr_pct": 2.1, "hurst": 0.50, "adx": 19.0},
+        {"mdd_180d_pct": 10.0},
+        "etf",
+        "159941",
+    )
+    assert etf_explicit["vol_regime"] == "mid_vol"
+    assert etf_explicit["t0_capable"] is True
+    assert etf_explicit["traits"] == ["中波动", "区间震荡", "T+0"]
+
+    etf_t1 = juejin_funnel.build_symbol_profile(
+        {"vol_ann": 17.5, "atr_pct": 1.5, "hurst": 0.50, "adx": 19.0},
+        {"mdd_180d_pct": 8.0},
+        "etf",
+        "510300",
+    )
+    assert etf_t1["t0_capable"] is False
+    assert etf_t1["traits"] == ["低波动", "区间震荡", "T+1"]
+
+    # CB: double_low vs high_price_guard vs balanced
+    cb_dl = juejin_funnel.build_symbol_profile(
+        {
+            "cb_price": 109.5,
+            "double_low": 122.4,
+            "premium_rate": 0.129,
+            "redeem_days": 0,
+            "redeem_need": 15,
+            "ytm": 0.018,
+            "vol_ann": 12.0,
+            "atr_pct": 1.1,
+            "hurst": 0.49,
+            "adx": 14.0,
+        },
+        {"mdd_180d_pct": 4.2},
+        "cb",
+        "113050",
+    )
+    assert cb_dl["t0_capable"] is True
+    assert cb_dl["cb_tier"] == "double_low"
+    assert cb_dl["cb_price"] == 109.5
+    assert cb_dl["double_low"] == 122.4
+    assert cb_dl["redeem_days"] == 0
+    assert cb_dl["redeem_need"] == 15
+    assert "双低债底" in cb_dl["traits"]
+    assert "T+0" in cb_dl["traits"]
+
+    cb_guard_price = juejin_funnel.build_symbol_profile(
+        {"cb_price": 125.0, "double_low": 120.0, "redeem_days": 1, "vol_ann": 24.0},
+        {"mdd_180d_pct": 10.0},
+        "cb",
+        "123100",
+    )
+    assert cb_guard_price["cb_tier"] == "high_price_guard"
+
+    cb_guard_redeem = juejin_funnel.build_symbol_profile(
+        {"cb_price": 112.0, "double_low": 118.0, "redeem_days": 5, "vol_ann": 20.0},
+        {"mdd_180d_pct": 7.0},
+        "cb",
+        "123101",
+    )
+    assert cb_guard_redeem["cb_tier"] == "high_price_guard"
+
+    cb_balanced = juejin_funnel.build_symbol_profile(
+        {"cb_price": 117.5, "double_low": 130.0, "redeem_days": 2, "vol_ann": 20.0},
+        {"mdd_180d_pct": 8.0},
+        "cb",
+        "123102",
+    )
+    assert cb_balanced["cb_tier"] == "balanced"
+
+
+def test_build_weekly_batch_attaches_symbol_profile(tmp_path, monkeypatch) -> None:
+    repos = _seed_repos(tmp_path)
+    monkeypatch.setattr(juejin_funnel.bt5m_data, "load_bars", lambda code, freq: [])
+
+    batch = juejin_funnel.build_weekly_batch(
+        repos,
+        assets=("stock", "etf"),
+        top_n=5,
+        promote_k=2,
+        coarse_days=60,
+        ensure_5m=False,
+        batch_id="2026-W55",
+    )
+    assert len(batch["candidates"]) == 2
+    by_code = {c["code"]: c for c in batch["candidates"]}
+    for code in ("002541", "510300"):
+        prof = by_code[code]["profile"]
+        assert prof["vol_regime"] in ("high_vol", "mid_vol", "low_vol")
+        assert prof["structure_regime"] in ("strong_mean_revert", "trend_drift", "range_bound")
+        assert prof["t0_capable"] is False
+        assert prof["cb_tier"] is None
+        assert isinstance(prof["traits"], list) and len(prof["traits"]) >= 3
+        assert prof["mdd_180d_pct"] == by_code[code]["mdd_180d_pct"]
+
