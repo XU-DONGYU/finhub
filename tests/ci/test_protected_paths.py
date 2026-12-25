@@ -148,10 +148,10 @@ def test_validate_resolution_rejects_protected_path() -> None:
 
 
 def test_read_text_sources_skips_binary_and_path_traversal(tmp_path) -> None:
-    (tmp_path / "ok.txt").write_text("ok\n", encoding="utf-8")
+    (tmp_path / "ok.txt").write_text("ok\n", encoding="utf-8", newline="\n")
     (tmp_path / "bin.dat").write_bytes(b"a\x00b")
     outside = tmp_path.parent / "outside-secret.txt"
-    outside.write_text("secret\n", encoding="utf-8")
+    outside.write_text("secret\n", encoding="utf-8", newline="\n")
     sources = read_text_sources(
         tmp_path,
         ["ok.txt", "bin.dat", "../outside-secret.txt"],

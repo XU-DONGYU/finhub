@@ -370,7 +370,7 @@ finhub/
 写操作安全：
 - nginx 层 `/_kb_check` 登录门禁；应用层再校验 `X-CSRF-Token`（页面渲染时下发）与 `Origin`（覆盖 `/api/v1/ops` 与 `/api/v1/my-grids`）。
 - 只允许 POST/PATCH/DELETE 的运维及实盘网格账本路由；其余只读。
-- 新增 `active_grid` 与 `notify_log` 表、`core/active_grid.py` 纯计算体检内核、`services/active_grid.py` 与 `services/daily_brief.py`（飞书交互卡片推送与按日幂等去重）。
+- 新增 `active_grid` 与 `notify_log` 表、`core/active_grid.py` 纯计算体检内核、`services/active_grid.py` 与 `services/daily_brief.py`（飞书交互卡片推送与按日幂等去重）；其中 `services/active_grid.py` 通过 `metrics_canonical.fraction_to_pct` 将 `metric.atr_pct` 小数比例转换为百分数输出。
 - 参数用 Pydantic 限制范围；代码用白名单正则；SQL 全部参数化。
 
 ## 7. 前端
