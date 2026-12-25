@@ -295,9 +295,8 @@ def migrate_legacy(db: Database, *, screener_db: str, ashare_db: str,
     else:
         out["ashare"] = {"skipped": f"not found: {ashare_db}"}
     if rebuild and out["ashare"] and not out["ashare"].get("skipped"):
-        from .api.deps import Repos
         from .db.repositories import (BarRepository, InstrumentRepository, MetricRepository,
-                                      OpsRepository, ScreenRepository, TrackRepository)
+                                      OpsRepository, Repos, ScreenRepository, TrackRepository)
         from .services import tracking
         repos = Repos(
             instrument=InstrumentRepository(db),

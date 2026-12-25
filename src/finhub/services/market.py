@@ -11,14 +11,15 @@ import os
 import threading
 import time
 
-from ..api.deps import Repos, get_cache, get_registry
 from ..core.market_compare import (
     compute_market_compare,
     empty_market_compare,
     resolve_date_window,
 )
+from ..db.repositories import Repos
 from ..errors import DataUnavailableError, NotFoundError
 from ..parsing.symbols import normalize_code
+from ..runtime import get_cache, get_registry
 from ..sources.base import Bar, Quote
 from .cache import TTLCache
 

@@ -7,10 +7,10 @@ import threading
 import time
 
 from .. import __version__
-from ..api.deps import get_registry
 from ..config import Settings, get_settings
 from ..core import screen_config
 from ..db.repositories import Repos, now_iso
+from ..runtime import get_registry
 from . import market, screening, tracking
 
 

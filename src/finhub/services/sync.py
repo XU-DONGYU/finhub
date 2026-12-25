@@ -6,10 +6,10 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Sequence
 
-from ..api.deps import get_registry
 from ..db.connection import Database
 from ..db.repositories import Repos, now_iso
 from ..errors import SourceRateLimited
+from ..runtime import get_registry
 from . import market as market_service, screening, tracking
 
 log = logging.getLogger(__name__)

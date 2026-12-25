@@ -5,11 +5,11 @@ import datetime as dt
 import logging
 from typing import Any
 
-from ..api.deps import get_registry
 from ..core import etf_flow, main_force, overlap
 from ..db.repositories import Repos, now_iso
 from ..errors import DataUnavailableError, NotFoundError
 from ..parsing.symbols import infer_exchange
+from ..runtime import get_registry
 from ..sources import track_feeds
 
 log = logging.getLogger(__name__)
