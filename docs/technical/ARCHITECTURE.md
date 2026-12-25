@@ -154,7 +154,11 @@ finhub/
 │  │  ├─ regime.py         # 市场环境判定编排与 300s TTL 缓存
 │  │  ├─ analysis.py       # 单票分析用例
 │  │  ├─ screening.py      # 全市场筛选用例
-│  │  ├─ tracking.py       # ETF 申赎 + 龙虎榜 + 重叠发布
+│  │  ├─ tracking_etf.py   # ETF 追踪池/份额净值同步、资金流物化与信号载荷
+│  │  ├─ tracking_overlap.py # 指数成分权重同步、重叠矩阵/两两对比与成分穿透
+│  │  ├─ tracking_dragon.py # 龙虎榜多榜同步、条目规范化与机构/游资席位合并
+│  │  ├─ tracking_main_force.py # 主力驾驶舱聚合、总览、空态契约与四类主力融合
+│  │  ├─ tracking.py       # 门面与兼容重导出（rebuild_all + tracking_* 统一编排与钩子透传）
 │  │  ├─ portfolio.py      # 组合回测编排：ETF 元数据 + bar_daily:qfq + 重叠诊断
 │  │  ├─ sync.py           # 行情/筛选/追踪同步管线
 │  │  ├─ jobs.py           # 后台任务、锁、状态机
