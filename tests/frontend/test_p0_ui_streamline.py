@@ -18,6 +18,15 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _read_bundle(page_path: Path, component_dir: Path) -> str:
+    parts = [_read(page_path)]
+    if component_dir.is_dir():
+        for path in sorted(component_dir.rglob("*")):
+            if path.is_file() and path.suffix in {".ts", ".tsx"}:
+                parts.append(_read(path))
+    return "\n".join(parts)
+
+
 def test_app_shell_streamlined_to_four_primary_tabs_and_keeps_home_animation():
     shell = _read(APP_SHELL_TSX)
     app = _read(APP_TSX)
@@ -39,7 +48,7 @@ def test_app_shell_streamlined_to_four_primary_tabs_and_keeps_home_animation():
 
 
 def test_screener_defaults_to_decision_view_with_actionable_columns():
-    src = _read(SCREENER_PAGE)
+    src = _read_bundle(SCREENER_PAGE, FE_SRC / "components" / "screener")
     assert "useState<ColGroup>('decision')" in src
     for key in ("plan_band", "plan_step", "price_level"):
         assert f"key: '{key}'" in src
@@ -57,7 +66,7 @@ def test_track_page_defaults_to_national_team_with_collapsible_others():
 
 
 def test_grid_page_has_live_order_card_and_preserves_existing_cards():
-    grid = _read(GRID_PAGE)
+    grid = _read_bundle(GRID_PAGE, FE_SRC / "components" / "grid")
     helper = _read(LIVE_ORDER_TS)
 
     assert 'id="grid-live-order-card"' in grid
@@ -79,7 +88,7 @@ def test_built_assets_contain_p0_streamline_markers():
 
 
 def test_p0_active_grid_and_overview_integration():
-    grid = _read(GRID_PAGE)
+    grid = _read_bundle(GRID_PAGE, FE_SRC / "components" / "grid")
     overview = _read(FE_SRC / "pages" / "OverviewPage.tsx")
     panel = _read(FE_SRC / "components" / "MyGridsPanel.tsx")
     modal = _read(FE_SRC / "components" / "ActiveGridModal.tsx")

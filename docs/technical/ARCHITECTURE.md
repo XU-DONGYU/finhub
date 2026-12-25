@@ -438,6 +438,10 @@ finhub/
   `schema.sql` 变更；锚点见 `tests/frontend/test_grid_summary_math.py` 与
   `tests/test_web_assets.py::test_grid_summary_geometric_and_min_fee_guard`。
 - **P0.2 前端信息层级精简与实盘参数卡片**：`AppShell` 桌面主导航收敛为 4 个高频入口（`网格筛选`、`单票网格`、`区间对比`、`国家队资金`），`市场总览` / `ETF 重叠` / `网格百科` 收入「更多」下拉菜单，`数据与任务`（`/ops`）置于右上角状态栏旁图标按钮，左上角 `reversion` 仍直达 `#/` 3D 地形主页；`ScreenerPage` 默认选中 `decision`（「精简决策」）列组，展示 `plan_band`、`plan_step` 与 `price_level` 行动信号（全量列与详情抽屉保留）；`TrackPage` 默认聚焦 `national_team` 并通过 `showOtherForces` 按需展开其余主力与龙虎榜；`GridPage` 顶部新增 `#grid-live-order-card`（`frontend/src/lib/liveOrderCard.ts` 提供券商参数/TSV 挂单表复制与逐档展开），原有表单、诊断与总结卡片保持不变；测试锚点见 `tests/frontend/test_p0_ui_streamline.py`。
+- **页面组件模块化拆分（Issue #209）**：三大超长页面按职责拆分为单向依赖子组件目录（`pages -> components / hooks / lib / data`，`components -> hooks / lib`，严禁 `components -> pages` 反向导入）：
+  - `frontend/src/components/backtest/`：`constants.ts`、`helpers.ts`、`KvList.tsx`、`BacktestSinglePanel.tsx`、`BacktestPlateauPanel.tsx`、`BacktestOptimizePanel.tsx`（由 `BacktestWorkspace.tsx` 编排）；
+  - `frontend/src/components/grid/`：`constants.ts`、`GridLiveOrderSection.tsx`、`GridParamForm.tsx`、`GridDiagnosticsSection.tsx`、`GridSummarySection.tsx`（由 `GridPage.tsx` 编排）；
+  - `frontend/src/components/screener/`：`constants.ts`、`ScreenerTableSection.tsx`、`ScreenerDetailDrawer.tsx`（由 `ScreenerPage.tsx` 编排）。
 
 ## 8. 部署
 
