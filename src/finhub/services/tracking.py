@@ -53,7 +53,7 @@ def _ensure_tracked_etfs(repos: Repos) -> list[dict]:
     tracked = [row for row in repos.track.etf_universe() if row.get("group_id")]
     if tracked:
         return tracked
-    from ..migration import ETF_META
+    from ..core.etf_meta import ETF_META
 
     for code, (name, manager, group, exchange) in ETF_META.items():
         iid = repos.track.ensure_instrument("etf", code, name, exchange)
