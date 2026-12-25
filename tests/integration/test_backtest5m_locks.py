@@ -10,8 +10,8 @@ import threading
 from fastapi.testclient import TestClient
 
 from finhub.api.app import create_app
-from finhub.api.routers import backtest as ensure_router
 from finhub.backtest5m import router as backtest5m_router
+from finhub.services import intraday_ensure
 
 
 def _hold_lock(lock: threading.Lock, started: threading.Event, release: threading.Event) -> None:
@@ -36,11 +36,11 @@ def _run_while_locked(lock: threading.Lock, request):
 
 
 def test_ensure_mutex_returns_409_with_chinese_message(monkeypatch):
-    monkeypatch.setattr(ensure_router, "_ENSURE_WAIT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(intraday_ensure, "_ENSURE_WAIT_TIMEOUT_S", 0.05)
     client = TestClient(create_app())
 
     response = _run_while_locked(
-        ensure_router._ENSURE_LOCK,
+        intraday_ensure._ENSURE_LOCK,
         lambda: client.post("/api/v1/backtest5m/ensure", json={"code": "600000"}),
     )
 

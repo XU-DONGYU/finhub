@@ -4,6 +4,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
+from fastapi import Request
+
 
 def envelope(data: Any, *, as_of: str | None = None, source: str | None = None,
              generated_at: str | None = None) -> dict:
@@ -26,3 +28,8 @@ def paginate(total: int, page: int, page_size: int) -> dict:
         "total": total,
         "total_pages": (total + page_size - 1) // page_size if page_size else 0,
     }
+
+
+def client_host(request: Request) -> str:
+    forwarded = request.headers.get("X-Real-IP")
+    return forwarded or (request.client.host if request.client else "unknown")

@@ -19,16 +19,17 @@ from finhub.api.routers import backtest as backtest_api
 from finhub.backtest5m import router as backtest5m_router
 from finhub.backtest5m import service
 from finhub.errors import ConflictError
+from finhub.services import intraday_ensure
 from finhub.sources.intraday import NoDataError
 from finhub.utils.retry import post_with_backoff
 
 
 @pytest.fixture(autouse=True)
 def _reset_ensure_coordinator():
-    backtest_api._COORDINATOR.reset_for_tests()
+    intraday_ensure._COORDINATOR.reset_for_tests()
     service.clear_result_cache()
     yield
-    backtest_api._COORDINATOR.reset_for_tests()
+    intraday_ensure._COORDINATOR.reset_for_tests()
     service.clear_result_cache()
 
 
@@ -77,13 +78,13 @@ def test_4_to_8_parallel_runs_with_backoff():
 
 def test_ensure_lock_rejects_with_conflict_on_timeout(monkeypatch):
     """底层 _ENSURE_LOCK 被外部占用且等待超时时，返回 409 ConflictError。"""
-    monkeypatch.setattr(backtest_api, "_ENSURE_WAIT_TIMEOUT_S", 0.05)
-    assert backtest_api._ENSURE_LOCK.acquire(blocking=False)
+    monkeypatch.setattr(intraday_ensure, "_ENSURE_WAIT_TIMEOUT_S", 0.05)
+    assert intraday_ensure._ENSURE_LOCK.acquire(blocking=False)
     try:
         with pytest.raises(ConflictError) as exc:
             backtest_api.ensure(backtest_api.EnsureRequest(code="600000"))
     finally:
-        backtest_api._ENSURE_LOCK.release()
+        intraday_ensure._ENSURE_LOCK.release()
 
     assert exc.value.status_code == 409
     assert "已有回测数据补数任务在运行" in str(exc.value)
@@ -148,7 +149,7 @@ def test_ensure_endpoint_coalesces_same_code_singleflight(monkeypatch):
                 return [{"trading_day": "2026-12-01"} for _ in range(2000)]
             return [{"trading_day": "2026-12-01"} for _ in range(30)]
 
-    monkeypatch.setattr(backtest_api, "IntradayRepository", _BlockingRepository)
+    monkeypatch.setattr(intraday_ensure, "IntradayRepository", _BlockingRepository)
     app = create_app()
 
     def call_ensure():
@@ -200,9 +201,9 @@ def test_ensure_endpoint_queues_different_codes_and_returns_409_on_timeout(monke
                 return [{"trading_day": "2026-12-01"} for _ in range(2000)]
             return [{"trading_day": "2026-12-01"} for _ in range(30)]
 
-    monkeypatch.setattr(backtest_api, "IntradayRepository", _SlowRepo)
-    monkeypatch.setattr(backtest_api, "_ENSURE_WAIT_TIMEOUT_S", 0.12)
-    monkeypatch.setattr(backtest_api, "_ENSURE_MAX_WAITERS", 1)
+    monkeypatch.setattr(intraday_ensure, "IntradayRepository", _SlowRepo)
+    monkeypatch.setattr(intraday_ensure, "_ENSURE_WAIT_TIMEOUT_S", 0.12)
+    monkeypatch.setattr(intraday_ensure, "_ENSURE_MAX_WAITERS", 1)
     app = create_app()
 
     def call(code: str):
@@ -225,7 +226,7 @@ def test_ensure_endpoint_queues_different_codes_and_returns_409_on_timeout(monke
     # 2) 及时释放时异标的排队顺序成功
     _SlowRepo.entered.clear()
     _SlowRepo.release.clear()
-    monkeypatch.setattr(backtest_api, "_ENSURE_WAIT_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(intraday_ensure, "_ENSURE_WAIT_TIMEOUT_S", 5.0)
     with ThreadPoolExecutor(max_workers=2) as pool:
         f1 = pool.submit(call, "600000")
         assert _SlowRepo.entered.wait(10)
@@ -258,7 +259,7 @@ def test_ensure_incremental_cooldown_and_fail_open(monkeypatch):
             type(self).fetch_calls += 1
             raise NoDataError("模拟外网/BaoStock 不可达")
 
-    monkeypatch.setattr(backtest_api, "IntradayRepository", _FailingTailRepo)
+    monkeypatch.setattr(intraday_ensure, "IntradayRepository", _FailingTailRepo)
     app = create_app()
     with TestClient(app) as client:
         first = client.post(

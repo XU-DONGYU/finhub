@@ -291,7 +291,10 @@ def test_screener_empty_state_distinguishes_never_screened():
     assert "has_run === true" in page
     assert "这不等于「市场上没有合格标的」" in page
     router = _read(ROOT / "src" / "finhub" / "api" / "routers" / "screener.py")
-    assert "screening.screen_has_run(repos)" in router
+    assert "screening.assets_overview(repos)" in router
+    assert "screening.list_items_payload(" in router
+    service = _read(ROOT / "src" / "finhub" / "services" / "screening.py")
+    assert service.count("screen_has_run(repos)") >= 2
 
 
 def test_backtest_page_price_limit_report_and_tpe():

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..sources.base import Bar, Quote
+from ..models import Bar, Quote
 
 # ``v_sh600000="..."``，兼容 ``v_pv_none_match="1"`` 一类占位行；一行可能有多个。
 _LINE_RE = re.compile(r'v_([A-Za-z0-9._-]+)\s*=\s*"([^"]*)"')

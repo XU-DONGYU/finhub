@@ -338,6 +338,11 @@ def format_national_alert_markdown(alert: dict[str, Any], *, hub_url: str | None
     return "\n".join(lines)
 
 
+def has_daily_notify_sent(repos: Repos, trade_date: str) -> bool:
+    """检查指定交易日的盘后决策简报是否已推送。"""
+    return repos.ops.has_notify_sent("daily", trade_date)
+
+
 def dispatch_daily_brief(
     repos: Repos,
     *,

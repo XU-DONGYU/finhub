@@ -43,10 +43,10 @@ class _FakeIntradayRepository:
 
 
 def test_ensure_response_uses_bars_5m_and_bars_daily(monkeypatch, client):
-    from finhub.api.routers import backtest as backtest_router
+    from finhub.services import intraday_ensure
 
     monkeypatch.setattr(
-        backtest_router,
+        intraday_ensure,
         "IntradayRepository",
         lambda: _FakeIntradayRepository(bars_5m=2000, bars_daily=2650),
     )
@@ -66,10 +66,10 @@ def test_ensure_response_uses_bars_5m_and_bars_daily(monkeypatch, client):
 
 
 def test_ensure_insufficient_5m_bars_returns_503(monkeypatch, client):
-    from finhub.api.routers import backtest as backtest_router
+    from finhub.services import intraday_ensure
 
     monkeypatch.setattr(
-        backtest_router,
+        intraday_ensure,
         "IntradayRepository",
         lambda: _FakeIntradayRepository(bars_5m=1488),
     )
@@ -83,19 +83,19 @@ def test_ensure_insufficient_5m_bars_returns_503(monkeypatch, client):
 
 
 def test_ensure_concurrent_request_returns_409_on_timeout(monkeypatch, client):
-    from finhub.api.routers import backtest as backtest_router
+    from finhub.services import intraday_ensure
 
-    monkeypatch.setattr(backtest_router, "_ENSURE_WAIT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(intraday_ensure, "_ENSURE_WAIT_TIMEOUT_S", 0.05)
     monkeypatch.setattr(
-        backtest_router,
+        intraday_ensure,
         "IntradayRepository",
         lambda: _FakeIntradayRepository(),
     )
-    assert backtest_router._ENSURE_LOCK.acquire(blocking=False)
+    assert intraday_ensure._ENSURE_LOCK.acquire(blocking=False)
     try:
         response = client.post("/api/v1/backtest5m/ensure", json={"code": "600000"})
     finally:
-        backtest_router._ENSURE_LOCK.release()
+        intraday_ensure._ENSURE_LOCK.release()
 
     assert response.status_code == 409
     assert response.headers.get("Retry-After") == "5"

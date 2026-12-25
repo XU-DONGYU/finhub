@@ -10,7 +10,7 @@ import datetime as dt
 from typing import Any, Mapping
 
 from ..errors import DataUnavailableError, SourceError, SourceRateLimited, ValidationError
-from ..sources.base import Bar, InstrumentInfo, Quote
+from ..models import Bar, InstrumentInfo, Quote
 
 TZ8 = dt.timezone(dt.timedelta(hours=8))
 

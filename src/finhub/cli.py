@@ -6,10 +6,10 @@ import json
 import sys
 import traceback
 
-from .api.deps import get_db, get_repos
 from .config import ensure_bind_allowed, get_settings
 from .errors import FinHubError
 from .logging import configure_logging
+from .runtime import get_db, get_repos
 from .services import jobs as job_service
 from .services import ops as ops_service, screening, sync, tracking
 

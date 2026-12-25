@@ -5,11 +5,11 @@ import datetime as dt
 import logging
 from typing import Any
 
-from ..api.deps import get_registry
 from ..core import etf_flow, main_force, overlap
 from ..db.repositories import Repos, now_iso
 from ..errors import DataUnavailableError, NotFoundError
 from ..parsing.symbols import infer_exchange
+from ..runtime import get_registry
 from ..sources import track_feeds
 
 log = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ def _ensure_tracked_etfs(repos: Repos) -> list[dict]:
     tracked = [row for row in repos.track.etf_universe() if row.get("group_id")]
     if tracked:
         return tracked
-    from ..migration import ETF_META
+    from ..core.etf_meta import ETF_META
 
     for code, (name, manager, group, exchange) in ETF_META.items():
         iid = repos.track.ensure_instrument("etf", code, name, exchange)

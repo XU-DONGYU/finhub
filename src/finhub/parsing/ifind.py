@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..errors import SourceError
-from ..sources.base import Bar, Quote
+from ..models import Bar, Quote
 
 TOKEN_ERROR_CODES = frozenset({-1300, -1301, -1003, -1005, -4100})
 

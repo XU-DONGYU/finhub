@@ -99,10 +99,10 @@ def sweep(code: str, *, repos: Repos, capital: float = 100_000, fee_pct: float =
           stop_losses: list[float] | None = None,
           init_positions: list[float] | None = None,
           metric: str = "plateau_score") -> dict:
+    asset, norm_code = _resolve_asset_and_code(code, repos)
     gap_scales = gap_scales or [0.8, 0.9, 1.0, 1.1, 1.2]
     stop_losses = stop_losses or [0.0, 3.0, 5.0, 8.0]
     init_positions = init_positions or [0.0]
-    asset, norm_code = _resolve_asset_and_code(code, repos)
     quote = market.fetch_quote(norm_code, asset, repos)
     # 与单票分析相同：优先使用落库 qfq，避免扫描时反复覆盖历史 qfq。
     bars, _bars_source = _analysis_bars(norm_code, [], repos, history_days, asset=asset)

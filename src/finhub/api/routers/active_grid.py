@@ -3,12 +3,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from ...db.repositories import Repos
 from ...services import active_grid as ag_service
-from ..deps import get_repos
-from ..helpers import envelope
+from ...services import ops as ops_service
+from ..deps import Repos, get_repos
+from ..helpers import client_host, envelope
 from ..schemas import ActiveGridCreateRequest, ActiveGridUpdateRequest
-from .ops import client_host
 
 router = APIRouter(tags=["my-grids"])
 
@@ -29,7 +28,7 @@ def create_my_grid(
     repos: Repos = Depends(get_repos),
 ) -> dict:
     item = ag_service.create_grid(repos, req.model_dump())
-    repos.ops.audit(client_host(request), "my_grid.create", {"id": item["id"], "code": item["code"]})
+    ops_service.record_audit(repos, client_host(request), "my_grid.create", {"id": item["id"], "code": item["code"]})
     return envelope({"item": item}, as_of=item.get("as_of"))
 
 
@@ -42,7 +41,7 @@ def update_my_grid(
 ) -> dict:
     patch = req.model_dump(exclude_unset=True)
     item = ag_service.update_grid(repos, grid_id, patch)
-    repos.ops.audit(client_host(request), "my_grid.update", {"id": grid_id, "fields": sorted(patch.keys())})
+    ops_service.record_audit(repos, client_host(request), "my_grid.update", {"id": grid_id, "fields": sorted(patch.keys())})
     return envelope({"item": item}, as_of=item.get("as_of"))
 
 
@@ -53,5 +52,5 @@ def delete_my_grid(
     repos: Repos = Depends(get_repos),
 ) -> dict:
     res = ag_service.delete_grid(repos, grid_id)
-    repos.ops.audit(client_host(request), "my_grid.delete", {"id": grid_id})
+    ops_service.record_audit(repos, client_host(request), "my_grid.delete", {"id": grid_id})
     return envelope(res)

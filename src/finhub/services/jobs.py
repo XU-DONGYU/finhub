@@ -65,6 +65,34 @@ def cleanup_stale_running_jobs(repos: Repos, max_age_minutes: int = STALE_JOB_MI
     return cleaned
 
 
+def list_jobs(repos: Repos, limit: int = 20) -> list[dict]:
+    """清理超时任务并返回最近的任务列表。"""
+    cleanup_stale_running_jobs(repos)
+    return repos.ops.jobs(max(1, min(limit, 100)))
+
+
+def check_job_rate_limit(repos: Repos, settings: Settings) -> None:
+    """校验手动触发任务的最小冷却间隔。"""
+    recent = repos.ops.jobs(5)
+    if recent:
+        try:
+            last = dt.datetime.fromisoformat(recent[0]["started_at"])
+            age = (dt.datetime.now(last.tzinfo) - last).total_seconds()
+            if age < settings.job_rate_limit_seconds:
+                raise ConflictError(
+                    f"任务触发过于频繁，请 {int(settings.job_rate_limit_seconds - age)} 秒后再试"
+                )
+        except (ValueError, TypeError):
+            pass
+
+
+def check_backup_not_running(repos: Repos) -> None:
+    """防止重复提交已在排队或运行中的备份任务。"""
+    recent = repos.ops.jobs(3)
+    if recent and recent[0]["job"] == "backup" and recent[0]["status"] in ("queued", "running"):
+        raise ConflictError("备份任务已在运行")
+
+
 def force_reset_job(job_id: int, *, repos: Repos) -> dict:
     """手动强制重置卡死的 running/queued 任务并释放锁。"""
     jobs = repos.ops.jobs(100)

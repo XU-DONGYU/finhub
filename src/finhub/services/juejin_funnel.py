@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from ..backtest5m import data as bt5m_data
@@ -32,6 +32,7 @@ TIER1_MIN_5M_BARS = 2400
 TIER2_MIN_5M_BARS = 1000
 DAILY_FALLBACK_MIN_CONTEXT = 20
 BENCHMARK_CODE = "000300"
+SIM_STALE_HOURS = 36.0
 
 
 def current_batch_id(today: date | None = None) -> str:
@@ -713,3 +714,169 @@ def send_juejin_weekly_notify(
         template="blue",
         hub_url=hub_url,
     )
+
+
+# ---------------------------------------------------------------- Worker & dashboard operations
+
+
+def get_next_pending_batch(repos: Repos, *, batch_id: str | None = None) -> dict[str, Any] | None:
+    return repos.juejin.get_next_pending_batch(batch_id=batch_id)
+
+
+def claim_batch(repos: Repos, batch_id: str, worker_host: str) -> dict[str, Any] | None:
+    return repos.juejin.claim_batch(batch_id, worker_host)
+
+
+def submit_candidate_result(
+    repos: Repos,
+    batch_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    batch = repos.juejin.get_batch(batch_id)
+    if not batch:
+        return None
+    return repos.juejin.upsert_candidate_result(batch_id, payload)
+
+
+def complete_batch(
+    repos: Repos,
+    batch_id: str,
+    *,
+    status: str = "completed",
+    error: str | None = None,
+    send_notify: bool = True,
+) -> dict[str, Any] | None:
+    batch = repos.juejin.complete_batch(batch_id, status=status, error=error)
+    if not batch:
+        return None
+
+    paper_stats: dict[str, Any] | None = None
+    try:
+        paper_stats = refresh_paper_track(repos)
+    except Exception as exc:  # noqa: BLE001 - 复盘异常不阻断批次完成
+        log.warning("refresh_paper_track failed after batch %s: %s", batch_id, exc)
+
+    notify_res: dict[str, Any] | None = None
+    if send_notify:
+        try:
+            notify_res = send_juejin_weekly_notify(repos, batch_id)
+        except Exception as exc:  # noqa: BLE001 - 推送失败不阻断落库
+            log.warning("juejin notify failed for batch %s: %s", batch_id, exc)
+            notify_res = {"ok": False, "error": str(exc)}
+
+    return {"batch": batch, "paper_track": paper_stats, "notify": notify_res}
+
+
+def upsert_sim_snapshot(repos: Repos, payload: dict[str, Any]) -> dict[str, Any]:
+    return repos.juejin.upsert_sim_snapshot(payload)
+
+
+def list_batches(repos: Repos, *, limit: int = 20) -> list[dict[str, Any]]:
+    return repos.juejin.list_batches(limit=limit)
+
+
+def get_batch_detail(
+    repos: Repos,
+    batch_id: str,
+    *,
+    asset: str | None = None,
+) -> dict[str, Any] | None:
+    batch = repos.juejin.get_batch(batch_id)
+    if not batch:
+        return None
+
+    asset_filter = asset if asset in ("stock", "etf", "cb") else None
+    results = repos.juejin.list_candidate_results(batch_id, asset=asset_filter, include_series=False)
+    streaks = repos.juejin.recent_recommendation_streaks(batch_id, window_batches=4)
+    for r in results:
+        r["streak_4w"] = streaks.get(r["code"], 0)
+
+    s1 = batch.get("stage1_summary") or {}
+    recommended = [r for r in results if r.get("recommended")]
+    adj_returns = []
+    for r in recommended:
+        best = (r.get("attribution") or {}).get("best_300s") or {}
+        val = best.get("adjusted_total_return_pct")
+        if isinstance(val, (int, float)):
+            adj_returns.append(float(val))
+
+    calibration_pairs = []
+    for r in results:
+        best = (r.get("attribution") or {}).get("best_300s") or {}
+        s2_ret = best.get("adjusted_total_return_pct")
+        s1_ret = r.get("stage1_return_pct")
+        if isinstance(s1_ret, (int, float)) and isinstance(s2_ret, (int, float)):
+            calibration_pairs.append(
+                {
+                    "code": r["code"],
+                    "name": r.get("name"),
+                    "asset": r["asset"],
+                    "stage1_return_pct": s1_ret,
+                    "stage2_return_pct": s2_ret,
+                    "diff_pct": round(float(s2_ret) - float(s1_ret), 2),
+                }
+            )
+
+    funnel_stats = {
+        "screened_count": int(s1.get("screened_count") or 0),
+        "evaluated_count": int(s1.get("evaluated_count") or 0),
+        "promoted_count": len(batch.get("candidates") or []),
+        "completed_count": len(results),
+        "recommended_count": len(recommended),
+        "avg_recommended_return_pct": (
+            round(sum(adj_returns) / len(adj_returns), 2) if adj_returns else None
+        ),
+        "granularity_counts": s1.get("granularity_counts") or {},
+    }
+    return {
+        "batch": batch,
+        "results": results,
+        "funnel_stats": funnel_stats,
+        "calibration": calibration_pairs,
+    }
+
+
+def get_candidate_detail(repos: Repos, batch_id: str, code: str) -> dict[str, Any] | None:
+    item = repos.juejin.get_candidate_result(batch_id, code)
+    if not item:
+        return None
+    streaks = repos.juejin.recent_recommendation_streaks(batch_id, window_batches=4)
+    item["streak_4w"] = streaks.get(item["code"], 0)
+    return item
+
+
+def get_paper_track(
+    repos: Repos,
+    *,
+    horizon_weeks: int | None = None,
+    limit: int = 120,
+) -> dict[str, Any]:
+    hw = horizon_weeks if horizon_weeks in (1, 4, 12) else None
+    summary = repos.juejin.paper_track_summary()
+    items = repos.juejin.list_paper_track(horizon_weeks=hw, limit=limit)
+    return {"summary": summary, "items": items}
+
+
+def _is_snapshot_stale(updated_at: str | None, *, stale_hours: float = SIM_STALE_HOURS) -> bool:
+    if not updated_at:
+        return True
+    try:
+        raw = str(updated_at).replace("Z", "+00:00")
+        dt_val = datetime.fromisoformat(raw)
+        if dt_val.tzinfo is None:
+            dt_val = dt_val.replace(tzinfo=timezone.utc)
+        age_hours = (datetime.now(timezone.utc) - dt_val.astimezone(timezone.utc)).total_seconds() / 3600.0
+        return age_hours > stale_hours
+    except ValueError:
+        return True
+
+
+def list_sim_snapshots_with_staleness(
+    repos: Repos,
+    *,
+    stale_hours: float = SIM_STALE_HOURS,
+) -> dict[str, Any]:
+    items = repos.juejin.list_sim_snapshots()
+    for it in items:
+        it["stale"] = _is_snapshot_stale(it.get("updated_at"), stale_hours=stale_hours)
+    return {"items": items, "total": len(items)}
