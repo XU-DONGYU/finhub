@@ -28,6 +28,22 @@ from . import notify
 log = logging.getLogger(__name__)
 
 DEFAULT_FUNNEL_ASSETS: tuple[str, ...] = ("stock", "etf", "cb")
+T0_ETF_PREFIXES: tuple[str, ...] = ("511", "513", "518")
+T0_ETF_CODES: frozenset[str] = frozenset(
+    {
+        "159920",
+        "159934",
+        "159937",
+        "159941",
+        "159605",
+        "159607",
+        "159612",
+        "159632",
+        "159655",
+        "159740",
+        "159792",
+    }
+)
 TIER1_MIN_5M_BARS = 2400
 TIER2_MIN_5M_BARS = 1000
 DAILY_FALLBACK_MIN_CONTEXT = 20
@@ -42,13 +58,151 @@ def current_batch_id(today: date | None = None) -> str:
 
 
 def _safe_float(val: Any, default: float | None = None) -> float | None:
-    if val is None:
+    if val is None or isinstance(val, bool):
         return default
     try:
         num = float(val)
     except (TypeError, ValueError):
         return default
     return num if math.isfinite(num) else default
+
+
+def _safe_int(val: Any) -> int | None:
+    num = _safe_float(val)
+    return int(round(num)) if num is not None else None
+
+
+def _round_opt(val: float | None, digits: int) -> float | None:
+    return round(val, digits) if val is not None else None
+
+
+def build_symbol_profile(
+    item: dict[str, Any],
+    aux: dict[str, Any],
+    asset: str,
+    code: str,
+) -> dict[str, Any]:
+    """Build a deterministic per-symbol profile from screened metrics and 180d aux stats."""
+    norm_asset = str(asset or "").strip().lower()
+    clean_code = str(code or "").strip()
+
+    vol_ann = _safe_float(item.get("vol_ann"))
+    atr_pct = _safe_float(item.get("atr_pct"))
+    hurst = _safe_float(item.get("hurst"))
+    adf_p = _safe_float(item.get("adf_p"))
+    half_life = _safe_float(item.get("half_life"))
+    adx = _safe_float(item.get("adx"))
+    if adx is None:
+        adx = _safe_float(aux.get("adx_14"))
+    slope_ann = _safe_float(item.get("slope_ann"))
+    ch_width = _safe_float(item.get("ch_width"))
+    crossings = _safe_int(item.get("crossings"))
+    avg_amount = _safe_float(item.get("avg_amount"))
+    turnover = _safe_float(item.get("turnover"))
+    mdd_180d_pct = _safe_float(aux.get("mdd_180d_pct"))
+
+    cb_price: float | None = None
+    double_low: float | None = None
+    premium_rate: float | None = None
+    redeem_days: int | None = None
+    redeem_need: int | None = None
+    ytm: float | None = None
+    if norm_asset == "cb":
+        cb_price = _safe_float(item.get("cb_price"))
+        if cb_price is None:
+            cb_price = _safe_float(item.get("close"))
+        double_low = _safe_float(item.get("double_low"))
+        premium_rate = _safe_float(item.get("premium_rate"))
+        redeem_days = _safe_int(item.get("redeem_days"))
+        redeem_need = _safe_int(item.get("redeem_need"))
+        ytm = _safe_float(item.get("ytm"))
+
+    if (
+        (atr_pct is not None and atr_pct >= 3.0)
+        or (vol_ann is not None and vol_ann >= 35.0)
+        or (mdd_180d_pct is not None and mdd_180d_pct >= 22.0)
+    ):
+        vol_regime = "high_vol"
+    elif (atr_pct is not None and atr_pct <= 1.6) or (vol_ann is not None and vol_ann <= 18.0):
+        vol_regime = "low_vol"
+    else:
+        vol_regime = "mid_vol"
+
+    if hurst is not None and hurst < 0.45 and (adx is None or adx < 22.0):
+        structure_regime = "strong_mean_revert"
+    elif (
+        (adx is not None and adx >= 24.0)
+        or (slope_ann is not None and abs(slope_ann) >= 12.0)
+        or (hurst is not None and hurst >= 0.54)
+    ):
+        structure_regime = "trend_drift"
+    else:
+        structure_regime = "range_bound"
+
+    t0_capable = norm_asset == "cb" or (
+        norm_asset == "etf"
+        and (clean_code.startswith(T0_ETF_PREFIXES) or clean_code in T0_ETF_CODES)
+    )
+
+    cb_tier: str | None = None
+    if norm_asset == "cb":
+        if (cb_price is not None and cb_price >= 120.0) or (
+            redeem_days is not None and redeem_days >= 5
+        ):
+            cb_tier = "high_price_guard"
+        elif double_low is not None and double_low <= 125.0 and (
+            cb_price is None or cb_price <= 115.0
+        ):
+            cb_tier = "double_low"
+        else:
+            cb_tier = "balanced"
+
+    vol_label = {"high_vol": "高波动", "low_vol": "低波动", "mid_vol": "中波动"}[vol_regime]
+    structure_label = {
+        "strong_mean_revert": "强均值回归",
+        "trend_drift": "趋势漂移",
+        "range_bound": "区间震荡",
+    }[structure_regime]
+    traits: list[str] = [vol_label, structure_label]
+    if cb_tier == "high_price_guard":
+        traits.append("高价强赎防御")
+    elif cb_tier == "double_low":
+        traits.append("双低债底")
+    elif cb_tier == "balanced":
+        traits.append("均衡转债")
+    traits.append("T+0" if t0_capable else "T+1")
+
+    profile: dict[str, Any] = {
+        "vol_regime": vol_regime,
+        "structure_regime": structure_regime,
+        "t0_capable": t0_capable,
+        "cb_tier": cb_tier,
+        "traits": traits,
+        "vol_ann": _round_opt(vol_ann, 2),
+        "atr_pct": _round_opt(atr_pct, 2),
+        "hurst": _round_opt(hurst, 4),
+        "adf_p": _round_opt(adf_p, 4),
+        "half_life": _round_opt(half_life, 2),
+        "adx": _round_opt(adx, 2),
+        "slope_ann": _round_opt(slope_ann, 2),
+        "ch_width": _round_opt(ch_width, 2),
+        "crossings": crossings,
+        "avg_amount": _round_opt(avg_amount, 2),
+        "turnover": _round_opt(turnover, 4),
+        "mdd_180d_pct": _round_opt(mdd_180d_pct, 2),
+    }
+    if norm_asset == "cb":
+        profile.update(
+            {
+                "cb_price": _round_opt(cb_price, 3),
+                "double_low": _round_opt(double_low, 2),
+                "premium_rate": _round_opt(premium_rate, 4),
+                "redeem_days": redeem_days,
+                "redeem_need": redeem_need,
+                "ytm": _round_opt(ytm, 4),
+            }
+        )
+    return profile
 
 
 def _normalize_daily_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -386,6 +540,7 @@ def build_weekly_batch(
                 screen_score=screen_score,
             )
             plan = item.get("plan") or {}
+            profile = build_symbol_profile(item, aux, asset, code)
             asset_evaluated.append(
                 {
                     "code": code,
@@ -413,6 +568,7 @@ def build_weekly_batch(
                         "upper": plan.get("upper") or bt_info.get("grid_upper"),
                         "step_pct": plan.get("step_pct"),
                     },
+                    "profile": profile,
                 }
             )
 

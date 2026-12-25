@@ -31,6 +31,50 @@ const GRAN_LABELS: Record<string, string> = {
   daily_60d: '日线兜底',
 };
 
+const ABLATION_GROUP_META: Record<string, { label: string; cls: string }> = {
+  baseline: { label: '基准', cls: 'border-border bg-surface-2 text-ink-3' },
+  基准: { label: '基准', cls: 'border-border bg-surface-2 text-ink-3' },
+  factor: { label: '单因子', cls: 'border-accent/25 bg-accent-soft text-accent' },
+  isolated: { label: '单因子', cls: 'border-accent/25 bg-accent-soft text-accent' },
+  single_factor: { label: '单因子', cls: 'border-accent/25 bg-accent-soft text-accent' },
+  单因子: { label: '单因子', cls: 'border-accent/25 bg-accent-soft text-accent' },
+  profile: { label: '画像定制', cls: 'border-good/25 bg-good-soft text-good' },
+  profile_custom: { label: '画像定制', cls: 'border-good/25 bg-good-soft text-good' },
+  tailored: { label: '画像定制', cls: 'border-good/25 bg-good-soft text-good' },
+  定制: { label: '画像定制', cls: 'border-good/25 bg-good-soft text-good' },
+  画像定制: { label: '画像定制', cls: 'border-good/25 bg-good-soft text-good' },
+};
+
+function resolveGroupBadge(group: unknown, isBaseline: unknown): { label: string; cls: string } | null {
+  const key = typeof group === 'string' ? group.trim() : '';
+  if (key && ABLATION_GROUP_META[key]) return ABLATION_GROUP_META[key];
+  if (key) return { label: key, cls: 'border-border bg-surface-2 text-ink-3' };
+  if (isBaseline) return { label: '基准档', cls: 'border-transparent bg-transparent px-0 text-ink-3' };
+  return null;
+}
+
+function resolveFactorVerdict(fc: Record<string, any>): { label: string; tone: BadgeTone } {
+  const raw = typeof fc.verdict === 'string' ? fc.verdict.trim() : '';
+  if (raw === '正贡献' || raw === 'positive') return { label: '正贡献', tone: 'good' };
+  if (raw === '风控改善' || raw === 'risk_improved' || raw === 'risk_control') {
+    return { label: '风控改善', tone: 'info' };
+  }
+  if (raw === '负拖累' || raw === 'negative' || raw === 'drag') return { label: '负拖累', tone: 'bad' };
+  if (raw === '中性' || raw === 'neutral') return { label: '中性', tone: 'idle' };
+
+  const dRet = typeof fc.delta_ret_pct === 'number' && Number.isFinite(fc.delta_ret_pct) ? fc.delta_ret_pct : null;
+  const dMdd = typeof fc.delta_mdd_pct === 'number' && Number.isFinite(fc.delta_mdd_pct) ? fc.delta_mdd_pct : null;
+  const dSharpe = typeof fc.delta_sharpe === 'number' && Number.isFinite(fc.delta_sharpe) ? fc.delta_sharpe : null;
+  if ((dRet !== null && dRet > 0.2) || (dSharpe !== null && dSharpe > 0.05 && (dRet === null || dRet >= -0.2))) {
+    return { label: '正贡献', tone: 'good' };
+  }
+  if (dMdd !== null && dMdd >= 0.3) return { label: '风控改善', tone: 'info' };
+  if ((dRet !== null && dRet < -0.2) || (dSharpe !== null && dSharpe < -0.05)) {
+    return { label: '负拖累', tone: 'bad' };
+  }
+  return { label: '中性', tone: 'idle' };
+}
+
 function fmtPct(v: unknown, signed = false): string {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
   const sign = signed && v > 0 ? '+' : '';
@@ -110,6 +154,19 @@ export function JuejinPage() {
   const best300 = drawerItem?.attribution?.best_300s || {};
   const best1d = drawerItem?.attribution?.best_1d || {};
   const equitySeries: any[] = drawerItem?.equity_series || [];
+  const symbolProfile =
+    drawerItem?.attribution?.symbol_profile &&
+    typeof drawerItem.attribution.symbol_profile === 'object'
+      ? drawerItem.attribution.symbol_profile
+      : null;
+  const factorContribs: any[] = Array.isArray(drawerItem?.attribution?.factor_contributions)
+    ? drawerItem.attribution.factor_contributions
+    : [];
+  const ablationPlan =
+    drawerItem?.attribution?.ablation_plan &&
+    typeof drawerItem.attribution.ablation_plan === 'object'
+      ? drawerItem.attribution.ablation_plan
+      : null;
   const simItems: any[] = simQ.data?.data?.items || [];
   const simSummary: Record<string, any> = simQ.data?.data?.summary || {};
 
@@ -836,6 +893,103 @@ export function JuejinPage() {
           <StateLoading mode="lines" text="正在加载多策略消融与净值曲线…" />
         ) : drawerItem ? (
           <div className="space-y-4">
+            {/* Symbol Profile & Custom Ablation Plan */}
+            {symbolProfile && (
+              <div className="rounded-[8px] border border-border bg-surface-2/40 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-ink">标的画像与定制消融方案</h3>
+                  {ablationPlan?.preset && (
+                    <Badge label={String(ablationPlan.preset)} tone="info" />
+                  )}
+                </div>
+                {Array.isArray(symbolProfile.traits) && symbolProfile.traits.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {symbolProfile.traits.map((tag: unknown, idx: number) => (
+                      <Badge
+                        key={`${String(tag)}-${idx}`}
+                        label={String(tag)}
+                        tone={String(tag) === 'T+0' ? 'good' : 'idle'}
+                      />
+                    ))}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 text-[11px]">
+                  <div className="rounded-[6px] border border-border/80 bg-surface px-2 py-1.5">
+                    <div className="text-[10px] text-ink-3">HV</div>
+                    <div className="font-mono font-semibold text-ink">{fmtPct(symbolProfile.vol_ann)}</div>
+                  </div>
+                  <div className="rounded-[6px] border border-border/80 bg-surface px-2 py-1.5">
+                    <div className="text-[10px] text-ink-3">ATR%</div>
+                    <div className="font-mono font-semibold text-ink">{fmtPct(symbolProfile.atr_pct)}</div>
+                  </div>
+                  <div className="rounded-[6px] border border-border/80 bg-surface px-2 py-1.5">
+                    <div className="text-[10px] text-ink-3">Hurst</div>
+                    <div className="font-mono font-semibold text-ink">{fmtNum(symbolProfile.hurst, 3)}</div>
+                  </div>
+                  <div className="rounded-[6px] border border-border/80 bg-surface px-2 py-1.5">
+                    <div className="text-[10px] text-ink-3">ADX14</div>
+                    <div className="font-mono font-semibold text-ink">{fmtNum(symbolProfile.adx ?? drawerItem.adx_14, 1)}</div>
+                  </div>
+                  <div className="rounded-[6px] border border-border/80 bg-surface px-2 py-1.5">
+                    <div className="text-[10px] text-ink-3">半衰期</div>
+                    <div className="font-mono font-semibold text-ink">
+                      {typeof symbolProfile.half_life === 'number' && Number.isFinite(symbolProfile.half_life)
+                        ? `${fmtNum(symbolProfile.half_life, 1)}d`
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+                {ablationPlan?.rationale && (
+                  <p className="text-[11px] leading-relaxed text-ink-2">
+                    {String(ablationPlan.rationale)}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Isolated Single-Factor Marginal Contribution */}
+            {factorContribs.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-ink">单因子边际贡献拆解</h3>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {factorContribs.map((fc: any, idx: number) => {
+                    const verdict = resolveFactorVerdict(fc && typeof fc === 'object' ? fc : {});
+                    return (
+                      <div
+                        key={String(fc?.factor || fc?.label || idx)}
+                        className="rounded-[8px] border border-border bg-surface p-2.5 space-y-1.5 text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium text-ink">{fc?.label || fc?.factor || '—'}</span>
+                          <Badge label={verdict.label} tone={verdict.tone} />
+                        </div>
+                        <div className="grid grid-cols-3 gap-1 font-mono text-[10px]">
+                          <div>
+                            <div className="text-ink-3 font-sans">Δ收益</div>
+                            <div className={`font-semibold ${pctTone(fc?.delta_ret_pct)}`}>
+                              {fmtPct(fc?.delta_ret_pct, true)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-ink-3 font-sans">Δ回撤</div>
+                            <div className={`font-semibold ${pctTone(fc?.delta_mdd_pct)}`}>
+                              {fmtPct(fc?.delta_mdd_pct, true)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-ink-3 font-sans">ΔSharpe</div>
+                            <div className={`font-semibold ${pctTone(fc?.delta_sharpe)}`}>
+                              {fmtSignedNum(fc?.delta_sharpe, 2)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Multi-strategy ablation matrix */}
             <div className="space-y-2">
               <h3 className="text-xs font-semibold text-ink">多策略家族横评与消融增量 (300s / 1d)</h3>
@@ -844,39 +998,59 @@ export function JuejinPage() {
                   <thead className="bg-surface-2/60 text-ink-3">
                     <tr>
                       <th className="px-2.5 py-2">策略档位</th>
-                      <th className="px-2 py-2 text-right">300s 校准收益</th>
-                      <th className="px-2 py-2 text-right">vs 基线</th>
-                      <th className="px-2 py-2 text-right">回撤</th>
-                      <th className="px-2 py-2 text-right">Sharpe</th>
-                      <th className="px-2 py-2 text-right">Alpha</th>
-                      <th className="px-2 py-2 text-right">1d 3Y Calmar</th>
-                      <th className="px-2 py-2">门禁</th>
+                      <th className="px-2 py-2 text-right whitespace-nowrap">300s 校准收益</th>
+                      <th className="px-2 py-2 text-right whitespace-nowrap">Δ收益 / Δ回撤</th>
+                      <th className="px-2 py-2 text-right whitespace-nowrap">回撤</th>
+                      <th className="px-2 py-2 text-right whitespace-nowrap">Sharpe</th>
+                      <th className="px-2 py-2 text-right whitespace-nowrap">Alpha</th>
+                      <th className="px-2 py-2 text-right whitespace-nowrap">1d Calmar</th>
+                      <th className="px-2 py-2 whitespace-nowrap">门禁</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60 font-mono">
-                    {(drawerItem.ablation || []).map((ab: any) => (
-                      <tr key={ab.variant} className={ab.variant === drawerItem.best_strategy ? 'bg-accent-soft/40' : ''}>
-                        <td className="px-2.5 py-2 font-sans">
-                          <div className="font-medium text-ink">{ab.label || ab.variant}</div>
-                          {ab.is_baseline && <span className="text-[10px] text-ink-3">基准档</span>}
-                        </td>
-                        {ab.status === 'failed' ? (
-                          <td colSpan={7} className="px-2 py-2 text-danger font-sans">失败：{ab.error || '回测异常'}</td>
-                        ) : (
-                          <>
-                            <td className={`px-2 py-2 text-right ${pctTone(ab.adj_ret_300s_pct)}`}>{fmtPct(ab.adj_ret_300s_pct, true)}</td>
-                            <td className={`px-2 py-2 text-right ${pctTone(ab.delta_ret_pct)}`}>{ab.is_baseline ? '—' : fmtPct(ab.delta_ret_pct, true)}</td>
-                            <td className="px-2 py-2 text-right text-down">{fmtPct(ab.mdd_300s_pct)}</td>
-                            <td className="px-2 py-2 text-right">{fmtNum(ab.sharpe_300s)}</td>
-                            <td className={`px-2 py-2 text-right ${pctTone(ab.alpha_300s_pct)}`}>{fmtPct(ab.alpha_300s_pct, true)}</td>
-                            <td className="px-2 py-2 text-right">{fmtNum(ab.calmar_1d)}</td>
-                            <td className="px-2 py-2 font-sans">
-                              {ab.passed_gates ? <Badge label="通过" tone="good" /> : <Badge label="淘汰" tone="idle" />}
-                            </td>
-                          </>
-                        )}
-                      </tr>
-                    ))}
+                    {(drawerItem.ablation || []).map((ab: any) => {
+                      const groupBadge = resolveGroupBadge(ab.group, ab.is_baseline);
+                      return (
+                        <tr key={ab.variant} className={ab.variant === drawerItem.best_strategy ? 'bg-accent-soft/40' : ''}>
+                          <td className="px-2.5 py-2 font-sans">
+                            <div className="font-medium text-ink">{ab.label || ab.variant}</div>
+                            {groupBadge && (
+                              <span className={`mt-0.5 inline-block rounded border px-1.5 py-0 text-[10px] font-medium leading-tight ${groupBadge.cls}`}>
+                                {groupBadge.label}
+                              </span>
+                            )}
+                          </td>
+                          {ab.status === 'failed' ? (
+                            <td colSpan={7} className="px-2 py-2 text-danger font-sans">失败：{ab.error || '回测异常'}</td>
+                          ) : (
+                            <>
+                              <td className={`px-2 py-2 text-right whitespace-nowrap ${pctTone(ab.adj_ret_300s_pct)}`}>{fmtPct(ab.adj_ret_300s_pct, true)}</td>
+                              <td className="px-2 py-2 text-right whitespace-nowrap">
+                                {ab.is_baseline ? (
+                                  '—'
+                                ) : (
+                                  <div className="space-y-0.5">
+                                    <div className={pctTone(ab.delta_ret_pct)}>{fmtPct(ab.delta_ret_pct, true)}</div>
+                                    {typeof ab.delta_mdd_pct === 'number' && Number.isFinite(ab.delta_mdd_pct) && (
+                                      <div className={`text-[10px] ${pctTone(ab.delta_mdd_pct)}`}>
+                                        回撤 {fmtPct(ab.delta_mdd_pct, true)}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-2 py-2 text-right whitespace-nowrap text-down">{fmtPct(ab.mdd_300s_pct)}</td>
+                              <td className="px-2 py-2 text-right whitespace-nowrap">{fmtNum(ab.sharpe_300s)}</td>
+                              <td className={`px-2 py-2 text-right whitespace-nowrap ${pctTone(ab.alpha_300s_pct)}`}>{fmtPct(ab.alpha_300s_pct, true)}</td>
+                              <td className="px-2 py-2 text-right whitespace-nowrap">{fmtNum(ab.calmar_1d)}</td>
+                              <td className="px-2 py-2 font-sans whitespace-nowrap">
+                                {ab.passed_gates ? <Badge label="通过" tone="good" /> : <Badge label="淘汰" tone="idle" />}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

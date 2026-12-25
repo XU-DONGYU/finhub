@@ -133,6 +133,13 @@ def test_get_latest_recommended_candidates_and_fallback(tmp_path) -> None:
                 "asset": "stock",
                 "name": "鸿路钢构",
                 "plan": {"lower": 16.0, "upper": 22.0, "step_pct": 0.025, "k": 0.7},
+                "profile": {
+                    "vol_regime": "high_vol",
+                    "structure_regime": "strong_mean_revert",
+                    "t0_capable": False,
+                    "cb_tier": None,
+                    "traits": ["高波动", "强均值回归", "T+1"],
+                },
             },
             {
                 "code": "510300",
@@ -213,6 +220,14 @@ def test_get_latest_recommended_candidates_and_fallback(tmp_path) -> None:
     # Ordered by final_score DESC, stage1_rank ASC -> 510300 (rank 1) before 002541 (rank 2)
     assert [it["code"] for it in rec["items"]] == ["510300", "002541"]
     assert rec["items"][1]["plan"] == {"lower": 16.0, "upper": 22.0, "step_pct": 0.025, "k": 0.7}
+    assert rec["items"][1]["profile"] == {
+        "vol_regime": "high_vol",
+        "structure_regime": "strong_mean_revert",
+        "t0_capable": False,
+        "cb_tier": None,
+        "traits": ["高波动", "强均值回归", "T+1"],
+    }
+    assert rec["items"][0]["profile"] == {}
     assert rec["items"][1]["mdd_180d_pct"] == 14.2
     assert rec["items"][1]["adx_14"] == 18.5
     assert rec["items"][1]["stage1_annual_pct"] == 24.4
