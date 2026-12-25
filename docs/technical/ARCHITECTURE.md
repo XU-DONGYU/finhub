@@ -37,6 +37,14 @@ Python 标准库与 `requests`；不 import 任何 `finhub.*` 模块，也不被
 > `backtest5m/` 是独立包，不在主依赖链上，在图中右列中部单独绘制。
 `core` 不导入 FastAPI、requests、sqlite3；`api` 不写 SQL；`web` 不复制业务公式。
 
+中立装配与叶子模块约束：
+- `runtime.py` 是运行态单例装配根（DB/Repos/HTTP/Registry/Cache），供 `api/deps.py`、`cli.py` 与 `services/` 共同引用，消除服务层反向依赖 `api/`；
+- `models.py`（`Quote`/`Bar`/`InstrumentInfo` DTO）、`units.py`（`fraction_to_pct` 单位换算）与 `core/etf_meta.py`（宽基 ETF 静态元数据 `ETF_META`）均为零内部 `finhub` 依赖的叶子模块，供各层复用而不引入反向依赖；
+- `services/intraday_ensure.py` 承接 5 分钟回测缓存补数的 Singleflight 合流、有界排队、冷却与降级编排，`api/routers/backtest.py` 仅保留参数校验、HTTP 响应包装与兼容重导出；
+- `core/` 中仅 `core/backtest.py` 允许单向委托 `backtest5m`，其余 `core/` 模块不得依赖 `backtest5m`。
+
+分层 DAG 与边界规则由 `tests/test_architecture_boundaries.py` 通过 Python `ast` 对 `src/finhub/` 自动强制校验（覆盖 `backtest5m/`、`core/`、`db/`、`parsing/`、`services/`、`api/routers/` 禁跨层/禁路由互引/禁直连 `repos.<attr>`、`utils/` 及上述叶子模块）。
+
 `tools/ci/` 是**工程基建辅助包**（当前为 PR 合并后关闭关联 Issue 的解析与 `gh` 编排），
 只依赖 Python 标准库，不在上述运行时依赖链上，也不被 `web` / `api` / `services` 引用，不随 `finhub` 业务包打包发布；
 它不操作数据库、不读取业务配置。GitHub Actions 的 YAML 仍由维护者维护，开发 Agent
@@ -83,6 +91,9 @@ finhub/
 │  ├─ config.py            # 环境变量、路径、阈值、数据源开关
 │  ├─ errors.py            # DomainError / SourceError / NotFound ...
 │  ├─ logging.py
+│  ├─ models.py            # 零内部依赖领域值对象 DTO（Quote/Bar/InstrumentInfo）
+│  ├─ runtime.py           # 中立运行态装配根（DB/Repos/HTTP/Registry/Cache 单例）
+│  ├─ units.py             # 零内部依赖纯标准库单位换算工具（fraction_to_pct）
 │  ├─ utils/
 │  │  └─ retry.py          # 客户端 429/5xx/超时退避（Retry-After + 指数退避 + 抖动）
 │  ├─ db/
@@ -119,6 +130,7 @@ finhub/
 │  │  ├─ screen.py         # 硬过滤、打分、网格建议、理由
 │  │  ├─ cb.py             # 可转债条款/债底/YTM/强赎进度/双低
 │  │  ├─ etf_flow.py       # 份额变化、z 值、P99、L1/L2 信号
+│  │  ├─ etf_meta.py       # 零内部依赖叶子模块：默认追踪池宽基 ETF 静态元数据
 │  │  └─ overlap.py        # Σmin、覆盖率、Jaccard、矩阵、行业
 │  ├─ backtest5m/          # 独立 5 分钟历史回测（不 import core/services/sources/web）
 │  │  ├─ _engine_c.c       # 强制构建的 C99 回测内核（zero-dict 切片仿真、无 GIL；静态回测无 Python 回退）
@@ -140,10 +152,11 @@ finhub/
 │  │  ├─ portfolio.py      # 组合回测编排：ETF 元数据 + bar_daily:qfq + 重叠诊断
 │  │  ├─ sync.py           # 行情/筛选/追踪同步管线
 │  │  ├─ jobs.py           # 后台任务、锁、状态机
+│  │  ├─ intraday_ensure.py # 5 分钟回测缓存补数协调（Singleflight/有界排队/冷却降级）
 │  │  └─ ops.py            # 健康检查、源状态、备份
 │  ├─ api/
 │  │  ├─ app.py            # create_app、中间件、异常处理
-│  │  ├─ deps.py           # 依赖注入
+│  │  ├─ deps.py           # FastAPI 依赖注入适配器（委托 runtime.py）
 │  │  ├─ schemas.py        # Pydantic 契约
 │  │  └─ routers/          # overview/screener/grid/track/overlap/portfolio/ops
 │  └─ web/                 # Vite 构建输出目录（.gitignore 忽略，CI/CD 自动构建部署，源码在 frontend/）
