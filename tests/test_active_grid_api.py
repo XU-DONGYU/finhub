@@ -5,12 +5,14 @@ from fastapi.testclient import TestClient
 
 from finhub.api import deps
 from finhub.api.app import create_app
+from finhub.config import get_settings
 
 
 def _client(tmp_path, monkeypatch) -> TestClient:
     monkeypatch.setenv("FINHUB_DB", str(tmp_path / "finhub.db"))
     monkeypatch.setenv("FINHUB_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FINHUB_WEB_ROOT", str(tmp_path / "web"))
+    get_settings.cache_clear()
     deps.reset_state()
     app = create_app()
     return TestClient(app)
@@ -137,3 +139,48 @@ def test_my_grids_crud_and_health_evaluation(tmp_path, monkeypatch):
 
         lst2 = c.get("/api/v1/my-grids")
         assert lst2.json()["data"]["counts"]["total"] == 1
+
+
+def test_my_grids_converts_metric_atr_pct_to_percent(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as c:
+        repos = deps.get_repos()
+        iid = repos.instrument.upsert("etf", "510300", "沪深300ETF", exchange="SH")
+        repos.metric.upsert_many(
+            [
+                {
+                    "instrument_id": iid,
+                    "asset": "etf",
+                    "as_of": "2026-12-05",
+                    "close": 3.80,
+                    "prev_close": 3.75,
+                    "adx": 18.5,
+                    "atr_pct": 0.0225,
+                }
+            ]
+        )
+
+        token = _csrf(c)
+        created = c.post(
+            "/api/v1/my-grids",
+            headers={"X-CSRF-Token": token},
+            json={
+                "code": "510300",
+                "lower_price": 3.5,
+                "upper_price": 4.2,
+                "step_pct": 0.025,
+                "lot_shares": 1000,
+                "status": "active",
+            },
+        )
+        assert created.status_code == 200
+        assert created.json()["data"]["item"]["atr_pct"] == 2.25
+
+        lst = c.get("/api/v1/my-grids")
+        assert lst.status_code == 200
+        items = lst.json()["data"]["items"]
+        assert len(items) == 1
+        assert items[0]["code"] == "510300"
+        assert items[0]["atr_pct"] == 2.25
+        assert items[0]["adx"] == 18.5
+        assert items[0]["close"] == 3.8
+        assert items[0]["prev_close"] == 3.75

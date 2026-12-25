@@ -174,7 +174,7 @@ def _latest_market_snapshot(repos: Repos, grid: dict[str, Any]) -> dict[str, Any
         as_of = metric.get("as_of")
 
     adx = metric.get("adx") if metric else None
-    atr_pct = metrics_canonical.percent_value(metric.get("atr_pct"), digits=2) if metric else None
+    atr_pct = metrics_canonical.fraction_to_pct(metric.get("atr_pct"), digits=2) if metric else None
     return {
         "name": inst.get("name"),
         "close": close,
