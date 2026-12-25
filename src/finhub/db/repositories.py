@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Iterator, Sequence
 
 from .connection import Database
-from ..core import metrics_canonical
+from ..units import fraction_to_pct
 
 JSON_FIELDS = {
     "extra", "fail_reasons", "reasons", "flags", "checks", "plan", "score_detail",
@@ -768,7 +768,7 @@ class ScreenRepository:
         # DB 存小数比例（0.022），API/CSV 统一为百分数（2.2 表示 2.2%）
         for key in PERCENT_FIELDS:
             if key in d:
-                d[key] = metrics_canonical.fraction_to_pct(d[key])
+                d[key] = fraction_to_pct(d[key])
         if d.get("asset") == "cb":
             d["cb_price"] = d.get("close")
         return d
@@ -792,7 +792,7 @@ class ScreenRepository:
             "as_of": state["as_of"] if state else None,
             "top": [{"code": r["code"], "name": r["name"], "score": r["score"],
                      "close": r["close"], "grade": r["grade"],
-                     "change_pct": metrics_canonical.fraction_to_pct(r["change_pct"])}
+                     "change_pct": fraction_to_pct(r["change_pct"])}
                     for r in top],
         }
 

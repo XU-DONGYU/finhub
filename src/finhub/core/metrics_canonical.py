@@ -30,6 +30,8 @@ from __future__ import annotations
 import math
 from typing import Sequence
 
+from ..units import fraction_to_pct
+
 # 年化波动率：最近 250 个交易日的对数收益，一年按 242 个交易日年化。
 # 注意：grid 的 ``sigma_annual_pct`` 为历史遗留的“网格间距用（简单收益，243 天）”，
 # 只用于计算格距，不是本模块的 canonical 年化波动率。
@@ -208,20 +210,3 @@ def change_pct(closes: Sequence[object]) -> float | None:
     """涨跌幅（百分数）：``(close / prev_close - 1) * 100``。"""
     value = change_fraction(closes)
     return None if value is None else value * 100.0
-
-
-def fraction_to_pct(value: object, digits: int = 6) -> float | None:
-    """把 DB 里的小数比例转成 API 的百分数（``0.022 -> 2.2``）。
-
-    ``None``/非有限值原样返回 ``None``；结果按 ``digits`` 四舍五入，
-    避免 ``0.29 * 100 = 28.999999999999996`` 这类浮点噪声透出到接口。
-    """
-    if value is None:
-        return None
-    try:
-        number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return round(number * 100.0, int(digits))
