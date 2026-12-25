@@ -231,6 +231,11 @@ def status(repos: Repos, db, settings: Settings | None = None, *, refresh: bool 
     }
 
 
+def record_audit(repos: Repos, actor: str, action: str, detail: dict | None = None) -> None:
+    """写入运维操作审计日志。"""
+    repos.ops.audit(actor, action, detail)
+
+
 def overview(repos: Repos) -> dict:
     assets = screening.asset_stats(repos)
     return {

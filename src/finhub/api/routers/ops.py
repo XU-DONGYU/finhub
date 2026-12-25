@@ -4,15 +4,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Body, Depends, Query, Request
 
 from ...config import Settings
-from ...db.connection import Database
-from ...db.repositories import Repos
-from ...errors import ConflictError, ValidationError
+from ...errors import ValidationError
 from ...services import daily_brief as daily_brief_service
 from ...services import jobs as job_service
 from ...services import notify as notify_service
 from ...services import ops as ops_service
-from ..deps import get_db, get_repos, get_settings_dep
-from ..helpers import envelope
+from ..deps import Database, Repos, get_db, get_repos, get_settings_dep
+from ..helpers import client_host, envelope
 from ..schemas import DailyNotifySendRequest
 
 router = APIRouter(tags=["ops"])
@@ -32,8 +30,7 @@ def sources(repos: Repos = Depends(get_repos)) -> dict:
 
 @router.get("/ops/jobs")
 def jobs(limit: int = 20, repos: Repos = Depends(get_repos)) -> dict:
-    job_service.cleanup_stale_running_jobs(repos)
-    return envelope({"jobs": repos.ops.jobs(max(1, min(limit, 100)))})
+    return envelope({"jobs": job_service.list_jobs(repos, limit)})
 
 
 @router.post("/ops/jobs/{name}")
@@ -41,29 +38,18 @@ def run_job(name: str, request: Request, repos: Repos = Depends(get_repos),
             settings: Settings = Depends(get_settings_dep)) -> dict:
     if name not in job_service.JOBS:
         raise ValidationError(f"未知任务：{name}")
-    recent = repos.ops.jobs(5)
-    if recent:
-        import datetime as dt
-        try:
-            last = dt.datetime.fromisoformat(recent[0]["started_at"])
-            age = (dt.datetime.now(last.tzinfo) - last).total_seconds()
-            if age < settings.job_rate_limit_seconds:
-                raise ConflictError(f"任务触发过于频繁，请 {int(settings.job_rate_limit_seconds - age)} 秒后再试")
-        except (ValueError, TypeError):
-            pass
+    job_service.check_job_rate_limit(repos, settings)
     result = job_service.request_job(name, repos=repos, settings=settings, trigger="web")
-    repos.ops.audit(client_host(request), f"job.request:{name}", result)
+    ops_service.record_audit(repos, client_host(request), f"job.request:{name}", result)
     return envelope(result)
 
 
 @router.post("/ops/backup")
 def backup(request: Request, repos: Repos = Depends(get_repos),
            settings: Settings = Depends(get_settings_dep)) -> dict:
-    recent = repos.ops.jobs(3)
-    if recent and recent[0]["job"] == "backup" and recent[0]["status"] in ("queued", "running"):
-        raise ConflictError("备份任务已在运行")
+    job_service.check_backup_not_running(repos)
     result = job_service.request_job("backup", repos=repos, settings=settings, trigger="web")
-    repos.ops.audit(client_host(request), "backup.request", result)
+    ops_service.record_audit(repos, client_host(request), "backup.request", result)
     return envelope(result)
 
 
@@ -76,7 +62,7 @@ def job_log(job_id: int, tail: int = Query(200, ge=1, le=500),
 @router.post("/ops/jobs/{job_id}/reset")
 def reset_job(job_id: int, request: Request, repos: Repos = Depends(get_repos)) -> dict:
     result = job_service.force_reset_job(job_id, repos=repos)
-    repos.ops.audit(client_host(request), f"job.reset:{job_id}", result)
+    ops_service.record_audit(repos, client_host(request), f"job.reset:{job_id}", result)
     return envelope(result)
 
 
@@ -100,7 +86,12 @@ def notify_send(request: Request, body: dict | None = Body(default=None),
     top_n = max(1, min(int(payload.get("top_n") or 5), 20))
     digest = notify_service.build_weekly_digest(repos, top_n=top_n)
     result = notify_service.send_webhook(webhook_url, digest)
-    repos.ops.audit(client_host(request), "notify.send", {"ok": result.get("ok"), "status_code": result.get("status_code")})
+    ops_service.record_audit(
+        repos,
+        client_host(request),
+        "notify.send",
+        {"ok": result.get("ok"), "status_code": result.get("status_code")},
+    )
     return envelope(result)
 
 
@@ -118,7 +109,7 @@ def daily_notify_preview(
     template = daily_brief_service.choose_feishu_template(brief)
     feishu_card = notify_service.build_feishu_card(title, text, template=template, hub_url=hub_url)
     has_env = bool(os.environ.get("FINHUB_NOTIFY_WEBHOOK", "").strip())
-    already_sent = repos.ops.has_notify_sent("daily", trade_date)
+    already_sent = daily_brief_service.has_daily_notify_sent(repos, trade_date)
     return envelope({
         "title": title,
         "template": template,
@@ -152,7 +143,8 @@ def daily_notify_send(
         target_date=target_date,
         hub_url=hub_url,
     )
-    repos.ops.audit(
+    ops_service.record_audit(
+        repos,
         client_host(request),
         "notify.daily.send",
         {"ok": result.get("ok"), "skipped": result.get("skipped"), "trade_date": result.get("trade_date")},
@@ -178,8 +170,3 @@ def national_alert_preview(
         "alert": alert,
         "env_configured": has_env,
     })
-
-
-def client_host(request: Request) -> str:
-    forwarded = request.headers.get("X-Real-IP")
-    return forwarded or (request.client.host if request.client else "unknown")

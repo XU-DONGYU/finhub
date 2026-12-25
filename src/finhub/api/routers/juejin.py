@@ -2,25 +2,20 @@
 from __future__ import annotations
 
 import hmac
-import logging
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from ...config import get_settings
-from ...db.repositories import Repos
 from ...services import juejin_funnel
-from ..deps import get_repos
+from ..deps import Repos, get_repos
 from ..helpers import envelope
-
-log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/juejin", tags=["juejin"])
 
 MAX_WORKER_BODY_BYTES = 5 * 1024 * 1024
-SIM_STALE_HOURS = 36.0
+SIM_STALE_HOURS = juejin_funnel.SIM_STALE_HOURS
 
 
 def require_worker_token(request: Request) -> None:
@@ -100,7 +95,7 @@ def worker_next_batch(
     batch_id: str | None = Query(None, max_length=32),
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    batch = repos.juejin.get_next_pending_batch(batch_id=batch_id)
+    batch = juejin_funnel.get_next_pending_batch(repos, batch_id=batch_id)
     return envelope({"batch": batch})
 
 
@@ -110,7 +105,7 @@ def worker_claim_batch(
     req: ClaimBatchRequest,
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    batch = repos.juejin.claim_batch(batch_id, req.worker_host)
+    batch = juejin_funnel.claim_batch(repos, batch_id, req.worker_host)
     if not batch:
         raise HTTPException(status_code=404, detail=f"未找到批次 {batch_id}")
     return envelope({"batch": batch})
@@ -122,10 +117,9 @@ def worker_submit_result(
     req: CandidateResultPayload,
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    batch = repos.juejin.get_batch(batch_id)
-    if not batch:
+    saved = juejin_funnel.submit_candidate_result(repos, batch_id, req.model_dump())
+    if not saved:
         raise HTTPException(status_code=404, detail=f"未找到批次 {batch_id}")
-    saved = repos.juejin.upsert_candidate_result(batch_id, req.model_dump())
     return envelope({"item": saved})
 
 
@@ -135,25 +129,16 @@ def worker_complete_batch(
     req: CompleteBatchRequest,
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    batch = repos.juejin.complete_batch(batch_id, status=req.status, error=req.error)
-    if not batch:
+    result = juejin_funnel.complete_batch(
+        repos,
+        batch_id,
+        status=req.status,
+        error=req.error,
+        send_notify=req.notify,
+    )
+    if not result:
         raise HTTPException(status_code=404, detail=f"未找到批次 {batch_id}")
-
-    paper_stats: dict[str, Any] | None = None
-    try:
-        paper_stats = juejin_funnel.refresh_paper_track(repos)
-    except Exception as exc:  # noqa: BLE001 - 复盘异常不阻断批次完成
-        log.warning("refresh_paper_track failed after batch %s: %s", batch_id, exc)
-
-    notify_res: dict[str, Any] | None = None
-    if req.notify:
-        try:
-            notify_res = juejin_funnel.send_juejin_weekly_notify(repos, batch_id)
-        except Exception as exc:  # noqa: BLE001 - 推送失败不阻断落库
-            log.warning("juejin notify failed for batch %s: %s", batch_id, exc)
-            notify_res = {"ok": False, "error": str(exc)}
-
-    return envelope({"batch": batch, "paper_track": paper_stats, "notify": notify_res})
+    return envelope(result)
 
 
 @router.post("/worker/sim-snapshot", dependencies=[Depends(require_worker_token)])
@@ -161,7 +146,7 @@ def worker_submit_sim_snapshot(
     req: SimSnapshotPayload,
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    saved = repos.juejin.upsert_sim_snapshot(req.model_dump())
+    saved = juejin_funnel.upsert_sim_snapshot(repos, req.model_dump())
     return envelope({"snapshot": saved})
 
 
@@ -172,7 +157,7 @@ def list_juejin_batches(
     limit: int = Query(20, ge=1, le=100),
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    items = repos.juejin.list_batches(limit=limit)
+    items = juejin_funnel.list_batches(repos, limit=limit)
     return envelope({"items": items, "total": len(items)})
 
 
@@ -182,62 +167,11 @@ def get_juejin_batch_detail(
     asset: str | None = Query(None),
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    batch = repos.juejin.get_batch(batch_id)
-    if not batch:
+    detail = juejin_funnel.get_batch_detail(repos, batch_id, asset=asset)
+    if not detail:
         raise HTTPException(status_code=404, detail=f"未找到批次 {batch_id}")
-
-    asset_filter = asset if asset in ("stock", "etf", "cb") else None
-    results = repos.juejin.list_candidate_results(batch_id, asset=asset_filter, include_series=False)
-    streaks = repos.juejin.recent_recommendation_streaks(batch_id, window_batches=4)
-    for r in results:
-        r["streak_4w"] = streaks.get(r["code"], 0)
-
-    s1 = batch.get("stage1_summary") or {}
-    recommended = [r for r in results if r.get("recommended")]
-    adj_returns = []
-    for r in recommended:
-        best = (r.get("attribution") or {}).get("best_300s") or {}
-        val = best.get("adjusted_total_return_pct")
-        if isinstance(val, (int, float)):
-            adj_returns.append(float(val))
-
-    calibration_pairs = []
-    for r in results:
-        best = (r.get("attribution") or {}).get("best_300s") or {}
-        s2_ret = best.get("adjusted_total_return_pct")
-        s1_ret = r.get("stage1_return_pct")
-        if isinstance(s1_ret, (int, float)) and isinstance(s2_ret, (int, float)):
-            calibration_pairs.append(
-                {
-                    "code": r["code"],
-                    "name": r.get("name"),
-                    "asset": r["asset"],
-                    "stage1_return_pct": s1_ret,
-                    "stage2_return_pct": s2_ret,
-                    "diff_pct": round(float(s2_ret) - float(s1_ret), 2),
-                }
-            )
-
-    funnel_stats = {
-        "screened_count": int(s1.get("screened_count") or 0),
-        "evaluated_count": int(s1.get("evaluated_count") or 0),
-        "promoted_count": len(batch.get("candidates") or []),
-        "completed_count": len(results),
-        "recommended_count": len(recommended),
-        "avg_recommended_return_pct": (
-            round(sum(adj_returns) / len(adj_returns), 2) if adj_returns else None
-        ),
-        "granularity_counts": s1.get("granularity_counts") or {},
-    }
-    return envelope(
-        {
-            "batch": batch,
-            "results": results,
-            "funnel_stats": funnel_stats,
-            "calibration": calibration_pairs,
-        },
-        as_of=batch.get("finished_at") or batch.get("created_at"),
-    )
+    batch = detail["batch"]
+    return envelope(detail, as_of=batch.get("finished_at") or batch.get("created_at"))
 
 
 @router.get("/batches/{batch_id}/candidates/{code}")
@@ -246,11 +180,9 @@ def get_juejin_candidate_detail(
     code: str,
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    item = repos.juejin.get_candidate_result(batch_id, code)
+    item = juejin_funnel.get_candidate_detail(repos, batch_id, code)
     if not item:
         raise HTTPException(status_code=404, detail=f"未找到标的 {code} 在批次 {batch_id} 的结果")
-    streaks = repos.juejin.recent_recommendation_streaks(batch_id, window_batches=4)
-    item["streak_4w"] = streaks.get(item["code"], 0)
     return envelope({"item": item}, as_of=item.get("updated_at"))
 
 
@@ -260,29 +192,9 @@ def get_juejin_paper_track(
     limit: int = Query(120, ge=1, le=500),
     repos: Repos = Depends(get_repos),
 ) -> dict:
-    hw = horizon_weeks if horizon_weeks in (1, 4, 12) else None
-    summary = repos.juejin.paper_track_summary()
-    items = repos.juejin.list_paper_track(horizon_weeks=hw, limit=limit)
-    return envelope({"summary": summary, "items": items})
-
-
-def _is_snapshot_stale(updated_at: str | None) -> bool:
-    if not updated_at:
-        return True
-    try:
-        raw = str(updated_at).replace("Z", "+00:00")
-        dt = datetime.fromisoformat(raw)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        age_hours = (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds() / 3600.0
-        return age_hours > SIM_STALE_HOURS
-    except ValueError:
-        return True
+    return envelope(juejin_funnel.get_paper_track(repos, horizon_weeks=horizon_weeks, limit=limit))
 
 
 @router.get("/sim-status")
 def get_juejin_sim_status(repos: Repos = Depends(get_repos)) -> dict:
-    items = repos.juejin.list_sim_snapshots()
-    for it in items:
-        it["stale"] = _is_snapshot_stale(it.get("updated_at"))
-    return envelope({"items": items, "total": len(items)})
+    return envelope(juejin_funnel.list_sim_snapshots_with_staleness(repos))

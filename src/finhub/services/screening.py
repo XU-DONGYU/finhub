@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import csv
 from datetime import datetime
+import io
 import logging
 import math
 import os
@@ -13,7 +15,7 @@ from typing import Iterable
 
 from ..core import indicators_stats, metrics_canonical, screen_config, screen_rules
 from ..db.repositories import BarRepository, Repos, now_iso
-from ..errors import DataUnavailableError, NotFoundError
+from ..errors import DataUnavailableError, NotFoundError, ValidationError
 
 log = logging.getLogger(__name__)
 
@@ -368,6 +370,23 @@ def run_screen(repos: Repos, *, assets: Iterable[str] | None = None,
         raise
 
 
+def validate_asset(asset: str) -> str:
+    if asset not in screen_config.ASSETS:
+        raise ValidationError(f"asset 必须是 {screen_config.ASSETS} 之一")
+    return asset
+
+
+def _validate_waterline(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned not in ("low", "not_high"):
+        raise ValidationError("价格水位筛选仅支持 low 或 not_high")
+    return cleaned
+
+
 def asset_stats(repos: Repos) -> list[dict]:
     out = []
     for asset in ASSETS:
@@ -375,6 +394,96 @@ def asset_stats(repos: Repos) -> list[dict]:
         stat["label"] = screen_config.ASSET_LABELS[asset]
         out.append(stat)
     return out
+
+
+def assets_overview(repos: Repos) -> dict:
+    run = repos.screen.latest_run() or {}
+    states = [repos.screen.state(a) for a in screen_config.ASSETS]
+    as_of = max((s.get("as_of") for s in states if s and s.get("as_of")), default=None)
+    return {
+        "run_id": run.get("id"),
+        "has_run": screen_has_run(repos),
+        "as_of": as_of,
+        "assets": asset_stats(repos),
+    }
+
+
+def list_items_payload(
+    repos: Repos,
+    asset: str,
+    *,
+    only_pass: bool = True,
+    q: str = "",
+    sort: str = "score",
+    order: str = "desc",
+    page: int = 1,
+    page_size: int = 50,
+    min_score: float | None = None,
+    waterline: str | None = None,
+) -> dict:
+    asset = validate_asset(asset)
+    wl = _validate_waterline(waterline)
+    total, rows = repos.screen.list_items(
+        asset,
+        only_pass=only_pass,
+        q=q,
+        sort=sort,
+        order=order,
+        page=page,
+        page_size=page_size,
+        min_score=min_score,
+        waterline=wl,
+    )
+    state = repos.screen.state(asset) or {}
+    return {
+        "asset": asset,
+        "label": screen_config.ASSET_LABELS[asset],
+        "run_id": state.get("run_id"),
+        "has_run": screen_has_run(repos),
+        "as_of": state.get("as_of"),
+        "items": rows,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": (total + page_size - 1) // page_size if page_size else 0,
+    }
+
+
+def export_items_csv(
+    repos: Repos,
+    asset: str,
+    *,
+    only_pass: bool = True,
+    q: str = "",
+    sort: str = "score",
+    order: str = "desc",
+    limit: int = 5000,
+) -> tuple[str, str]:
+    asset = validate_asset(asset)
+    items = repos.screen.export_items(
+        asset, only_pass=only_pass, q=q, sort=sort, order=order, limit=limit
+    )
+    fields = [
+        "asset", "code", "name", "passed", "score", "grade", "as_of", "close",
+        "change_pct", "vol_ann", "atr_pct", "amp20", "adf_p", "hurst", "half_life",
+        "adx", "ch_width", "crossings", "slope_ann", "avg_amount", "turnover",
+        "limit_ratio", "suspend_ratio",
+    ]
+    if asset == "cb":
+        fields += [
+            "cb_price", "premium_rate", "pure_bond_value", "pure_bond_premium",
+            "double_low", "remain_years", "issue_scale", "rating", "redeem_days",
+            "redeem_need", "ytm",
+        ]
+    fields += ["plan", "flags"]
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(fields)
+    for it in items:
+        writer.writerow([it.get(f) for f in fields])
+    as_of = items[0].get("as_of") if items else "export"
+    filename = f"finhub_screener_{asset}_{as_of}.csv"
+    return "\ufeff" + buf.getvalue(), filename
 
 
 def _atr_band(bars: list[dict]) -> tuple[list[float | None], list[float | None]]:

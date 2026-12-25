@@ -3,12 +3,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Response
 
-from ...db.connection import Database
-from ...db.repositories import Repos
 from ...services import market as market_service
 from ...services import ops as ops_service
 from ...services import regime as regime_service
-from ..deps import get_db, get_repos
+from ..deps import Database, Repos, get_db, get_repos
 from ..helpers import envelope
 
 router = APIRouter(tags=["overview"])

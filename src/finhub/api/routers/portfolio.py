@@ -3,9 +3,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from ...db.repositories import Repos
 from ...services import portfolio
-from ..deps import get_repos
+from ..deps import Repos, get_repos
 from ..helpers import envelope
 from ..schemas import PortfolioBacktestRequest
 

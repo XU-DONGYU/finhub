@@ -3,10 +3,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from ...db.repositories import Repos
 from ...errors import ValidationError
 from ...services import tracking
-from ..deps import get_repos
+from ..deps import Repos, get_repos
 from ..helpers import envelope
 
 router = APIRouter(tags=["track"])

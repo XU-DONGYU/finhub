@@ -3,11 +3,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from ...db.repositories import Repos
 from ...errors import ValidationError
-from ...parsing.symbols import infer_asset, normalize_code
 from ...services import analysis, market
-from ..deps import get_repos
+from ..deps import Repos, get_repos
 from ..helpers import envelope
 from ..schemas import GridAnalyzeRequest, SweepRequest
 
@@ -16,7 +14,6 @@ router = APIRouter(tags=["grid"])
 
 @router.post("/grid/analyze")
 def analyze(req: GridAnalyzeRequest, repos: Repos = Depends(get_repos)) -> dict:
-    normalize_code(req.code, infer_asset(req.code))
     data = analysis.analyze(
         req.code, repos=repos, capital=req.capital, fee_pct=req.fee_pct,
         min_fee=req.min_fee, main_ratio=req.main_ratio,
@@ -27,7 +24,6 @@ def analyze(req: GridAnalyzeRequest, repos: Repos = Depends(get_repos)) -> dict:
 
 @router.post("/grid/sweep")
 def sweep(req: SweepRequest, repos: Repos = Depends(get_repos)) -> dict:
-    normalize_code(req.code, infer_asset(req.code))
     data = analysis.sweep(
         req.code, repos=repos, capital=req.capital, fee_pct=req.fee_pct,
         min_fee=req.min_fee, history_days=req.history_days, calib_days=req.calib_days,
