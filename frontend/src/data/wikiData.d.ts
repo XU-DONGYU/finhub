@@ -18,6 +18,7 @@ export interface WikiGlossaryItem {
   modules?: string[];
   definition: string;
   formula?: string;
+  tip?: string;
   source?: string;
 }
 

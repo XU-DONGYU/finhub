@@ -920,6 +920,12 @@ export function WikiPage() {
                           <code className="font-mono">{item.formula}</code>
                         </p>
                       ) : null}
+                      {item.tip ? (
+                        <p className="wiki-term-tip mt-1.5 rounded border border-warn/30 bg-warn-soft/60 px-2.5 py-1 text-[11.5px] leading-relaxed text-ink">
+                          <span className="mr-1.5 font-semibold text-warn">实战提示</span>
+                          {item.tip}
+                        </p>
+                      ) : null}
                       {aliases ? (
                         <p className="wiki-term-alias mt-1.5 text-[11px] text-ink-3">别名：{aliases}</p>
                       ) : null}
