@@ -358,3 +358,58 @@ def test_route_count_docs_are_consistent():
         assert "八页 Hash 路由" not in text, f"{name} 仍在使用与导航表冲突的「八页」口径"
     assert "#/backtest" in tech and "兼容入口" in tech
     assert "WikiPage.tsx" in architecture and "tests/test_wiki_page.py" in architecture
+
+
+QUANT_RESEARCH_TERM_IDS = [
+    "hypothesis", "universe", "t-plus-0", "core-position-swing",
+    "survivorship-bias", "baseline", "benchmark", "explicit-costs",
+    "backtest", "walk-forward", "ablation-study", "overfitting",
+    "data-snooping", "cagr", "recovery-duration", "win-rate-payoff",
+    "alpha-beta", "information-ratio", "fee-to-gross-profit",
+    "regime-attribution", "paper-trading", "reconciliation", "kill-switch",
+]
+
+
+def test_wiki_includes_quant_research_glossary_and_no_pii():
+    data = _read(WIKI_DATA)
+    page = _read(WIKI_PAGE)
+    assert "量化研究" in data
+    assert "wiki-term-tip" in page and "实战提示" in page
+
+    # 隐私与纯前端防泄漏校验
+    for label, src in (("wikiData.js", data), ("WikiPage.tsx", page)):
+        for forbidden in (
+            "C:\\Users", "D:\\", "127.0.0.1", "http://", "https://",
+            "002541", "鸿路", "万0.854", "国盛",
+        ):
+            assert forbidden not in src, f"{label} 包含禁用敏感或外链标识：{forbidden}"
+
+    probe = _wiki_probe()
+    assert "research" in probe["moduleIds"]
+    assert probe["glossaryCount"] >= 102
+    assert set(QUANT_RESEARCH_TERM_IDS).issubset(probe["glossaryIds"])
+
+    # 验证新增词条的检索与定位行为
+    if NODE:
+        script = """
+import { filterGlossary, resolveTermId } from %s;
+process.stdout.write(JSON.stringify({
+  ablation: filterGlossary('消融实验', 'research').map((item) => item.id),
+  surv: resolveTermId('幸存者偏差'),
+  cagr: resolveTermId('CAGR'),
+}));
+""" % json.dumps(WIKI_DATA.resolve().as_uri())
+        completed = subprocess.run(
+            [NODE, "--input-type=module", "-e", script],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        res = json.loads(completed.stdout)
+        assert "ablation-study" in res["ablation"]
+        assert res["surv"] == "survivorship-bias"
+        assert res["cagr"] == "cagr"

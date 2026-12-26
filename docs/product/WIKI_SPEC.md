@@ -32,7 +32,7 @@
    - **图 2（第二章/第三章）：250 日分位箱体（P15/P20/P50/P80/P85）与 TTM Squeeze 波动率挤压对比图**；
    - **图 3（第四章）：无未来函数滚动时间窗（70% IS / 30% OOS）+ 63 日最终盲测时间轴图**。
 4. **第六章交互式「全站专有名词与缩写总表」**：
-   - 顶部提供**关键词实时搜索框**（同时匹配缩写、英文全称、中文名称与解释）+ **模块筛选 chips**（`全部` / `网格筛选` / `网格构建` / `5分钟回测` / `ETF重叠` / `主力追踪` / `运维与风控`）；
+   - 顶部提供**关键词实时搜索框**（同时匹配缩写、英文全称、中文名称与解释）+ **模块筛选 chips**（`全部` / `网格筛选` / `网格构建` / `5分钟回测` / `ETF重叠` / `主力追踪` / `运维与风控` / `量化研究`）；
    - 每个术语行/卡片展示：**术语/缩写** · **英文全称** · **中文含义** · **所属页面（带 `#/...` 快捷链接）** · **核心公式或阈值**。
 
 ---
@@ -230,6 +230,29 @@ Dev 需将下表完整录入 `wiki.js` 的 `GLOSSARY` 数据源，支持搜索�
 | 系统与运维 | `SSRF` | Server-Side Request Forgery | 服务端请求伪造防护，周报 Webhook 强制 HTTPS 且拒绝内网/本机/云元数据 IP | `#/ops` |
 | 系统与运维 | `KPI` / `CSV` | Key Performance Indicator / Comma-Separated Values | 关键指标卡片 / 筛选结果表格导出的逗号分隔文本格式 | `#/overview`, `#/screener` |
 | 系统与运维 | `BaoStock / fuyao / iFinD / csindex` | External Data Providers | 仓库接入的四类外部行情/指数权重源（`tencent` 为默认免费日 K/报价源） | `#/ops`, `#/overview` |
+| 量化研究 | `策略假设` (`hypothesis`) | Hypothesis | 交易规则背后的经济学、市场微观结构或行为金融学逻辑 | `#/wiki`, `#/screener` |
+| 量化研究 | `标的池` (`universe`) | Universe | 策略允许筛选与交易的证券集合（成分股 / 高流动性 ETF / 合规转债） | `#/wiki`, `#/screener` |
+| 量化研究 | `T+0 品种` (`t-plus-0`) | T+0 Intraday | 支持当日买入当日卖出的场内品种（可转债、跨境 ETF、商品/债券/货币 ETF） | `#/wiki`, `#/grid` |
+| 量化研究 | `底仓做 T` (`core-position-swing`) | Core-Position Swing | 持有 T+1 底仓并利用昨日可用份额配合日内波动高抛低吸摊低成本 | `#/wiki`, `#/grid` |
+| 量化研究 | `幸存者偏差` (`survivorship-bias`) | Survivorship Bias | 仅用当前存续标的回测历史、遗漏退市或调出标的导致的收益高估偏差 | `#/wiki`, `#/screener` |
+| 量化研究 | `基线模型` (`baseline`) | Baseline | 用于横向对照的最简原始策略版本（如固定等比网格），衡量改动真实增量 | `#/wiki`, `#/backtest` |
+| 量化研究 | `业绩基准` (`benchmark`) | Benchmark | 衡量策略风险调整价值的参照对象（如买入持有或宽基指数） | `#/wiki`, `#/backtest` |
+| 量化研究 | `显性交易成本` (`explicit-costs`) | Explicit Costs | 账单明确扣除的买卖佣金、过户费及股票卖出端印花税 | `#/wiki`, `#/grid` |
+| 量化研究 | `回测` (`backtest`) | Backtest | 在历史行情上按撮合与成本规则模拟策略执行以评估收益与回撤 | `#/wiki`, `#/backtest` |
+| 量化研究 | `滚动前推检验` (`walk-forward`) | Walk-Forward Analysis | 按时间滚动切分多组 IS→OOS 窗口，验证策略跨周期适应性 | `#/wiki`, `#/backtest` |
+| 量化研究 | `消融实验` (`ablation-study`) | Ablation Study | 控制变量法：每次仅增删单个模块或因子，量化其边际收益与回撤贡献 | `#/wiki`, `#/backtest` |
+| 量化研究 | `过拟合` (`overfitting`) | Overfitting | 参数或分支过度拟合历史随机噪声，导致样本外表现显著恶化 | `#/wiki`, `#/backtest` |
+| 量化研究 | `数据窥探偏差` (`data-snooping`) | Data Snooping Bias | 同一数据集反复暴力穷举只挑最优结果、将运气误判为实力的偏差 | `#/wiki`, `#/backtest` |
+| 量化研究 | `CAGR` (`cagr`) | Compound Annual Growth Rate | 复合年化增长率：按交易日基准将多期复利收益折算为年均复利增速 | `#/wiki`, `#/backtest` |
+| 量化研究 | `水下修复期` (`recovery-duration`) | Drawdown Recovery Duration | 净值从历史峰值回落至重新创出历史新高所经历的交易日数 | `#/wiki`, `#/backtest` |
+| 量化研究 | `胜率与单笔盈亏比` (`win-rate-payoff`) | Win Rate & Payoff Ratio | 盈利平仓次数占比与平均单笔盈利/亏损比值，共同决定单笔期望 | `#/wiki`, `#/backtest` |
+| 量化研究 | `Alpha 与 Beta` (`alpha-beta`) | Alpha & Beta | Beta 为随基准波动的系统性暴露，Alpha 为剥离 Beta 后的纯超额收益 | `#/wiki`, `#/backtest` |
+| 量化研究 | `信息比率 IR` (`information-ratio`) | Information Ratio | 年化超额收益除以跟踪误差，衡量稳定跑赢基准的效率 | `#/wiki`, `#/backtest` |
+| 量化研究 | `佣金占毛利比` (`fee-to-gross-profit`) | Fee / Gross Profit | 总交易税费占已实现毛盈利的百分比，用于体检摩擦耗损 | `#/wiki`, `#/grid` |
+| 量化研究 | `行情状态归因` (`regime-attribution`) | Regime Attribution | 按牛市、震荡、熊市或波动状态拆段统计表现，识别舒适区与天敌环境 | `#/wiki`, `#/backtest` |
+| 量化研究 | `仿真 / 模拟盘` (`paper-trading`) | Paper Trading | 接入实时行情但使用虚拟资金撮合的准实盘演练阶段 | `#/wiki`, `#/ops` |
+| 量化研究 | `实盘回测对齐` (`reconciliation`) | Reconciliation | 将实盘/仿真成交记录与同期重跑回测逐笔比对的日常审计流程 | `#/wiki`, `#/ops` |
+| 量化研究 | `风控熔断` (`kill-switch`) | Kill Switch | 触发极端回撤或仓位上限后自动停开新仓或减仓的风控硬闸门 | `#/wiki`, `#/ops` |
 
 ---
 

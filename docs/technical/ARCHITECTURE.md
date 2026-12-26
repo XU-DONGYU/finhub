@@ -409,7 +409,7 @@ finhub/
   定位章节/词条；第六章支持关键词实时搜索与模块标签筛选。
   `wikiData.js` 导出 `resolveSectionId()` / `resolveTermId()` / `filterGlossary()`
   纯函数，页面与测试共用；`tests/test_wiki_page.py` 既静态锁定六章、3 幅 SVG、
-  79 个词条与公式标识，也在 Node 可用时导入上述纯函数，覆盖 `ch1`/`chapter-1`
+  102 个词条（含「量化研究」全流程术语与实战提示）与公式标识，也在 Node 可用时导入上述纯函数，覆盖 `ch1`/`chapter-1`
   别名、非法 section/term 返回 null 的降级、大小写/中文关键词、空结果与
   模块标签组合筛选。口径来源仍以 `core/`、`backtest5m/` 与
   `docs/technical/METRIC-SOURCES.md` 为准。
