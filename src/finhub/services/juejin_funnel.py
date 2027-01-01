@@ -778,7 +778,12 @@ def refresh_paper_track(repos: Repos) -> dict[str, Any]:
     }
 
 
-def format_juejin_weekly_digest(repos: Repos, batch_id: str) -> str:
+def format_juejin_weekly_digest(
+    repos: Repos,
+    batch_id: str,
+    *,
+    include_ops_details: bool = True,
+) -> str:
     batch = repos.juejin.get_batch(batch_id)
     if not batch:
         return f"【finhub × 掘金周度精测】未找到批次 {batch_id}"
@@ -788,8 +793,13 @@ def format_juejin_weekly_digest(repos: Repos, batch_id: str) -> str:
     s1 = batch.get("stage1_summary") or {}
     recommended = [r for r in results if r.get("recommended")]
 
+    header_line = (
+        f"**批次**: `{batch_id}`（状态: `{batch.get('status')}` | Worker: `{batch.get('worker_host') or '-'}`）"
+        if include_ops_details
+        else f"**批次**: `{batch_id}`（状态: `{batch.get('status')}`）"
+    )
     lines = [
-        f"**批次**: `{batch_id}`（状态: `{batch.get('status')}` | Worker: `{batch.get('worker_host') or '-'}`）",
+        header_line,
         (
             f"**漏斗统计**: 初筛 **{s1.get('screened_count', 0)}** → "
             f"60d 粗筛晋级 **{len(batch.get('candidates') or [])}** → "
@@ -833,16 +843,17 @@ def format_juejin_weekly_digest(repos: Repos, batch_id: str) -> str:
             ]
         )
 
-    sims = repos.juejin.list_sim_snapshots()
-    if sims:
-        lines.append("")
-        lines.append("**本地仿真挂机：**")
-        for s in sims[:3]:
-            ret = s.get("total_return_pct")
-            ret_txt = f"{ret:+.2f}%" if isinstance(ret, (int, float)) else "-"
-            lines.append(
-                f"- {s.get('strategy_name')} (`{s.get('status')}`) | 净值 {s.get('nav')} | 累计 {ret_txt}"
-            )
+    if include_ops_details:
+        sims = repos.juejin.list_sim_snapshots()
+        if sims:
+            lines.append("")
+            lines.append("**本地仿真挂机：**")
+            for s in sims[:3]:
+                ret = s.get("total_return_pct")
+                ret_txt = f"{ret:+.2f}%" if isinstance(ret, (int, float)) else "-"
+                lines.append(
+                    f"- {s.get('strategy_name')} (`{s.get('status')}`) | 净值 {s.get('nav')} | 累计 {ret_txt}"
+                )
 
     return "\n".join(lines)
 
@@ -853,10 +864,15 @@ def send_juejin_weekly_notify(
     *,
     webhook: str | None = None,
     dry_run: bool = False,
+    include_ops_details: bool = True,
 ) -> dict[str, Any]:
     settings = get_settings()
     target_hook = (webhook or settings.juejin_notify_webhook or "").strip()
-    text = format_juejin_weekly_digest(repos, batch_id)
+    text = format_juejin_weekly_digest(
+        repos,
+        batch_id,
+        include_ops_details=include_ops_details,
+    )
     base_url = (settings.public_base_url or "").strip().rstrip("/")
     hub_url = f"{base_url}/#/juejin" if base_url else None
 
@@ -915,7 +931,9 @@ def complete_batch(
     notify_res: dict[str, Any] | None = None
     if send_notify:
         try:
-            notify_res = send_juejin_weekly_notify(repos, batch_id)
+            from . import user_notify
+
+            notify_res = user_notify.dispatch_juejin_weekly_all_users(repos, batch_id)
         except Exception as exc:  # noqa: BLE001 - 推送失败不阻断落库
             log.warning("juejin notify failed for batch %s: %s", batch_id, exc)
             notify_res = {"ok": False, "error": str(exc)}

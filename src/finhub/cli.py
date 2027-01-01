@@ -264,14 +264,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "daily-notify":
         import os
         from .errors import ValidationError
-        from .services import daily_brief
-        webhook = args.webhook or os.environ.get("FINHUB_NOTIFY_WEBHOOK", "")
+        from .services import user_notify
         hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
         try:
-            res = daily_brief.dispatch_daily_brief(
+            res = user_notify.dispatch_daily_brief_all_users(
                 repos,
-                webhook_url=webhook,
-                dry_run=args.dry_run or not webhook,
+                explicit_webhook=args.webhook,
+                dry_run=args.dry_run,
                 force=args.force,
                 target_date=args.date,
                 hub_url=hub_url,
@@ -279,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValidationError as exc:
             print(exc.message, file=sys.stderr)
             return 1
-        if args.dry_run or not webhook:
+        if args.dry_run or res.get("dry_run"):
             print(res.get("text", ""))
             return 0
         print(json.dumps(res, ensure_ascii=False))
@@ -287,14 +286,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "national-alert":
         import os
         from .errors import ValidationError
-        from .services import daily_brief
-        webhook = args.webhook or os.environ.get("FINHUB_NOTIFY_WEBHOOK", "")
+        from .services import user_notify
         hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
         try:
-            res = daily_brief.dispatch_national_alert(
+            res = user_notify.dispatch_national_alert_all_users(
                 repos,
-                webhook_url=webhook,
-                dry_run=args.dry_run or not webhook,
+                explicit_webhook=args.webhook,
+                dry_run=args.dry_run,
                 force=args.force,
                 target_date=args.date,
                 hub_url=hub_url,
@@ -302,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValidationError as exc:
             print(exc.message, file=sys.stderr)
             return 1
-        if args.dry_run or not webhook:
+        if args.dry_run or res.get("dry_run"):
             print(res.get("text", ""))
             return 0
         print(json.dumps(res, ensure_ascii=False))
@@ -327,13 +325,17 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(juejin_funnel.refresh_paper_track(repos))
         return 0
     if args.cmd == "juejin-notify":
-        from .services import juejin_funnel
-        res = juejin_funnel.send_juejin_weekly_notify(
-            repos, args.batch_id, webhook=args.webhook, dry_run=args.dry_run
+        from .services import user_notify
+        res = user_notify.dispatch_juejin_weekly_all_users(
+            repos,
+            args.batch_id,
+            explicit_webhook=args.webhook,
+            dry_run=args.dry_run,
         )
-        if args.dry_run or res.get("skipped"):
-            print(res.get("text", ""))
-            return 0
+        if args.dry_run or res.get("dry_run") or res.get("skipped"):
+            if "text" in res:
+                print(res.get("text", ""))
+                return 0
         _print_json(res)
         return 0 if res.get("ok") else 1
     if args.cmd == "user":

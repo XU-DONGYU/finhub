@@ -523,3 +523,10 @@ class AuthUserUpdateRequest(BaseModel):
 
 class AuthUserResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class NotifySettingsUpdateRequest(BaseModel):
+    feishu_webhook: str | None = Field(None, max_length=256)
+    notify_daily_brief: bool | None = None
+    notify_national_alert: bool | None = None
+    notify_juejin_weekly: bool | None = None
