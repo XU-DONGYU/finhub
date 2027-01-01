@@ -365,7 +365,7 @@ def _run_user_cmd(args, repos) -> int:
             return 0
         if cmd == "create":
             password = _read_secret_input(args.password_file, args.password_stdin, label="password")
-            user = auth_service.create_user(
+            auth_service.create_user(
                 repos,
                 username=args.username,
                 password=password,
@@ -373,11 +373,12 @@ def _run_user_cmd(args, repos) -> int:
                 display_name=args.display_name,
                 allow_legacy_length=bool(args.allow_legacy_length),
             )
-            _print_json({"ok": True, "user": user})
+            created = auth_service.get_user_by_username(repos, args.username)
+            _print_json({"ok": True, "user": created})
             return 0
         if cmd == "upsert":
             password = _read_secret_input(args.password_file, args.password_stdin, label="password")
-            user = auth_service.upsert_user(
+            auth_service.upsert_user(
                 repos,
                 username=args.username,
                 password=password,
@@ -386,20 +387,22 @@ def _run_user_cmd(args, repos) -> int:
                 is_active=not bool(args.inactive),
                 allow_legacy_length=bool(args.allow_legacy_length),
             )
-            _print_json({"ok": True, "user": user})
+            saved = auth_service.get_user_by_username(repos, args.username)
+            _print_json({"ok": True, "user": saved})
             return 0
         if cmd == "set-password":
             password = _read_secret_input(args.password_file, args.password_stdin, label="password")
             target = repos.user.get_by_username(args.username) if repos.user else None
             if target is None:
                 raise NotFoundError(f"用户 '{args.username}' 不存在")
-            user = auth_service.reset_user_password(
+            auth_service.reset_user_password(
                 repos,
                 int(target["id"]),
                 password,
                 allow_legacy_length=bool(args.allow_legacy_length),
             )
-            _print_json({"ok": True, "user": user})
+            saved = auth_service.get_user_by_username(repos, args.username)
+            _print_json({"ok": True, "user": saved})
             return 0
         if cmd == "set-active":
             target = repos.user.get_by_username(args.username) if repos.user else None

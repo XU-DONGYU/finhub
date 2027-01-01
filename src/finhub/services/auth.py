@@ -201,15 +201,13 @@ def _issue_session(
     return raw_token
 
 
-def authenticate(
+def verify_credentials(
     repos: Repos,
-    settings: Settings,
     *,
     username: str,
     password: str,
     ip: str = "",
-    user_agent: str = "",
-) -> tuple[str, dict[str, Any]]:
+) -> dict[str, Any]:
     assert repos.user is not None
     norm_user = (username or "").strip().lower()
     norm_ip = (ip or "unknown").strip() or "unknown"
@@ -227,10 +225,52 @@ def authenticate(
 
     _clear_pair_failures(norm_ip, norm_user)
     uid = int(row["id"])
-    raw_token = _issue_session(repos, settings, uid, ip=norm_ip, user_agent=user_agent)
     repos.user.touch_login(uid)
     refreshed = repos.user.get_by_id(uid) or row
-    return raw_token, sanitize_user(refreshed)
+    return sanitize_user(refreshed)
+
+
+def issue_session(
+    repos: Repos,
+    settings: Settings,
+    user_id: int,
+    *,
+    ip: str = "",
+    user_agent: str = "",
+) -> str:
+    return _issue_session(repos, settings, user_id, ip=ip, user_agent=user_agent)
+
+
+def get_user_by_id(repos: Repos, user_id: int) -> dict[str, Any] | None:
+    assert repos.user is not None
+    row = repos.user.get_by_id(user_id)
+    return sanitize_user(row) if row is not None else None
+
+
+def get_user_by_username(repos: Repos, username: str) -> dict[str, Any] | None:
+    assert repos.user is not None
+    row = repos.user.get_by_username(username)
+    return sanitize_user(row) if row is not None else None
+
+
+def authenticate(
+    repos: Repos,
+    settings: Settings,
+    *,
+    username: str,
+    password: str,
+    ip: str = "",
+    user_agent: str = "",
+) -> tuple[str, dict[str, Any]]:
+    user = verify_credentials(repos, username=username, password=password, ip=ip)
+    raw_token = issue_session(
+        repos,
+        settings,
+        int(user["id"]),
+        ip=(ip or "unknown").strip() or "unknown",
+        user_agent=user_agent,
+    )
+    return raw_token, user
 
 
 def _parse_utc(value: str | None) -> datetime | None:
@@ -422,6 +462,24 @@ def reset_user_password(
     return sanitize_user(refreshed)
 
 
+def update_own_password(
+    repos: Repos,
+    *,
+    user_id: int,
+    current_password: str,
+    new_password: str,
+) -> None:
+    assert repos.user is not None
+    target = repos.user.get_by_id(user_id)
+    if target is None or not target.get("is_active"):
+        raise AuthError("当前用户不存在或已停用")
+    if not verify_password(current_password or "", str(target.get("password_hash") or "")):
+        raise ValidationError("当前密码不正确")
+    valid_pwd = validate_password(new_password, allow_legacy_length=False)
+    repos.user.update_password(user_id, hash_password(valid_pwd))
+    repos.user.delete_user_sessions(user_id)
+
+
 def change_own_password(
     repos: Repos,
     settings: Settings,
@@ -434,18 +492,16 @@ def change_own_password(
     user_agent: str = "",
 ) -> tuple[str, dict[str, Any]]:
     del current_token
-    assert repos.user is not None
-    target = repos.user.get_by_id(user_id)
-    if target is None or not target.get("is_active"):
-        raise AuthError("当前用户不存在或已停用")
-    if not verify_password(current_password or "", str(target.get("password_hash") or "")):
-        raise ValidationError("当前密码不正确")
-    valid_pwd = validate_password(new_password, allow_legacy_length=False)
-    repos.user.update_password(user_id, hash_password(valid_pwd))
-    repos.user.delete_user_sessions(user_id)
-    new_raw_token = _issue_session(repos, settings, int(user_id), ip=ip, user_agent=user_agent)
-    refreshed = repos.user.get_by_id(user_id) or target
-    return new_raw_token, sanitize_user(refreshed)
+    update_own_password(
+        repos,
+        user_id=user_id,
+        current_password=current_password,
+        new_password=new_password,
+    )
+    new_raw_token = issue_session(repos, settings, int(user_id), ip=ip, user_agent=user_agent)
+    refreshed = get_user_by_id(repos, int(user_id))
+    assert refreshed is not None
+    return new_raw_token, refreshed
 
 
 def mint_smoke_session(

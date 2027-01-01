@@ -106,15 +106,20 @@ def auth_login(
     repos: Repos = Depends(get_repos),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
-    raw_token, user = auth_service.authenticate(
+    user = auth_service.verify_credentials(
         repos,
-        settings,
         username=req.username,
         password=req.password,
         ip=client_host(request),
+    )
+    session_token = auth_service.issue_session(
+        repos,
+        settings,
+        int(user["id"]),
+        ip=client_host(request),
         user_agent=request.headers.get("User-Agent", ""),
     )
-    _set_session_cookie(response, request, settings, raw_token)
+    _set_session_cookie(response, request, settings, session_token)
     csrf_token = ops_service.issue_csrf_token(repos, settings.csrf_ttl_seconds)
     ops_service.record_audit(
         repos,
@@ -156,18 +161,21 @@ def auth_change_password(
     uid = user.get("id")
     if uid is None:
         raise ValidationError("本地开发模式账号不支持修改密码")
-    current_token = request.cookies.get(settings.session_cookie_name)
-    new_token, updated = auth_service.change_own_password(
+    auth_service.update_own_password(
         repos,
-        settings,
         user_id=int(uid),
         current_password=req.current_password,
         new_password=req.new_password,
-        current_token=current_token,
+    )
+    session_token = auth_service.issue_session(
+        repos,
+        settings,
+        int(uid),
         ip=client_host(request),
         user_agent=request.headers.get("User-Agent", ""),
     )
-    _set_session_cookie(response, request, settings, new_token)
+    updated = auth_service.get_user_by_id(repos, int(uid)) or user
+    _set_session_cookie(response, request, settings, session_token)
     ops_service.record_audit(
         repos,
         actor_label(request, updated),
