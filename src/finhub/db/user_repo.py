@@ -357,3 +357,117 @@ class UserRepository:
                 (cutoff,),
             )
             return int(cur.rowcount or 0)
+
+    def get_notify_setting(self, user_id: int) -> dict[str, Any]:
+        uid = int(user_id)
+        with self.db.read() as conn:
+            row = conn.execute(
+                "SELECT user_id, feishu_webhook, notify_daily_brief, "
+                "notify_national_alert, notify_juejin_weekly, updated_at "
+                "FROM user_notify_setting WHERE user_id=?",
+                (uid,),
+            ).fetchone()
+            if row is None:
+                return {
+                    "user_id": uid,
+                    "feishu_webhook": "",
+                    "notify_daily_brief": True,
+                    "notify_national_alert": True,
+                    "notify_juejin_weekly": True,
+                    "updated_at": None,
+                }
+            return {
+                "user_id": int(row["user_id"]),
+                "feishu_webhook": str(row["feishu_webhook"] or ""),
+                "notify_daily_brief": bool(row["notify_daily_brief"]),
+                "notify_national_alert": bool(row["notify_national_alert"]),
+                "notify_juejin_weekly": bool(row["notify_juejin_weekly"]),
+                "updated_at": row["updated_at"],
+            }
+
+    def upsert_notify_setting(
+        self,
+        user_id: int,
+        *,
+        feishu_webhook: str | None = None,
+        notify_daily_brief: bool | None = None,
+        notify_national_alert: bool | None = None,
+        notify_juejin_weekly: bool | None = None,
+    ) -> None:
+        uid = int(user_id)
+        now = now_iso()
+        with self.db.write() as conn:
+            existing = conn.execute(
+                "SELECT feishu_webhook, notify_daily_brief, "
+                "notify_national_alert, notify_juejin_weekly "
+                "FROM user_notify_setting WHERE user_id=?",
+                (uid,),
+            ).fetchone()
+            if existing is None:
+                hook = str(feishu_webhook) if feishu_webhook is not None else ""
+                daily = 1 if (True if notify_daily_brief is None else notify_daily_brief) else 0
+                national = 1 if (True if notify_national_alert is None else notify_national_alert) else 0
+                juejin = 1 if (True if notify_juejin_weekly is None else notify_juejin_weekly) else 0
+            else:
+                hook = str(feishu_webhook) if feishu_webhook is not None else str(existing["feishu_webhook"] or "")
+                daily = (
+                    (1 if notify_daily_brief else 0)
+                    if notify_daily_brief is not None
+                    else int(existing["notify_daily_brief"])
+                )
+                national = (
+                    (1 if notify_national_alert else 0)
+                    if notify_national_alert is not None
+                    else int(existing["notify_national_alert"])
+                )
+                juejin = (
+                    (1 if notify_juejin_weekly else 0)
+                    if notify_juejin_weekly is not None
+                    else int(existing["notify_juejin_weekly"])
+                )
+            conn.execute(
+                """INSERT INTO user_notify_setting(
+                       user_id, feishu_webhook, notify_daily_brief,
+                       notify_national_alert, notify_juejin_weekly, updated_at
+                   ) VALUES(?,?,?,?,?,?)
+                   ON CONFLICT(user_id) DO UPDATE SET
+                       feishu_webhook=excluded.feishu_webhook,
+                       notify_daily_brief=excluded.notify_daily_brief,
+                       notify_national_alert=excluded.notify_national_alert,
+                       notify_juejin_weekly=excluded.notify_juejin_weekly,
+                       updated_at=excluded.updated_at""",
+                (uid, hook, daily, national, juejin, now),
+            )
+
+    def list_active_users_with_notify(self) -> list[dict[str, Any]]:
+        with self.db.read() as conn:
+            rows = conn.execute(
+                """SELECT
+                       u.id,
+                       u.username,
+                       u.display_name,
+                       u.role,
+                       COALESCE(s.feishu_webhook, '') AS feishu_webhook,
+                       COALESCE(s.notify_daily_brief, 1) AS notify_daily_brief,
+                       COALESCE(s.notify_national_alert, 1) AS notify_national_alert,
+                       COALESCE(s.notify_juejin_weekly, 1) AS notify_juejin_weekly,
+                       s.updated_at
+                   FROM users u
+                   LEFT JOIN user_notify_setting s ON s.user_id = u.id
+                   WHERE u.is_active = 1
+                   ORDER BY CASE u.role WHEN 'root' THEN 0 ELSE 1 END, u.id ASC"""
+            ).fetchall()
+            return [
+                {
+                    "id": int(r["id"]),
+                    "username": r["username"],
+                    "display_name": r["display_name"],
+                    "role": r["role"],
+                    "feishu_webhook": str(r["feishu_webhook"] or ""),
+                    "notify_daily_brief": bool(r["notify_daily_brief"]),
+                    "notify_national_alert": bool(r["notify_national_alert"]),
+                    "notify_juejin_weekly": bool(r["notify_juejin_weekly"]),
+                    "updated_at": r["updated_at"],
+                }
+                for r in rows
+            ]

@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import os
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, Query, Request
 
 from ...services import active_grid as ag_service
 from ...services import daily_brief as daily_brief_service
 from ...services import ops as ops_service
+from ...services import user_notify
 from ..deps import Repos, actor_label, get_current_user, get_repos
 from ..helpers import envelope
-from ..schemas import ActiveGridCreateRequest, ActiveGridUpdateRequest
+from ..schemas import ActiveGridCreateRequest, ActiveGridUpdateRequest, DailyNotifySendRequest
 
 router = APIRouter(tags=["my-grids"])
 
@@ -32,15 +33,27 @@ def get_my_grid_brief(
     repos: Repos = Depends(get_repos),
 ) -> dict:
     hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
+    is_root = user.get("role") == "root"
     brief = daily_brief_service.build_daily_brief(
         repos,
         target_date=date,
         user_id=user.get("id"),
+        include_ops_alerts=is_root,
     )
     trade_date = str(brief["trade_date"])
     title = f"FinHub 盘后决策简报 ({trade_date})"
     template = daily_brief_service.choose_feishu_template(brief)
-    text = daily_brief_service.format_daily_brief_markdown(brief, hub_url=hub_url)
+    text = daily_brief_service.format_daily_brief_markdown(
+        brief,
+        hub_url=hub_url,
+        include_ops_alerts=is_root,
+    )
+    ns = user_notify.get_user_notify_settings(repos, user)
+    already_sent = daily_brief_service.has_daily_notify_sent(
+        repos,
+        trade_date,
+        user_id=user.get("id"),
+    )
     return envelope(
         {
             "title": title,
@@ -48,10 +61,42 @@ def get_my_grid_brief(
             "trade_date": trade_date,
             "text": text,
             "brief": brief,
-            "can_send_notify": user.get("role") == "root",
+            "has_webhook": ns["has_effective_webhook"],
+            "already_sent": already_sent,
+            "can_send_notify": ns["has_effective_webhook"],
         },
         as_of=trade_date,
     )
+
+
+@router.post("/my-grids/brief/send")
+def send_my_grid_brief(
+    request: Request,
+    req: DailyNotifySendRequest | None = Body(default=None),
+    user: dict = Depends(get_current_user),
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    hub_url = os.environ.get("FINHUB_HUB_URL", "").strip() or None
+    force = bool(req.force) if req else False
+    target_date = req.date if req else None
+    result = user_notify.send_own_daily_brief(
+        repos,
+        user,
+        force=force,
+        target_date=target_date,
+        hub_url=hub_url,
+    )
+    ops_service.record_audit(
+        repos,
+        actor_label(request, user),
+        "my_grid.brief.send",
+        {
+            "ok": result.get("ok"),
+            "skipped": result.get("skipped"),
+            "trade_date": result.get("trade_date"),
+        },
+    )
+    return envelope(result)
 
 
 @router.post("/my-grids")

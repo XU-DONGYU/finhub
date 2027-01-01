@@ -128,6 +128,10 @@ _FIELD_LABELS: dict[str, str] = {
     "display_name": "显示名称",
     "role": "角色",
     "is_active": "启用状态",
+    "feishu_webhook": "飞书 Webhook 地址",
+    "notify_daily_brief": "每日盘后网格简报订阅",
+    "notify_national_alert": "盘前国家队异动快讯订阅",
+    "notify_juejin_weekly": "掘金周度精测报告订阅",
 }
 
 _LOCATION_LABELS = {

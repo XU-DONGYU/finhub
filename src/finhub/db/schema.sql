@@ -403,6 +403,15 @@ CREATE TABLE IF NOT EXISTS user_session (
 CREATE INDEX IF NOT EXISTS idx_user_session_user ON user_session(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_session_expires ON user_session(expires_at);
 
+CREATE TABLE IF NOT EXISTS user_notify_setting (
+    user_id               INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    feishu_webhook        TEXT NOT NULL DEFAULT '',
+    notify_daily_brief    INTEGER NOT NULL DEFAULT 1,
+    notify_national_alert INTEGER NOT NULL DEFAULT 1,
+    notify_juejin_weekly  INTEGER NOT NULL DEFAULT 1,
+    updated_at            TEXT NOT NULL
+);
+
 -- ---------------------------------------------------------------- 实盘网格账本与每日推送审计
 CREATE TABLE IF NOT EXISTS active_grid (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -430,10 +439,11 @@ CREATE TABLE IF NOT EXISTS notify_log (
     trade_date TEXT NOT NULL,
     status     TEXT NOT NULL CHECK (status IN ('sent','skipped','failed')),
     summary    TEXT,
+    user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_notify_log_sent_unique
-    ON notify_log(kind, trade_date) WHERE status = 'sent';
+    ON notify_log(kind, trade_date, COALESCE(user_id, 0)) WHERE status = 'sent';
 
 -- ---------------------------------------------------------------- 掘金双层漏斗精测、复盘与仿真聚合
 CREATE TABLE IF NOT EXISTS juejin_batch (

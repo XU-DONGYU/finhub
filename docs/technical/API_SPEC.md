@@ -46,8 +46,8 @@ HTTP 400 + `INVALID_ARGUMENT`：
 | GET | `/market/regime` | A 股市场环境判定器（300s TTL 缓存，日线或 ETF 追踪同步后自动失效）。融合近 20 个交易日全市场区间强弱（`median_return_pct`、`up_ratio_pct`）与近 5 个交易日国家队宽基 ETF 资金流（`net_amount`、`has_counter`、`has_signal`、`max_z`），输出 5 档状态 `code`（`support_bottom` 护盘筑底 / `range_bound` 箱体震荡 / `weak_downtrend` 弱势阴跌 / `overheated` 单边过热 / `unknown` 数据待同步）、`grid_adjustment`（上下沿非对称偏移与底仓倍率）与 `screener_filter`（推荐水位 `low` / `not_high`）；`applicable_assets` 为 `["stock","etf","cb"]` |
 | GET | `/market/quote?code=&asset=` | 实时快照（腾讯优先，fuyao/iFinD 降级） |
 | GET | `/market/bars?code=&days=&asset=` | 日 K（本地 DB） |
-| GET | `/ops/notify/preview` | 周报预览；`digest.screen_has_run` 与 `/health.last_screen_run` 同口径（空库为 false，此时正文写「尚未执行筛选」）；`env_configured` 表示是否配置了 `FINHUB_NOTIFY_WEBHOOK` |
-| POST | `/ops/notify/send` | 只向 `FINHUB_NOTIFY_WEBHOOK` 发送。请求体里的 `webhook_url` 被忽略。地址必须是 `https`，解析结果不能是回环、链路本地、私网或云元数据。未配置环境变量时返回 400。需要 `X-CSRF-Token` |
+| GET | `/ops/notify/preview` | 周报预览（仅限 `root`）；`digest.screen_has_run` 与 `/health.last_screen_run` 同口径（空库为 false，此时正文写「尚未执行筛选」）；`env_configured` 表示 `root` 个人绑定或 `FINHUB_NOTIFY_WEBHOOK` 是否已配置 |
+| POST | `/ops/notify/send` | 仅限 `root` + CSRF。优先向主 `root` 个人绑定 Webhook 发送，否则回退 `FINHUB_NOTIFY_WEBHOOK`。请求体里的 `webhook_url` 被忽略。地址必须是 `https`，解析结果不能是回环、链路本地、私网或云元数据。均未配置时返回 400 |
 
 周报筛选状态口径（`digest.screen_has_run` 与 `/health.last_screen_run`）：
 
@@ -495,6 +495,9 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 | POST | `/auth/login` | 公开+CSRF | 校验 `{username, password}`，写入 `HttpOnly`/`SameSite=Lax`（HTTPS 下含 `Secure`）Session Cookie 并返回新 `csrf_token`；账号不存在/停用/密码错误统一返回 `401 UNAUTHORIZED`「用户名或密码错误」；15 分钟内同 `(ip, username)` 失败 ≥10 次或同 IP ≥30 次返回 `429 RATE_LIMITED` |
 | POST | `/auth/logout` | 公开+CSRF | 删除数据库中的当前会话并清理 Cookie，旧 Cookie 重放返回 `401` |
 | POST | `/auth/change-password` | 登录用户+CSRF | 校验 `{current_password, new_password}`；当前密码错误返回 `400 INVALID_ARGUMENT`（不会踢出登录）；成功后吊销旧会话并轮换新 Session Cookie |
+| GET | `/auth/notify-settings` | 登录用户 | 返回脱敏通知配置 `{has_personal_webhook, has_webhook, webhook_masked, using_env_fallback, has_effective_webhook, notify_daily_brief, notify_national_alert, notify_juejin_weekly, is_root, updated_at}`（绝不返回原始 URL；非 `root` 的 `using_env_fallback` 恒为 `false`） |
+| PUT | `/auth/notify-settings` | 登录用户+CSRF | 更新个人飞书 Webhook（仅接受 `open.feishu.cn` / `open.larksuite.com` 的 `/open-apis/bot/v2/hook/<token>`；传 `""` 解绑，不传/传 `null` 保留原值）及三项订阅开关；返回脱敏视图，审计日志不落原始 URL |
+| POST | `/auth/notify-settings/test` | 登录用户+CSRF | 向当前用户有效 Webhook 发送连通性测试卡片；非 `root` 未绑定个人链接时返回 `400`（即使已设置 `FINHUB_NOTIFY_WEBHOOK`） |
 | GET | `/auth/users` | `root` | 列出所有用户（不含 `password_hash`）；普通用户返回 `403 FORBIDDEN` |
 | POST | `/auth/users` | `root`+CSRF | 创建用户 `{username, password, display_name, role}`；重名返回 `409 CONFLICT` |
 | PATCH | `/auth/users/{id}` | `root`+CSRF | 更新 `display_name` / `role` / `is_active`；禁止停用或降级最后一个启用 `root`，禁止停用当前登录管理员；停用后立即吊销该用户全部会话 |
@@ -522,7 +525,8 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/my-grids` | 获取当前用户的实盘/观察网格列表（只读本地最新日线与指标计算水位/挂单/健康度，按严重度排序） |
-| GET | `/my-grids/brief` | 获取当前用户的个人盘后决策简报预览；`user` 角色返回 `can_send_notify: false`，不暴露 `env_configured` 或 Webhook 信息 |
+| GET | `/my-grids/brief` | 获取当前用户的个人盘后决策简报预览；返回 `has_webhook`、`can_send_notify`、`already_sent`。非 `root` 强制 `source_alerts=[]`、正文不含「数据源异常」及他人网格，且不暴露 `env_configured` / 环境变量回退 |
+| POST | `/my-grids/brief/send` | 推送当前用户本人的盘后决策简报（需 `X-CSRF-Token`，支持 `force`、`date`）；非 `root` 未绑定个人 Webhook 返回 `400`（不回退环境变量），内容不含运维告警与他用户网格 |
 | POST | `/my-grids` | 新增实盘网格（需 `X-CSRF-Token`） |
 | PATCH | `/my-grids/{id}` | 修改网格参数、备注或切换运行状态（需 `X-CSRF-Token`） |
 | DELETE | `/my-grids/{id}` | 删除网格记录（需 `X-CSRF-Token`） |

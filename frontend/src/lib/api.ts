@@ -261,6 +261,26 @@ export const api = {
     return post('auth/change-password', payload, options);
   },
 
+  notifySettingsGet(options?: RequestOptions) {
+    return get('auth/notify-settings', null, options);
+  },
+
+  notifySettingsUpdate(
+    payload: {
+      feishu_webhook?: string | null;
+      notify_daily_brief?: boolean;
+      notify_national_alert?: boolean;
+      notify_juejin_weekly?: boolean;
+    },
+    options?: RequestOptions,
+  ) {
+    return request('auth/notify-settings', { ...options, method: 'PUT', body: payload });
+  },
+
+  notifySettingsTest(options?: RequestOptions) {
+    return post('auth/notify-settings/test', {}, { timeoutMs: 30000, ...options });
+  },
+
   authUsersList(options?: RequestOptions) {
     return get('auth/users', null, options);
   },
@@ -458,6 +478,10 @@ export const api = {
 
   myGridsBrief(date?: string, options?: RequestOptions) {
     return get('my-grids/brief', date ? { date } : null, { timeoutMs: 30000, ...options });
+  },
+
+  myGridsBriefSend(payload: { force?: boolean; date?: string } = {}, options?: RequestOptions) {
+    return post('my-grids/brief/send', payload, { timeoutMs: 30000, ...options });
   },
 
   backup(options?: RequestOptions) {

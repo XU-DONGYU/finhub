@@ -151,20 +151,24 @@ class OpsRepository:
             except ValueError:
                 return False
 
-    def has_notify_sent(self, kind: str, trade_date: str) -> bool:
+    def has_notify_sent(self, kind: str, trade_date: str, *, user_id: int | None = None) -> bool:
+        uid = int(user_id) if user_id is not None else 0
         with self.db.read() as conn:
             row = conn.execute(
-                "SELECT 1 FROM notify_log WHERE kind=? AND trade_date=? AND status='sent' LIMIT 1",
-                (kind, trade_date),
+                "SELECT 1 FROM notify_log "
+                "WHERE kind=? AND trade_date=? AND COALESCE(user_id, 0)=? AND status='sent' LIMIT 1",
+                (kind, trade_date, uid),
             ).fetchone()
             return row is not None
 
     def record_notify(self, kind: str, trade_date: str, status: str,
-                      summary: str | None = None) -> int:
+                      summary: str | None = None, *, user_id: int | None = None) -> int:
+        uid = int(user_id) if user_id is not None else None
         with self.db.write() as conn:
             cur = conn.execute(
-                "INSERT INTO notify_log(kind, trade_date, status, summary, created_at) VALUES(?,?,?,?,?)",
-                (kind, trade_date, status, summary, now_iso()),
+                "INSERT INTO notify_log(kind, trade_date, status, summary, user_id, created_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (kind, trade_date, status, summary, uid, now_iso()),
             )
             return int(cur.lastrowid)
 

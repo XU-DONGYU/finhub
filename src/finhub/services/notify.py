@@ -166,6 +166,9 @@ _BLOCKED_WEBHOOK_NAMES = {
 }
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 
+FEISHU_WEBHOOK_HOSTS = frozenset({"open.feishu.cn", "open.larksuite.com"})
+FEISHU_HOOK_PATH_PREFIX = "/open-apis/bot/v2/hook/"
+
 
 def _blocked_ip(raw: str) -> bool:
     try:
@@ -208,6 +211,47 @@ def check_webhook_url(url: str) -> str:
     if not addresses or any(_blocked_ip(addr) for addr in addresses):
         raise ValidationError("Webhook 地址不能指向回环、链路本地、私网或云元数据")
     return cleaned
+
+
+def check_feishu_webhook_url(url: str) -> str:
+    """严格校验飞书/Lark 官方自定义机器人 Webhook 地址（含公网 IP SSRF 防护）。"""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise ValidationError("飞书 Webhook 地址为空")
+    if len(cleaned) > 256:
+        raise ValidationError("飞书 Webhook 地址长度不能超过 256 个字符")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValidationError("飞书 Webhook 地址不能包含空白或控制字符")
+    target = check_webhook_url(cleaned)
+    parsed = urlsplit(target)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    path = parsed.path or ""
+    token = path[len(FEISHU_HOOK_PATH_PREFIX):] if path.startswith(FEISHU_HOOK_PATH_PREFIX) else ""
+    if (
+        host not in FEISHU_WEBHOOK_HOSTS
+        or not path.startswith(FEISHU_HOOK_PATH_PREFIX)
+        or not token
+        or "/" in token
+    ):
+        raise ValidationError(
+            "仅支持飞书官方自定义机器人 Webhook 地址（open.feishu.cn 或 open.larksuite.com）"
+        )
+    return target
+
+
+def mask_webhook_url(url: str) -> str:
+    """脱敏 Webhook URL，仅保留域名与末尾 4 位，避免泄漏机器人密钥。"""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlsplit(cleaned)
+    if parsed.path.startswith(FEISHU_HOOK_PATH_PREFIX):
+        token = parsed.path[len(FEISHU_HOOK_PATH_PREFIX):]
+        masked_token = f"****{token[-4:]}" if len(token) > 4 else "****"
+        return f"{parsed.scheme}://{parsed.netloc}{FEISHU_HOOK_PATH_PREFIX}{masked_token}"
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}/****"
+    return "****"
 
 
 def send_webhook(url: str, digest: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any]:

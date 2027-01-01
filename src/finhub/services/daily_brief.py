@@ -140,6 +140,7 @@ def build_daily_brief(
     target_date: str | None = None,
     top_candidates: int = 3,
     user_id: int | None = None,
+    include_ops_alerts: bool = True,
 ) -> dict[str, Any]:
     """构建只读的每日盘后网格决策简报（不写入任何数据库表）。"""
     effective_user_id = user_id
@@ -179,17 +180,22 @@ def build_daily_brief(
     exclude_codes = {str(it["code"]) for it in all_items if it["status"] in ("active", "watch")}
     candidates = _pick_candidates(repos, exclude_codes, limit=top_candidates)
 
-    sources = repos.ops.sources()
-    source_alerts = [
-        {
-            "source_id": s.get("source_id"),
-            "name": s.get("name"),
-            "stale": bool(s.get("stale")),
-            "error": s.get("error"),
-        }
-        for s in sources
-        if s.get("stale") or s.get("error")
-    ]
+    if include_ops_alerts:
+        sources = repos.ops.sources()
+        source_alerts = [
+            {
+                "source_id": s.get("source_id"),
+                "name": s.get("name"),
+                "stale": bool(s.get("stale")),
+                "error": s.get("error"),
+            }
+            for s in sources
+            if s.get("stale") or s.get("error")
+        ]
+        sources_initialized = bool(sources)
+    else:
+        source_alerts = []
+        sources_initialized = True
 
     return {
         "generated_at": now_iso(),
@@ -206,7 +212,7 @@ def build_daily_brief(
         "candidates": candidates,
         "screen_has_run": screening.screen_has_run(repos),
         "source_alerts": source_alerts,
-        "sources_initialized": bool(sources),
+        "sources_initialized": sources_initialized,
     }
 
 
@@ -233,7 +239,12 @@ def _status_emoji(status: str) -> str:
     }.get(status, "🟢")
 
 
-def format_daily_brief_markdown(brief: dict[str, Any], *, hub_url: str | None = None) -> str:
+def format_daily_brief_markdown(
+    brief: dict[str, Any],
+    *,
+    hub_url: str | None = None,
+    include_ops_alerts: bool = True,
+) -> str:
     """将每日简报格式化为紧凑的三段式飞书 Markdown。"""
     regime = brief.get("regime") or {}
     w5 = brief.get("market_5d")
@@ -301,7 +312,7 @@ def format_daily_brief_markdown(brief: dict[str, Any], *, hub_url: str | None = 
         lines.append("- 今日暂无处于低位黄金区的新候选标的")
 
     alerts = brief.get("source_alerts") or []
-    if alerts:
+    if include_ops_alerts and alerts:
         names = "、".join(str(a.get("name") or a.get("source_id")) for a in alerts[:3])
         lines.append(f"\n⚠️ 数据源异常：{names}")
     if hub_url and hub_url.strip():
@@ -345,9 +356,14 @@ def format_national_alert_markdown(alert: dict[str, Any], *, hub_url: str | None
     return "\n".join(lines)
 
 
-def has_daily_notify_sent(repos: Repos, trade_date: str) -> bool:
+def has_daily_notify_sent(
+    repos: Repos,
+    trade_date: str,
+    *,
+    user_id: int | None = None,
+) -> bool:
     """检查指定交易日的盘后决策简报是否已推送。"""
-    return repos.ops.has_notify_sent("daily", trade_date)
+    return repos.ops.has_notify_sent("daily", trade_date, user_id=user_id)
 
 
 def dispatch_daily_brief(
@@ -359,11 +375,21 @@ def dispatch_daily_brief(
     target_date: str | None = None,
     hub_url: str | None = None,
     user_id: int | None = None,
+    include_ops_alerts: bool = True,
 ) -> dict[str, Any]:
-    brief = build_daily_brief(repos, target_date=target_date, user_id=user_id)
+    brief = build_daily_brief(
+        repos,
+        target_date=target_date,
+        user_id=user_id,
+        include_ops_alerts=include_ops_alerts,
+    )
     trade_date = str(brief["trade_date"])
     title = f"FinHub 盘后决策简报 ({trade_date})"
-    text = format_daily_brief_markdown(brief, hub_url=hub_url)
+    text = format_daily_brief_markdown(
+        brief,
+        hub_url=hub_url,
+        include_ops_alerts=include_ops_alerts,
+    )
     template = choose_feishu_template(brief)
 
     if dry_run or not (webhook_url or "").strip():
@@ -386,7 +412,7 @@ def dispatch_daily_brief(
             "latest_bar_date": brief.get("latest_bar_date"),
         }
 
-    if not force and repos.ops.has_notify_sent("daily", trade_date):
+    if not force and repos.ops.has_notify_sent("daily", trade_date, user_id=user_id):
         return {
             "ok": True,
             "skipped": True,
@@ -402,7 +428,13 @@ def dispatch_daily_brief(
         hub_url=hub_url,
     )
     status = "sent" if res.get("ok") else "failed"
-    repos.ops.record_notify("daily", trade_date, status, summary=f"status={res.get('status_code')}")
+    repos.ops.record_notify(
+        "daily",
+        trade_date,
+        status,
+        summary=f"status={res.get('status_code')}",
+        user_id=user_id,
+    )
     return {"trade_date": trade_date, "title": title, "template": template, **res}
 
 
@@ -414,6 +446,7 @@ def dispatch_national_alert(
     force: bool = False,
     target_date: str | None = None,
     hub_url: str | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     alert = build_national_team_alert(repos, target_date=target_date)
     trade_date = str(alert.get("date") or dt.date.today().isoformat())
@@ -440,7 +473,7 @@ def dispatch_national_alert(
             "trade_date": trade_date,
         }
 
-    if not force and repos.ops.has_notify_sent("national_alert", trade_date):
+    if not force and repos.ops.has_notify_sent("national_alert", trade_date, user_id=user_id):
         return {
             "ok": True,
             "skipped": True,
@@ -458,5 +491,11 @@ def dispatch_national_alert(
         hub_url=hub_url,
     )
     status = "sent" if res.get("ok") else "failed"
-    repos.ops.record_notify("national_alert", trade_date, status, summary=f"tag={nt_tag}")
+    repos.ops.record_notify(
+        "national_alert",
+        trade_date,
+        status,
+        summary=f"tag={nt_tag}",
+        user_id=user_id,
+    )
     return {"trade_date": trade_date, "title": title, **res}

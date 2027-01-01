@@ -7,6 +7,7 @@ from ...config import Settings
 from ...errors import ValidationError
 from ...services import auth as auth_service
 from ...services import ops as ops_service
+from ...services import user_notify
 from ..deps import Repos, actor_label, get_current_user, get_repos, get_settings_dep, require_root_user
 from ..helpers import client_host, envelope
 from ..schemas import (
@@ -15,6 +16,7 @@ from ..schemas import (
     AuthUserCreateRequest,
     AuthUserResetPasswordRequest,
     AuthUserUpdateRequest,
+    NotifySettingsUpdateRequest,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -183,6 +185,61 @@ def auth_change_password(
         {"user_id": updated.get("id")},
     )
     return envelope({"user": updated})
+
+
+@router.get("/notify-settings")
+def get_notify_settings(
+    user: dict = Depends(get_current_user),
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    return envelope(user_notify.get_user_notify_settings(repos, user))
+
+
+@router.put("/notify-settings")
+def update_notify_settings(
+    req: NotifySettingsUpdateRequest,
+    request: Request,
+    user: dict = Depends(get_current_user),
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    uid = user.get("id")
+    if uid is None:
+        raise ValidationError("本地开发模式账号不支持保存通知设置")
+    user_notify.save_user_notify_settings(
+        repos,
+        int(uid),
+        feishu_webhook=req.feishu_webhook,
+        notify_daily_brief=req.notify_daily_brief,
+        notify_national_alert=req.notify_national_alert,
+        notify_juejin_weekly=req.notify_juejin_weekly,
+    )
+    saved = user_notify.get_user_notify_settings(repos, user)
+    ops_service.record_audit(
+        repos,
+        actor_label(request, user),
+        "auth.notify_settings.update",
+        {
+            "webhook_updated": req.feishu_webhook is not None,
+            "has_personal_webhook": saved["has_personal_webhook"],
+        },
+    )
+    return envelope(saved)
+
+
+@router.post("/notify-settings/test")
+def test_notify_settings(
+    request: Request,
+    user: dict = Depends(get_current_user),
+    repos: Repos = Depends(get_repos),
+) -> dict:
+    result = user_notify.send_test_notification(repos, user)
+    ops_service.record_audit(
+        repos,
+        actor_label(request, user),
+        "auth.notify_settings.test",
+        {"ok": result.get("ok"), "status_code": result.get("status_code")},
+    )
+    return envelope(result)
 
 
 @router.get("/users")

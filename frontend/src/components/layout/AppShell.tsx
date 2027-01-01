@@ -17,6 +17,7 @@ import {
   Menu,
   X,
   User,
+  Bell,
   KeyRound,
   LogOut,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useGlobalState } from '@/hooks/useGlobalState';
 import { useAuth } from '@/hooks/useAuth';
 import { ChangePasswordModal } from '@/components/auth/ChangePasswordModal';
+import { NotifySettingsModal } from '@/components/auth/NotifySettingsModal';
 
 export interface NavRouteItem {
   readonly key: string;
@@ -72,6 +74,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
   const [changePwdOpen, setChangePwdOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
@@ -320,6 +323,18 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                       role="menuitem"
                       onClick={() => {
                         setUserMenuOpen(false);
+                        setNotifyOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-xs font-medium text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
+                    >
+                      <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>通知设置</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUserMenuOpen(false);
                         setChangePwdOpen(true);
                       }}
                       className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-xs font-medium text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
@@ -471,6 +486,17 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                       </span>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      setNotifyOpen(true);
+                    }}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-[6px] border border-border bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-2 hover:bg-surface-2 hover:text-ink"
+                  >
+                    <Bell className="h-3 w-3" aria-hidden="true" />
+                    通知设置
+                  </button>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
@@ -505,6 +531,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
         </div>
       )}
 
+      <NotifySettingsModal open={notifyOpen} onClose={() => setNotifyOpen(false)} />
       <ChangePasswordModal open={changePwdOpen} onClose={() => setChangePwdOpen(false)} />
 
       {/* Main content area */}

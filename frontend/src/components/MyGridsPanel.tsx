@@ -93,6 +93,9 @@ export function MyGridsPanel() {
   const regime = obj(brief.regime);
   const nt = obj(brief.national_team);
   const regimeTone = (String(regime.tone || 'idle') as BadgeTone) || 'idle';
+  const canSend = isRoot
+    ? Boolean(previewData.env_configured || previewData.has_webhook)
+    : Boolean(previewData.can_send_notify || previewData.has_webhook);
 
   const refreshGrids = () => {
     queryClient.invalidateQueries({ queryKey: ['my-grids'] });
@@ -126,7 +129,9 @@ export function MyGridsPanel() {
     setSending(true);
     try {
       await ensureCsrf();
-      const res = await api.opsDailyNotifySend({ force });
+      const res = isRoot
+        ? await api.opsDailyNotifySend({ force })
+        : await api.myGridsBriefSend({ force });
       const d = obj(res.data);
       if (d.skipped) {
         toast(`已跳过推送（${String(d.reason || '已发送')}）`, 'info');
@@ -228,7 +233,7 @@ export function MyGridsPanel() {
           <span className="text-[11px] text-ink-3">
             {isRoot
               ? `共 ${filteredItems.length} 条记录 · 每日 17:10 定时推送飞书`
-              : `共 ${filteredItems.length} 条记录 · 定时飞书推送由 root 管理员统一配置`}
+              : `共 ${filteredItems.length} 条记录 · 可在右上角用户菜单「通知设置」绑定个人飞书`}
           </span>
         </div>
 
@@ -407,10 +412,12 @@ export function MyGridsPanel() {
         title={String(previewData.title || '今日盘后决策简报预览')}
         subtitle={
           isRoot
-            ? previewData.env_configured
-              ? `Webhook 已配置 · ${previewData.already_sent ? '今日已推送过' : '今日尚未推送'}`
-              : '尚未配置 FINHUB_NOTIFY_WEBHOOK（仅本地预览）'
-            : '基于你的实盘网格与最新市场水温生成（个人预览）'
+            ? canSend
+              ? `Webhook 已就绪 · ${previewData.already_sent ? '今日已推送过' : '今日尚未推送'}`
+              : '未配置飞书 Webhook（仅本地预览）'
+            : canSend
+              ? '已绑定个人飞书 · 仅含你的实盘网格（无运维告警）'
+              : '尚未绑定个人飞书（右上角用户菜单 → 通知设置）'
         }
         onClose={() => setBriefOpen(false)}
         foot={
@@ -419,7 +426,20 @@ export function MyGridsPanel() {
               <span className="text-[11px] text-ink-3">定时任务：交易日 17:10 盘后简报 / 次日 08:55 国家队异动</span>
               <button
                 type="button"
-                disabled={!previewData.env_configured || sending}
+                disabled={!canSend || sending}
+                onClick={() => handleSendTest(true)}
+                className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {sending ? '发送中…' : '立即推送到飞书'}
+              </button>
+            </>
+          ) : canSend ? (
+            <>
+              <span className="text-[11px] text-ink-3">个人推送：仅含你的实盘网格与市场水温（无运维告警）</span>
+              <button
+                type="button"
+                disabled={!canSend || sending}
                 onClick={() => handleSendTest(true)}
                 className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
               >
@@ -428,7 +448,7 @@ export function MyGridsPanel() {
               </button>
             </>
           ) : (
-            <span className="text-[11px] text-ink-3">定时飞书推送由 root 管理员统一配置</span>
+            <span className="text-[11px] text-ink-3">在右上角用户菜单「通知设置」绑定飞书后即可推送</span>
           )
         }
       >
@@ -442,11 +462,14 @@ export function MyGridsPanel() {
               <Badge label={`卡片色调：${String(previewData.template || 'blue')}`} tone={regimeTone} />
               {isRoot ? (
                 <Badge
-                  label={previewData.env_configured ? '飞书 Webhook 已就绪' : '未配置 FINHUB_NOTIFY_WEBHOOK'}
-                  tone={previewData.env_configured ? 'good' : 'warn'}
+                  label={canSend ? 'Webhook 已就绪' : '未配置飞书 Webhook'}
+                  tone={canSend ? 'good' : 'warn'}
                 />
               ) : (
-                <Badge label="个人简报预览" tone="info" />
+                <Badge
+                  label={canSend ? '已绑定个人飞书 · 仅含你的实盘网格（无运维告警）' : '尚未绑定个人飞书（右上角用户菜单 → 通知设置）'}
+                  tone={canSend ? 'good' : 'idle'}
+                />
               )}
             </div>
             <pre className="whitespace-pre-wrap rounded-[8px] border border-border bg-surface-2/60 p-3.5 font-mono text-xs leading-relaxed text-ink">

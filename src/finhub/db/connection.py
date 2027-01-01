@@ -31,8 +31,9 @@ class Database:
     def init(self) -> None:
         sql = SCHEMA_PATH.read_text(encoding="utf-8")
         with self.connect() as conn:
-            # 兼容旧库：schema.sql 含 idx_active_grid_user_status 索引，需先补齐 user_id 列再执行 DDL
+            # 兼容旧库：schema.sql 含 idx_active_grid_user_status 与 notify_log(user_id) 唯一索引，需先补齐列再执行 DDL
             self._ensure_active_grid_user_id(conn)
+            self._ensure_notify_log_user_id(conn)
             conn.executescript(sql)
             row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
             if not row or row[0] is None:
@@ -60,6 +61,28 @@ class Database:
             conn.execute(
                 "ALTER TABLE active_grid ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE"
             )
+
+    @staticmethod
+    def _ensure_notify_log_user_id(conn: sqlite3.Connection) -> None:
+        """若旧库已存在 notify_log 但缺少 user_id 列或旧版双列唯一索引，先行升级。"""
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='notify_log'"
+        ).fetchone()
+        if exists is None:
+            return
+        cols = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(notify_log)").fetchall()
+        }
+        if "user_id" not in cols:
+            conn.execute(
+                "ALTER TABLE notify_log ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE"
+            )
+        idx_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_notify_log_sent_unique'"
+        ).fetchone()
+        if idx_row is not None and "user_id" not in str(idx_row[0] or "").lower():
+            conn.execute("DROP INDEX IF EXISTS idx_notify_log_sent_unique")
 
     @staticmethod
     def _repair_star_tencent_lot(conn: sqlite3.Connection) -> None:

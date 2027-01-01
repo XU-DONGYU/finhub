@@ -395,6 +395,20 @@ finhub/
 - 参数用 Pydantic 限制范围；代码用白名单正则；SQL 全部参数化。
 - 回归锚点：`tests/test_auth_and_multiuser.py::test_unauthenticated_protected_apis_return_401_with_security_headers`、`::test_rbac_user_vs_root_permissions`、`::test_active_grid_strict_user_isolation`、`::test_legacy_db_migration_claims_orphan_grids_for_root`。
 
+运维与用户飞书通知严格隔离与多用户订阅（Issue #219）：
+- **存储与旧库迁移**：
+  - `schema.sql` 新增 `user_notify_setting` 表（`user_id` 主键外键级联、`feishu_webhook`、`notify_daily_brief`、`notify_national_alert`、`notify_juejin_weekly`、`updated_at`）。
+  - `notify_log` 新增 `user_id` 可空外键列，唯一索引升级为 `idx_notify_log_sent_unique ON notify_log(kind, trade_date, COALESCE(user_id, 0)) WHERE status = 'sent'`，支持按用户独立幂等去重；`Database.init()` 前置调用 `_ensure_notify_log_user_id()` 自动补列并重建旧版双列唯一索引。
+- **Webhook 校验与脱敏**（`src/finhub/services/notify.py`）：
+  - `check_feishu_webhook_url()` 在通用 SSRF 公网 IP 校验（`check_webhook_url()`）基础上强制限定飞书/Lark 官方域名白名单（`open.feishu.cn` / `open.larksuite.com`）、固定路径前缀 `/open-apis/bot/v2/hook/`、非空无斜杠 token、`<=256` 字符且无空白/控制字符。
+  - `mask_webhook_url()` 对外仅返回脱敏地址（飞书保留域名与末尾 4 位，其他域名脱敏为 `scheme://netloc/****`）；`save_user_notify_settings()` 返回 `None`，避免原始 URL 流入 API 响应或审计日志（`audit_log` 仅记录 `webhook_updated` 与 `has_personal_webhook`）。
+- **分流派发与隔离矩阵**（`src/finhub/services/user_notify.py`）：
+  - 非 `root` 用户绝不回退到全局环境变量 `FINHUB_NOTIFY_WEBHOOK` / `FINHUB_JUEJIN_WEBHOOK`（`using_env_fallback` 恒为 `False`），未绑定个人 Webhook 时无法测试或发送个人简报（返回 `400`），定时派发时按 `no_webhook` 跳过；`root` 优先使用个人绑定，未绑定时回退环境变量。
+  - `daily_brief.build_daily_brief()` 与 `format_daily_brief_markdown()` 通过 `include_ops_alerts` 隔离运维信息：非 `root` 请求/推送强制 `include_ops_alerts=False`（`source_alerts=[]`，不含「数据源异常」且不含他用户网格）；`root` 保持 `include_ops_alerts=True`。
+  - `juejin_funnel.format_juejin_weekly_digest()` 通过 `include_ops_details` 输出双版本：`root` 含 `worker_host` 与「本地仿真挂机」运行态；非 `root` 仅含脱敏推荐标的与漏斗统计。
+  - `dispatch_daily_brief_all_users()`、`dispatch_national_alert_all_users()`、`dispatch_juejin_weekly_all_users()` 遍历活跃用户独立派发，尊重各自订阅开关，单用户失败异常捕获不阻断其余用户，并按 `(kind, trade_date, user_id)` 独立去重。
+- 回归锚点：`tests/test_user_notifications.py::test_check_feishu_webhook_url_accepts_official_hosts`、`::test_check_feishu_webhook_url_rejects_invalid_urls`、`::test_notify_settings_lifecycle_and_env_fallback_isolation`、`::test_brief_and_ops_notify_strict_isolation`、`::test_dispatch_daily_brief_all_users_isolation_resilience_and_dedup`、`::test_dispatch_juejin_weekly_all_users_sanitizes_non_root_edition`、`::test_legacy_notify_log_migration_upgrades_unique_index`。
+
 ## 7. 前端
 
 - `/hub/` 单页应用（React 18 + TypeScript + Vite + Tailwind CSS + TanStack Query + React Router），
