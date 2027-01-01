@@ -1,6 +1,6 @@
 # finhub API（v1）
 
-基础路径：`/hub/api/v1`（开发直连 `http://127.0.0.1:8200/api/v1`）。
+基础路径：`/api/v1`（`https://reversion.top/api/v1`；兼容反代前缀 `/hub/api/v1`；开发直连 `http://127.0.0.1:8200/api/v1`）。
 所有成功响应：
 
 ```json

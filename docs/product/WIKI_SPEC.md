@@ -6,14 +6,13 @@
 
 ## 1. 页面定位、路由与技术约束
 
-- **导航入口**：在 [src/finhub/web/index.html](../../src/finhub/web/index.html) 顶部主导航 `#main-nav` 新增第 7 项：
-  `<a href="#/wiki" data-route="wiki">网格百科</a>`
-- **前端路由**：在 [src/finhub/web/static/js/main.js](../../src/finhub/web/static/js/main.js) 的 `routes` 注册 `wiki: { title: '网格百科', mount: wikiPage.mount }`，模块文件为 `src/finhub/web/static/js/pages/wiki.js`。
+- **导航入口**：在 [frontend/src/components/layout/AppShell.tsx](../../frontend/src/components/layout/AppShell.tsx) 的 `SECONDARY_NAV_ITEMS`（「更多」下拉菜单与移动端抽屉）中注册：`{ key: 'wiki', path: '/wiki', label: '网格百科', icon: BookOpen }`（对应路由 `#/wiki`）。
+- **前端路由**：在 [frontend/src/App.tsx](../../frontend/src/App.tsx) 的 `<Routes>` 注册 `<Route path="/wiki" element={<WikiPage />} />`，`ROUTE_TITLES` 配置 `wiki: '网格百科'`，页面组件为 `frontend/src/pages/WikiPage.tsx`，词条数据源为 `frontend/src/data/wikiData.js`。
 - **锚点与参数支持**：支持 `#/wiki?term=<id>`（以及 `#/wiki?section=<sec>`），页面挂载后自动滚动并高亮对应术语卡片或章节；若 `term` 带有筛选词也自动预填到术语搜索框或精准展开。
-- **纯前端零依赖约束**（受 `tests/test_web_assets.py` 强制守卫）：
-  - 原生 ES Modules + CSS + 内置 SVG，**严禁引入任何 `http://` / `https://` 外链 CDN、MathJax/KaTeX 外部脚本或 `node_modules`**；
-  - **严禁内联事件处理器**（`onclick=` 等），统一使用 `addEventListener` 事件委托；
-  - 适配 `app.css` 亮色 / 暗色主题变量。
+- **离线预构建零运行时依赖约束**（受 `tests/test_web_assets.py` 与 `tests/test_wiki_page.py` 强制守卫）：
+  - 前端源码使用 React 18 + TypeScript + Vite + Tailwind CSS，构建产物预编译输出至 `src/finhub/web/` 随仓库提交；生产部署与 Python CI 无需 Node.js；
+  - `WikiPage.tsx` 与 `wikiData.js` 为纯静态前端模块，**严禁发起任何后端 API / `fetch` 请求**，**严禁引入任何 `http://` / `https://` 外链 CDN、MathJax/KaTeX 外部脚本或内联事件处理器**；
+  - 适配 `frontend/src/index.css` 与 `frontend/src/styles/tokens.css` 的亮色 / 暗色主题变量（`--surface`、`--accent` 等）。
 
 ---
 
@@ -31,8 +30,8 @@
    - **图 1（第一章/第三章）：等比网格档位、底仓格、现金格与破网止损示意图**（标出 `upper`、`lower`、`anchor_price`、上方待卖底仓、下方待买现金、`gap`、`stop_price`）；
    - **图 2（第二章/第三章）：250 日分位箱体（P15/P20/P50/P80/P85）与 TTM Squeeze 波动率挤压对比图**；
    - **图 3（第四章）：无未来函数滚动时间窗（70% IS / 30% OOS）+ 63 日最终盲测时间轴图**。
-4. **第六章交互式「全站专有名词与缩写总表」**：
-   - 顶部提供**关键词实时搜索框**（同时匹配缩写、英文全称、中文名称与解释）+ **模块筛选 chips**（`全部` / `网格筛选` / `网格构建` / `5分钟回测` / `ETF重叠` / `主力追踪` / `运维与风控` / `量化研究`）；
+4. **第六章交互式「全站专有名词与缩写总表」（当前共收录 102 个词条）**：
+   - 顶部提供**关键词实时搜索框**（同时匹配缩写、英文全称、中文名称、解释与「实战提示」）+ **模块筛选 chips**（`全部` / `网格筛选` / `网格构建` / `5分钟回测` / `ETF重叠` / `主力追踪` / `运维与风控` / `量化研究`）；
    - 每个术语行/卡片展示：**术语/缩写** · **英文全称** · **中文含义** · **所属页面（带 `#/...` 快捷链接）** · **核心公式或阈值**。
 
 ---
@@ -169,7 +168,7 @@
 
 ### 第六章：全站专有名词与缩写总表（交互式检索字典）
 
-Dev 需将下表完整录入 `wiki.js` 的 `GLOSSARY` 数据源，支持搜索框与分类筛选，并确保不遗漏任何页面出现的缩写/专有名词：
+Dev 需将下表完整录入 `frontend/src/data/wikiData.js` 的 `GLOSSARY` 数据源（现共收录 **102 个词条**，覆盖量化研究全生命周期），支持搜索框与分类筛选，并确保不遗漏任何页面出现的缩写/专有名词：
 
 | 类别 | 缩写 / 术语 | 英文全称 / 源码标识 | 中文含义与说明 | 所属页面 |
 |---|---|---|---|---|
@@ -258,7 +257,7 @@ Dev 需将下表完整录入 `wiki.js` 的 `GLOSSARY` 数据源，支持搜索�
 
 ## 4. 验收标准（供 `tests/test_wiki_page.py` 与 QA 核对）
 
-1. `index.html` 主导航存在 `href="#/wiki"` 且 `main.js` 已注册 `wiki` 路由；`tests/test_web_assets.py` 的 `ROUTES` 与 `NAV_ROUTES` 同步更新并通过。
-2. `wiki.js` 零外链 URL、零 CDN、零内联事件（通过 `test_web_assets.py` 全部静态守卫）。
-3. 页面完整渲染 6 大逻辑章节、至少 3 幅内置 `<svg>` 原理简图、所有核心维度指标与公式、以及上述专有名词/缩写词典（支持搜索框与模块筛选交互，支持 `#/wiki?term=...` 定位）。
-4. `USER_GUIDE.md` 第 2 节导航表同步加入 `网格百科 (#/wiki)`；`docs/technical/ARCHITECTURE.md` 同步更新前端路由总数与模块说明。
+1. `frontend/src/components/layout/AppShell.tsx` 的 `SECONDARY_NAV_ITEMS` 注册 `path: '/wiki'`（「网格百科」），且 `frontend/src/App.tsx` 注册 `path="/wiki"` 与 `ROUTE_TITLES.wiki`；构建产物已同步至 `src/finhub/web/`。
+2. `WikiPage.tsx` 与 `wikiData.js` 零外链 URL、零 CDN、零运行时 API / `fetch` 请求、零敏感信息（通过 `tests/test_web_assets.py` 与 `tests/test_wiki_page.py` 全部静态守卫）。
+3. 页面完整渲染 6 大逻辑章节、至少 3 幅内置 `<svg>` 原理简图、所有核心维度指标与公式、以及 102 个专有名词/缩写词典（支持搜索框、量化研究等模块筛选交互，以及 `#/wiki?term=...` / `?section=...` 定位）。
+4. `USER_GUIDE.md` 第 2 节导航表同步包含 `网格百科 (#/wiki)`；`docs/technical/ARCHITECTURE.md` 与 `docs/technical/TECH-ARCHITECTURE.md` 同步更新路由与模块说明。

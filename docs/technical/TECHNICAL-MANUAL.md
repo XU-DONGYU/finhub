@@ -3,25 +3,26 @@
 > 适用对象：负责开发、维护、扩展或部署 FinHub 的工程师。
 > 本文档基于最新代码库编写，涵盖系统分层架构、核心算法与交易规则、5 分钟回测子系统、数据底座、外部数据源链路、前端架构、CLI 与定时巡检、以及质量保障体系。
 >
-> 关联文档：[TECH-ARCHITECTURE.md](TECH-ARCHITECTURE.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [API.md](API.md) · [backtest5m.md](backtest5m.md) · [OPERATIONS.md](OPERATIONS.md) · [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)
+> 关联文档：[MODULE-ARCHITECTURE.md](MODULE-ARCHITECTURE.md) · [TECH-ARCHITECTURE.md](TECH-ARCHITECTURE.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [API_SPEC.md](API_SPEC.md) · [backtest5m.md](backtest5m.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [RQALPHA-CHECKLIST.md](RQALPHA-CHECKLIST.md)
 
 ---
 
 ## 1. 系统总览与设计原则
 
-**FinHub** 是一个面向 A 股股票、场内 ETF、可转债及美股 ETF 的**模块化单体（Modular Monolith）**量化研究与网格交易分析平台。
+**FinHub**（当前 `v1.32.2`）是一个面向 A 股股票、场内 ETF、可转债及美股 ETF 的**模块化单体（Modular Monolith）**量化研究与网格交易分析平台。
 
 ### 1.1 技术栈
 - **后端**：Python 3（本地 3.11 / 生产 3.14）· FastAPI + Starlette + Pydantic v2 + Uvicorn
-- **数值与回测**：NumPy · pandas（解析/QuantStats 路径）· Optuna（TPE 贝叶斯参数搜索，可选）· QuantStats（绩效报告，可选）
-- **数据存储**：SQLite（WAL 模式）：业务主库 `data/finhub.db` + 5 分钟/日线缓存库 `data/intraday.sqlite3`
-- **前端**：原生 HTML + CSS + ES Modules（无构建器、无打包、无外部 CDN）
-- **部署与运维**：nginx（反代 `/hub/`、登录门禁、限流、600s 超时）+ systemd（常驻服务 + 定时任务）+ Git 自动拉取部署
+- **数值与原生加速**：NumPy · pandas（解析/QuantStats 路径）· 强制 C99 原生扩展（`setup.py` 以严格 IEEE-754 浮点精度编译 `src/finhub/core/_stats_c.c` 与 `src/finhub/backtest5m/_engine_c.c`）· Optuna（TPE 贝叶斯参数搜索，可选）· QuantStats（绩效报告，可选）
+- **数据存储**：SQLite（WAL 模式）：业务主库 `data/finhub.db`（6 个领域 Repository + 幂等迁移）+ 5 分钟/日线缓存库 `data/intraday.sqlite3`
+- **前端**：React 18 + TypeScript + Vite + Tailwind CSS v3 + TanStack Query + React Router + 按需引入 ECharts + 本地 `@fontsource/inter` 字体；源码位于 `frontend/`，经 `vite build` 编译输出离线静态产物至 `src/finhub/web/` 随仓库提交（零外链 CDN，生产与 Python CI 无需 Node.js）
+- **安全与隔离**：内置多用户认证（`scrypt` 随机盐密码哈希 + SHA-256 会话 Cookie + RBAC + CSRF + 防爆破限流），个人实盘网格（`active_grid`）与飞书通知（`user_notify.py`）严格按用户隔离，运维接口与告警仅限 `root`
+- **部署与运维**：nginx TLS 反代（`https://reversion.top/` 直连 FinHub，`/kb/` 保留 `/_kb_check`；限流与 600s 超时）+ systemd（常驻服务与业务定时器统一 `User=ubuntu`，`finhub-autodeploy.service` 为 `User=root`）+ Git 自动拉取部署
 
 ### 1.2 核心设计原则
-1. **依赖单向流动**：`web → api → services → core → parsing/sources → db`，禁止反向依赖。
-2. **核心计算纯函数化**：`finhub/core/` 不依赖 FastAPI、requests 或 sqlite3，支持完全离线单元测试。
-3. **5 分钟回测子系统独立**：`finhub/backtest5m/` 不 import `core/services/sources/web`，由 AST 测试守卫静态检查，防止架构退化。
+1. **依赖单向流动**：`frontend → api → services → core → parsing/sources → db`，由 `runtime.py` 中立装配根消除反向依赖，并由 `tests/test_architecture_boundaries.py` AST 守卫静态检查。
+2. **核心计算纯函数化**：`src/finhub/core/` 不依赖 FastAPI、requests 或 sqlite3（仅 `core/backtest.py` 允许单向委托 `backtest5m`），支持完全离线单元测试。
+3. **5 分钟回测子系统独立**：`src/finhub/backtest5m/` 禁止 import `api/services/core/sources/parsing/db/web/migration/runtime`，由 AST 测试守卫静态检查，防止架构退化。
 4. **严格无未来函数（Look-Ahead Free）**：所有回测与参数寻优构建网格区间、ATR 时，只使用测试窗开始日**严格早于（`<`）**该日的历史日线。
 5. **不伪造数据**：数据源缺失时明确降级、报错或显示 `—`，不做随机补造或插值。
 
@@ -31,13 +32,14 @@
 
 | 层级 | 目录 | 核心模块与职责 |
 |---|---|---|
-| **显示层** | `finhub/web/` | `index.html`、原生 ES Modules（`main.js`、`router.js`、`api.js`、`ui.js`、`charts.js`、`format.js`、`memory.js`、`plateau.js`）及 6 个业务页面（`overview.js`、`screener.js`、`grid.js`、`backtest.js`、`track.js`、`overlap.js`、`ops.js`） |
-| **接口层** | `finhub/api/` | `app.py`（CSP/CSRF/GZip/缓存中间件）、`schemas.py`（Pydantic 契约）、`deps.py`、`helpers.py`、`routers/`（`overview`/`screener`/`grid`/`backtest`/`track`/`overlap`/`ops`） |
-| **应用层** | `finhub/services/` | `sync.py`（增量同步）、`screening.py`（全市场筛选）、`analysis.py`（单票网格分析）、`market.py`（行情快照与日 K）、`tracking.py`（ETF 申赎/龙虎榜/重叠）、`plateau.py`、`jobs.py`、`ops.py`、`cache.py`、`notify.py`（每周巡检推送） |
-| **核心层** | `finhub/core/` | `indicators_stats.py`、`indicators_vol.py`、`metrics_canonical.py`、`grid_engine.py`、`backtest.py`、`screen_config.py`、`screen_rules.py`、`cb_engine.py`、`etf_flow.py`、`main_force.py`、`overlap.py`、`risk.py`、`plateau.py` |
-| **5m 独立子系统** | `finhub/backtest5m/` | `data.py`（只读 SQLite）、`grid.py`（区间与等比网格生成）、`engine.py`（事件驱动逐 bar 撮合）、`metrics.py`（绩效指标与高原评分）、`optimizer.py`（Optuna TPE）、`report.py`（HTML 报告）、`service.py`（`run_single`/`run_plateau`/`run_optimize`）、`router.py` |
-| **适配与解析层** | `finhub/sources/` & `finhub/parsing/` | `symbols.py`（`infer_asset`/`normalize_code`）、`http.py`（超时/退避/脱敏）、`registry.py`（能力链+熔断）、`tencent.py`、`fuyao.py`、`ifind.py`、`intraday.py`（BaoStock → 东方财富 → 腾讯） |
-| **数据层** | `finhub/db/` | `connection.py`（SQLite WAL）、`schema.sql`、`migrations.py`、`repositories.py`（Repository / UnitOfWork） |
+| **显示层** | `frontend/` → `src/finhub/web/` | React 18 + Vite 离线 SPA：`App.tsx`（`AuthGate` + Hash 路由）、`components/layout/AppShell.tsx`（顶栏、主题、用户菜单、`root` `/ops` 入口）、`components/auth/`（`LoginScreen` / `NotifySettingsModal` / `ChangePasswordModal`）、`pages/`（`HomePage`、`OverviewPage`、`ComparePage`、`ScreenerPage`、`GridPage`、`BacktestWorkspace`、`TrackPage`、`OverlapPage`、`JuejinPage`、`OpsPage`、`WikiPage`）、`data/wikiData.js`（102 词条纯静态百科）及 `components/{grid,backtest,screener,ops,charts,ui}/` |
+| **接口层** | `src/finhub/api/` | `app.py`（内置 Session/RBAC/CSRF/CSP/GZip/中文校验错误映射）、`schemas.py`（Pydantic v2 契约）、`deps.py`、`helpers.py`、`routers/`（11 组领域路由：`overview`/`screener`/`grid`/`backtest`/`track`/`overlap`/`portfolio`/`juejin`/`active_grid`/`auth`/`ops`） |
+| **中立装配根** | `src/finhub/runtime.py` | 集中装配 DB / Repos / HTTP / Registry / Cache 单例，供 `api`、`cli`、`services` 共用 |
+| **应用层** | `src/finhub/services/` | `auth.py`（认证/RBAC/限流）、`user_notify.py`（按用户分流与隔离）、`daily_brief.py`（盘后简报与盘前国家队快讯）、`notify.py`（周报与 SSRF/飞书域名校验）、`active_grid.py`、`juejin_funnel.py`、`intraday_ensure.py`、`portfolio.py`、`regime.py`、`sync.py`、`screening.py`、`analysis.py`、`market.py`、`tracking.py`（门面拆解 `tracking_etf`/`tracking_overlap`/`tracking_dragon`/`tracking_main_force`）、`jobs.py`、`ops.py`、`backup.py`、`cache.py` |
+| **核心层** | `src/finhub/core/` | `_stats_c.c`（强制 C99 统计加速）、`indicators_stats.py`、`indicators_vol.py`、`metrics_canonical.py`、`etf_meta.py`（叶子模块）、`grid_engine.py`、`backtest.py`（唯一桥接 `backtest5m`）、`portfolio.py`、`screen_config.py`、`screen_rules.py`、`cb_engine.py`、`etf_flow.py`、`main_force.py`、`market_compare.py`、`market_regime.py`、`overlap.py`、`active_grid.py`、`risk.py` |
+| **5m 独立子系统** | `src/finhub/backtest5m/` | `_engine_c.c`（强制 C99 仿真内核）、`cache.py`（结果缓存）、`data.py`（只读 SQLite）、`params.py`、`trade_rules.py`、`grid.py`、`engine.py`、`metrics.py`、`optimizer.py`、`optimize_runner.py`、`plateau_runner.py`、`report.py`、`report_render.py`、`service.py`、`router.py` |
+| **适配与解析层** | `src/finhub/sources/` & `src/finhub/parsing/` | 适配：`base.py`、`http.py`（超时/退避/脱敏）、`registry.py`（能力链+熔断）、`tencent.py`、`fuyao.py`、`ifind.py`、`csindex.py`、`track_feeds.py`、`intraday.py`（BaoStock → 东方财富 → 腾讯）；解析：`symbols.py`、`tencent.py`、`fuyao.py`、`ifind.py`、`files.py` |
+| **数据层** | `src/finhub/db/` | `connection.py`（SQLite WAL + 幂等迁移）、`schema.sql`（单一 DDL）、`common.py`、`repositories.py`（`Repos` 门面）及 **6 个领域 Repository**：`market_repo.py`、`screen_repo.py`、`track_repo.py`、`juejin_repo.py`、`ops_repo.py`、`user_repo.py` |
 
 ---
 
@@ -108,9 +110,20 @@
 ### 5.2 BaoStock 会话隔离（`sources/intraday.py`）
 - `_BaoStockSession` 在进入时保存 `socket.getdefaulttimeout()`，仅在会话期间临时设为 `BAOSTOCK_SOCKET_TIMEOUT=30`，并在 `__exit__` 及登录异常路径的 `finally` 中无条件恢复原全局超时。
 
-### 5.3 CLI 与每周巡检推送（`cli.py` & `services/notify.py`）
-- 数据同步与备份：`python -m finhub.cli sync [screen|track|overlap|dragon|all]`、`backup`（保留最近 `FINHUB_BACKUP_KEEP` 份，默认 7）、`initdb`。`sync` 分支与 `services/jobs.py::JOBS` 对齐；外部数据源失败时输出 `{"ok": false, "error": {...}}` 结构化 JSON 并返回非零退出码，`sync all` 保留各阶段 `error` 摘要，详见 `ARCHITECTURE.md` §8.1。
-- 每周巡检推送：`python -m finhub.cli weekly-notify [--webhook URL] [--top-n 5] [--dry-run]`。HTTP `POST /api/v1/ops/notify/send` 只使用环境变量 `FINHUB_NOTIFY_WEBHOOK`，忽略请求体里的地址。`send_webhook` 只接受 `https`，并拒绝解析到回环、链路本地、私网或云元数据的地址；命令行 `--webhook` 走同一套校验。支持飞书、企业微信、钉钉与通用 JSON Webhook。
+### 5.3 CLI、账号管理与飞书通知隔离（`cli.py`、`services/notify.py` & `services/user_notify.py`）
+- 数据同步与备份：`python -m finhub.cli sync [screen|track|overlap|dragon|universe|all]`、`backup`（保留最近 `FINHUB_BACKUP_KEEP` 份，默认 7）、`initdb`。`sync` 分支与 `services/jobs.py::JOBS` 对齐；外部数据源失败时输出 `{"ok": false, "error": {...}}` 结构化 JSON 并返回非零退出码，`sync all` 保留各阶段 `error` 摘要，详见 `ARCHITECTURE.md` §8.1。
+- **4 类飞书通知渠道**：
+  1. `weekly-notify [--webhook URL] [--top-n 5] [--dry-run]`：每周巡检推送（HTTP `POST /api/v1/ops/notify/send` 仅 `root` 可调用且只使用环境变量 `FINHUB_NOTIFY_WEBHOOK`，忽略请求体地址；`send_webhook` 强制 `https` 并阻断回环/链路本地/私网/云元数据 IP）；
+  2. `daily-notify [--webhook URL] [--dry-run] [--force] [--date YYYY-MM-DD]`：交易日 `17:10`（`finhub-daily-notify.timer`）向活跃、已订阅且已绑定 Webhook 的用户独立推送《盘后决策简报》；
+  3. `national-alert [--webhook URL] [--dry-run] [--force] [--date YYYY-MM-DD]`：周二至周六 `08:55`（`finhub-national-alert.timer`）盘前国家队异动快讯（无异动静默跳过）；
+  4. `juejin-notify --batch-id ID [--webhook URL] [--dry-run]`：掘金周度精测决策简报（另有 `juejin-funnel`、`juejin-paper-track` 配合 `finhub-juejin-funnel.timer` 运行）。
+- **运维与用户通知隔离（`services/user_notify.py`）**：
+  - 个人飞书 Webhook 与三项订阅开关保存在 `user_notify_setting`（仅允许 `open.feishu.cn` / `open.larksuite.com` 官方路径，API 返回仅含脱敏值 `webhook_masked`）；
+  - `notify_log` 按 `(kind, trade_date, COALESCE(user_id, 0)) WHERE status = 'sent'` 独立去重；
+  - 非 `root` 用户**绝不回退**服务器环境变量 `FINHUB_NOTIFY_WEBHOOK` / `FINHUB_JUEJIN_WEBHOOK`，也不接收数据源异常、过期巡检、Worker 主机或仿真挂机等运维信息（`daily_brief` 通过 `include_ops_alerts` 隔离，掘金简报对普通用户仅推送脱敏版）。
+- **账号管理 CLI（`python -m finhub.cli user`）**：
+  - 支持 `list`、`create`、`upsert`、`set-password`、`set-active`、`mint-smoke-session`、`revoke-session`（通过 `--password-file` / `--password-stdin` / `--token-stdin` 传入凭证，输出从不包含密码哈希）；
+  - `create`/`upsert`/`set-password` 支持 `--allow-legacy-length`，修改密码/停用/更新时自动吊销目标用户旧会话。
 - 周报空状态：`build_weekly_digest` 产出 `screen_has_run`，与 `GET /api/v1/health` 的 `last_screen_run` 共用 `services.screening.last_screen_run_at`——优先看最后一次成功的 `screen` 任务，否则看最新 `screen_run`（已结束用 `finished_at`，运行中用 `started_at`）。运行中、失败但已结束的 run 都算“已执行过筛选”。空库两者皆无时，各类别写「尚未执行筛选」；已有筛选运行但通过列表为空时，仍写「暂无通过筛选的标的」，避免把“还没跑筛选”误报成“筛选后没有合格标的”。成功任务缺 `finished_at` 的脏数据按未执行处理，不静默回退 `screen_run`。旧库缺 `screen_run`/`job_run` 表或 run 的 `started_at`/`finished_at` 都为空时降级为 `screen_has_run=false`，不抛异常，也不写入新 run。两份入口不再各自实现该判断，防止口径漂移。
 - 数据源状态空状态：`build_weekly_digest` 一次性读取 `repos.ops.sources()`，除既有的 `source_alerts` 外新增 `sources_initialized: bool(sources)`。`format_digest_markdown` 的渲染优先级为：`source_alerts` 非空 → 「■ 数据源异常告警（N）」；否则 `sources_initialized is False` → 「■ 数据源状态：尚未同步（暂无状态记录）」；否则 → 「■ 数据源状态：全部正常」。缺省 `sources_initialized` 的旧摘要按 `True` 处理，保持向后兼容；因此空库（刚 `initdb`、`source_status` 无记录）不会再误报「全部正常」。
 
@@ -176,6 +189,13 @@ python scripts/verify_concurrency.py --workers 4 --tasks 6
 python -m pytest tests -q
 ```
 5 分钟回测口径的完整测试锚点见 `docs/technical/ARCHITECTURE.md` §9.1；关键测试守卫包括：
+- `tests/test_architecture_boundaries.py`：全仓库 AST 分层边界守卫（含延迟导入与 `TYPE_CHECKING`），锁定主链单向、`core` 禁 I/O（仅 `core/backtest.py` 单向委托 `backtest5m`）、`backtest5m` 完全隔离、`api/routers` 禁互引与直连 `repos.<attr>`、`utils` 与叶子中立模块零内部依赖；
+- `tests/test_native_acceleration.py`：强制 C99 扩展（`_stats_c` / `_engine_c`）加载与数值精度一致性；
+- `tests/test_auth_and_multiuser.py` & `tests/test_user_notifications.py`：内置多用户认证（`scrypt`/Session/RBAC/CSRF/限流/会话吊销）、`active_grid` 按 `user_id` 隔离、个人飞书通知绑定脱敏与普通用户绝不回退 env Webhook；
+- `tests/test_daily_brief.py`、`tests/test_active_grid_core.py` & `tests/test_active_grid_api.py`：盘后简报（`include_ops_alerts` 隔离）、盘前国家队快讯与实盘网格体检/CRUD；
+- `tests/test_juejin_repo.py`、`tests/test_juejin_funnel.py` & `tests/test_juejin_router.py`：掘金周度粗筛、批次仓储、Worker Bearer Token 鉴权与脱敏报告；
+- `tests/test_portfolio_core.py`、`tests/test_portfolio_service.py` & `tests/test_portfolio_api.py`：低重叠 ETF 组合联合回测与重叠诊断；
+- `tests/test_compare_api.py`、`tests/test_market_regime.py` & `tests/test_systemd_units.py`：区间复盘、市场环境判定与 systemd 单元 `User=ubuntu` 契约校验；
 - `tests/test_backtest5m_data.py`：AST 静态扫描禁止 `backtest5m` 跨包 import；
 - `tests/test_backtest5m_rules.py`：T+1、佣金、ETF 免印花税、沪深股票过户费、一字板涨跌停锁死、`volume=0` 停牌不撮合且阻断止损清仓、`volume` 缺失兼容、双边滑点、跳空止损与滑点叠加、逐笔费用只计一次、轻量寻优一致性、单网格 1 手/自动底仓、`pct_250`/`median_atr` 区间算法；
 - `tests/test_backtest5m_limit_pct.py`：未指定 `price_limit_pct` 时按主板/创业板/科创板/ETF/可转债/北交所推导，带前缀未知板块降级 9.9%，裸代码按股票兼容，ST 显式 5.0% / 显式 0 关闭（同时断言 `default_limit_pct` 仍在），且板块默认阈值真正参与一字板判定（端到端）；
