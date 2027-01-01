@@ -8,6 +8,34 @@ const PLACEHOLDER_RE = /(__CSRF_TOKEN__|\{\{\s*CSRF_TOKEN\s*\}\})/;
 
 let cachedCsrf = '';
 
+const unauthorizedListeners = new Set<() => void>();
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  unauthorizedListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function setCsrfToken(token: string): void {
+  cachedCsrf = String(token || '').trim();
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    if (meta) meta.setAttribute('content', cachedCsrf);
+    if (document.body) document.body.setAttribute('data-csrf-token', cachedCsrf);
+  }
+}
+
 export class ApiError extends Error {
   code: string;
   status: number;
@@ -59,12 +87,7 @@ export async function ensureCsrf(options: RequestOptions = {}): Promise<string> 
       ? String(data.token || data.csrf_token || data.csrfToken || '')
       : '';
   if (!token) throw new ApiError('服务端未返回 CSRF Token', { code: 'CSRF_MISSING' });
-  cachedCsrf = token;
-  if (typeof document !== 'undefined') {
-    const meta = document.querySelector('meta[name="csrf-token"]');
-    if (meta) meta.setAttribute('content', cachedCsrf);
-    if (document.body) document.body.setAttribute('data-csrf-token', cachedCsrf);
-  }
+  setCsrfToken(token);
   return cachedCsrf;
 }
 
@@ -157,7 +180,8 @@ export async function request<T = any>(path: string, options: RequestOptions = {
     if (token) headers['X-CSRF-Token'] = token;
   }
 
-  const url = API_BASE + '/' + path.replace(/^\/+/, '') + buildQuery(query);
+  const normalizedPath = path.replace(/^\/+/, '');
+  const url = API_BASE + '/' + normalizedPath + buildQuery(query);
 
   let response: Response;
   try {
@@ -180,6 +204,9 @@ export async function request<T = any>(path: string, options: RequestOptions = {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && normalizedPath !== 'auth/login' && normalizedPath !== 'auth/me') {
+      notifyUnauthorized();
+    }
     const info = extractErrorMessage(payload, response.status);
     throw new ApiError(info.message, { code: info.code, status: response.status, detail: info.detail });
   }
@@ -218,6 +245,45 @@ function del<T = any>(path: string, options: RequestOptions = {}) {
 }
 
 export const api = {
+  authMe(options?: RequestOptions) {
+    return get('auth/me', null, options);
+  },
+
+  authLogin(payload: { username: string; password: string }, options?: RequestOptions) {
+    return post('auth/login', payload, options);
+  },
+
+  authLogout(options?: RequestOptions) {
+    return post('auth/logout', {}, options);
+  },
+
+  authChangePassword(payload: { current_password: string; new_password: string }, options?: RequestOptions) {
+    return post('auth/change-password', payload, options);
+  },
+
+  authUsersList(options?: RequestOptions) {
+    return get('auth/users', null, options);
+  },
+
+  authUsersCreate(
+    payload: { username: string; password: string; display_name?: string; role?: 'root' | 'user' },
+    options?: RequestOptions,
+  ) {
+    return post('auth/users', payload, options);
+  },
+
+  authUsersUpdate(
+    id: number,
+    payload: { display_name?: string; role?: 'root' | 'user'; is_active?: boolean },
+    options?: RequestOptions,
+  ) {
+    return patch('auth/users/' + encodeURIComponent(String(id)), payload, options);
+  },
+
+  authUsersResetPassword(id: number, payload: { new_password: string }, options?: RequestOptions) {
+    return post('auth/users/' + encodeURIComponent(String(id)) + '/reset-password', payload, options);
+  },
+
   health(options?: RequestOptions) {
     return get('health', null, options);
   },
@@ -388,6 +454,10 @@ export const api = {
 
   myGridsDelete(id: number, options?: RequestOptions) {
     return del('my-grids/' + encodeURIComponent(String(id)), { timeoutMs: 15000, ...options });
+  },
+
+  myGridsBrief(date?: string, options?: RequestOptions) {
+    return get('my-grids/brief', date ? { date } : null, { timeoutMs: 30000, ...options });
   },
 
   backup(options?: RequestOptions) {

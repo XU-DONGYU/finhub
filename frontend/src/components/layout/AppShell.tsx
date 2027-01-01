@@ -16,9 +16,14 @@ import {
   Monitor,
   Menu,
   X,
+  User,
+  KeyRound,
+  LogOut,
 } from 'lucide-react';
 import { useTheme } from '@/hooks/useTheme';
 import { useGlobalState } from '@/hooks/useGlobalState';
+import { useAuth } from '@/hooks/useAuth';
+import { ChangePasswordModal } from '@/components/auth/ChangePasswordModal';
 
 export interface NavRouteItem {
   readonly key: string;
@@ -62,10 +67,14 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
   const location = useLocation();
   const { mode, resolvedDark, setMode, toggleTheme } = useTheme();
   const { service } = useGlobalState();
+  const { authEnabled, user, isRoot, logout } = useAuth();
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [changePwdOpen, setChangePwdOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
 
   const activeRoute = (() => {
     const seg = location.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase() || 'home';
@@ -77,6 +86,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
   useEffect(() => {
     setMobileOpen(false);
     setMoreOpen(false);
+    setUserMenuOpen(false);
   }, [location.pathname, location.search]);
 
   useEffect(() => {
@@ -96,6 +106,24 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
       document.removeEventListener('keydown', onKey);
     };
   }, [moreOpen]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUserMenuOpen(false);
+    };
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [userMenuOpen]);
 
   const dotCls =
     service.tone === 'ok'
@@ -225,20 +253,22 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
               </span>
             </div>
 
-            <Link
-              to={OPS_NAV_ITEM.path}
-              data-route={OPS_NAV_ITEM.key}
-              aria-label={OPS_NAV_ITEM.label}
-              title={OPS_NAV_ITEM.label}
-              aria-current={activeRoute === OPS_NAV_ITEM.key ? 'page' : undefined}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors hover:no-underline ${
-                activeRoute === OPS_NAV_ITEM.key
-                  ? 'border-accent bg-accent-soft text-accent'
-                  : 'border-border bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink'
-              }`}
-            >
-              <Database className="h-4 w-4" aria-hidden="true" />
-            </Link>
+            {isRoot && (
+              <Link
+                to={OPS_NAV_ITEM.path}
+                data-route={OPS_NAV_ITEM.key}
+                aria-label={OPS_NAV_ITEM.label}
+                title={OPS_NAV_ITEM.label}
+                aria-current={activeRoute === OPS_NAV_ITEM.key ? 'page' : undefined}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors hover:no-underline ${
+                  activeRoute === OPS_NAV_ITEM.key
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-border bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink'
+                }`}
+              >
+                <Database className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            )}
 
             <button
               id="theme-toggle"
@@ -255,6 +285,64 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                 <Moon className="h-4 w-4 pointer-events-none" aria-hidden="true" />
               )}
             </button>
+
+            {authEnabled && user && (
+              <div ref={userMenuRef} className="relative hidden sm:block">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={userMenuOpen}
+                  aria-label="账户菜单"
+                  onClick={() => setUserMenuOpen((v) => !v)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-xs text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
+                >
+                  <User className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="max-w-[96px] truncate font-mono font-medium text-ink">{user.username}</span>
+                  {user.role === 'root' && (
+                    <span className="rounded bg-accent-soft px-1 py-0.5 text-[10px] font-semibold leading-none text-accent">
+                      root
+                    </span>
+                  )}
+                  <ChevronDown className={`h-3 w-3 transition-transform ${userMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+                </button>
+                {userMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="账户操作"
+                    className="absolute right-0 top-[calc(100%+6px)] z-50 w-44 rounded-card border border-border-strong bg-surface p-1.5 shadow-drawer"
+                  >
+                    <div className="border-b border-border px-2.5 py-1.5 mb-1">
+                      <div className="truncate text-xs font-semibold text-ink">{user.display_name || user.username}</div>
+                      <div className="truncate font-mono text-[10px] text-ink-3">{user.username} · {user.role === 'root' ? '管理员' : '普通用户'}</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        setChangePwdOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-xs font-medium text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
+                    >
+                      <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>修改密码</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        logout();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-xs font-medium text-danger hover:bg-danger-soft transition-colors"
+                    >
+                      <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>退出登录</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <Link
               to="/grid"
@@ -315,7 +403,7 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                 <div className="pt-2 pb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-ink-3 border-t border-border/60">
                   更多工具
                 </div>
-                {[...SECONDARY_NAV_ITEMS, OPS_NAV_ITEM].map((item) => {
+                {(isRoot ? [...SECONDARY_NAV_ITEMS, OPS_NAV_ITEM] : SECONDARY_NAV_ITEMS).map((item) => {
                   const Icon = item.icon;
                   const isActive = activeRoute === item.key;
                   return (
@@ -370,6 +458,45 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
                   })}
                 </div>
               </div>
+              {authEnabled && user && (
+                <div className="border-t border-border p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-ink truncate">
+                      <User className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
+                      {user.username}
+                    </span>
+                    {user.role === 'root' && (
+                      <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                        root
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileOpen(false);
+                        setChangePwdOpen(true);
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-[6px] border border-border bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-2 hover:bg-surface-2 hover:text-ink"
+                    >
+                      <KeyRound className="h-3 w-3" aria-hidden="true" />
+                      修改密码
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileOpen(false);
+                        logout();
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-[6px] border border-danger/30 bg-surface px-2 py-1.5 text-[11px] font-medium text-danger hover:bg-danger-soft"
+                    >
+                      <LogOut className="h-3 w-3" aria-hidden="true" />
+                      退出登录
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="border-t border-border px-3 py-2.5 text-[11px] text-ink-3 font-mono">
                 {service.text}
               </div>
@@ -377,6 +504,8 @@ export function AppShell({ children }: Readonly<AppShellProps>) {
           </aside>
         </div>
       )}
+
+      <ChangePasswordModal open={changePwdOpen} onClose={() => setChangePwdOpen(false)} />
 
       {/* Main content area */}
       <main id="view" tabIndex={-1} className="flex-1 w-full pt-14 outline-none">

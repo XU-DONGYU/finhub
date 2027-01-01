@@ -12,7 +12,7 @@ from .db.connection import Database
 from .db.juejin_repo import JuejinRepository
 from .db.repositories import (ActiveGridRepository, BarRepository, InstrumentRepository,
                               MetricRepository, OpsRepository, Repos,
-                              ScreenRepository, TrackRepository)
+                              ScreenRepository, TrackRepository, UserRepository)
 from .services.cache import TTLCache
 from .sources.http import HttpClient
 from .sources.registry import SourceRegistry, build_registry
@@ -47,6 +47,7 @@ def get_repos() -> Repos:
             ops=OpsRepository(db),
             active_grid=ActiveGridRepository(db),
             juejin=JuejinRepository(db),
+            user=UserRepository(db),
         )
         _state["repos"] = repos
     return repos  # type: ignore[return-value]

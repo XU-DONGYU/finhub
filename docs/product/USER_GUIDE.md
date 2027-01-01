@@ -426,15 +426,35 @@ if __name__ == "__main__":
 
 ### 6.1 实盘网格账本 & 每日飞书决策简报
 
-- **一键入账**：在 `#/grid` 顶部的「实盘下单参数卡片」点击「加入我的实盘网格」，自动带入当前标的区间、格距与每格股数并持久化到 `active_grid`。
-- **总览决策驾驶舱**：前往「总览」（`#/overview`）最上方查看今日宏观水温（护盘筑底 / 箱体震荡 / 弱势阴跌 / 单边过热）及每只实盘网格的区间水位进度条、破网预警、下买/上卖挂单参考，支持一键预览或测试发送飞书交互卡片。
+- **一键入账**：在 `#/grid` 顶部的「实盘下单参数卡片」点击「加入我的实盘网格」，自动带入当前标的区间、格距与每格股数并持久化到 `active_grid`（按当前登录用户严格隔离，其他账号不可见也无法改删）。
+- **总览决策驾驶舱**：前往「总览」（`#/overview`）最上方查看今日宏观水温（护盘筑底 / 箱体震荡 / 弱势阴跌 / 单边过热）及当前账号的每只实盘网格区间水位进度条、破网预警、下买/上卖挂单参考。普通用户可预览**个人版**《盘后决策简报》（仅含本人网格，不展示服务器 Webhook 配置）；`root` 管理员可额外触发飞书交互卡片测试发送。
 - **每日自动推送**：
-  - 交易日 `17:10`（`finhub-daily-notify.timer`）：发送《盘后决策简报》（含宏观水温 + 实盘网格体检 + 候选池低位机会），按交易日幂等去重；
+  - 交易日 `17:10`（`finhub-daily-notify.timer`）：发送《盘后决策简报》（默认仅聚合主 `root` 账号的实盘网格，含宏观水温 + 候选池低位机会），按交易日幂等去重；
   - 次日 `08:55`（`finhub-national-alert.timer`）：仅当国家队资金触发「逆势护盘」或「放量脉冲」时推送 3 行快讯，无异动静默跳过。
   ```bash
   python -m finhub.cli daily-notify --dry-run
   python -m finhub.cli national-alert --dry-run
   ```
+
+### 6.2 多用户登录、账户与权限管理
+
+系统内置多用户认证与 RBAC 权限控制（生产环境默认启用 `FINHUB_AUTH_ENABLED=1`）：
+
+1. **登录与登出**：访问工作台时未登录会自动显示登录页；输入用户名与密码登录后下发 `HttpOnly`、`SameSite=Lax` 安全会话 Cookie（HTTPS 下自动附带 `Secure`）。点击右上角账号菜单可随时安全退出并吊销服务端会话。连续登录失败过多将触发 15 分钟限流保护。
+2. **修改密码**：登录后在顶部账号菜单点击「修改密码」，输入当前密码与新密码（至少 8 位）。当前密码输入错误会直接提示并不中断当前会话；修改成功后自动轮换新会话并使旧 Cookie 失效。
+3. **角色权限边界**：
+   - **普通用户（`user`）**：可使用全部投研与回测功能（总览、筛选、单票网格、5 分钟回测、区间对比、主力追踪、ETF 重叠、掘金精测、网格百科），并拥有完全隔离的「我的实盘网格」与个人简报预览；无法访问「数据与任务」（`#/ops`）及「账户管理」。
+   - **管理员（`root`）**：除全部投研功能外，额外拥有 `#/ops`「数据与任务」运维操作、飞书推送控制与「账户管理」（新增账号、修改显示名/角色、启用/停用、重置密码；禁止停用或降级最后一个启用的 `root` 管理员，也禁止停用当前登录账号；停用或重置密码会立即吊销目标账号的在线会话）。
+4. **命令行账号管理（`finhub.cli user`）**：运维可在服务器通过文件或标准输入安全管理账号（输出从不包含密码哈希）：
+   ```bash
+   python -m finhub.cli user list
+   python -m finhub.cli user create --username trader --role user --password-file /path/to/pwd
+   python -m finhub.cli user upsert --username root --role root --password-file /path/to/pwd --allow-legacy-length
+   python -m finhub.cli user set-password --username trader --password-file /path/to/new_pwd
+   python -m finhub.cli user set-active --username trader --active false
+   python -m finhub.cli user mint-smoke-session --username root --ttl 120
+   python -m finhub.cli user revoke-session --token-stdin
+   ```
 
 ---
 

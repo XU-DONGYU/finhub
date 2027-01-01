@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -15,10 +14,12 @@ from .. import __version__
 from ..config import ensure_bind_allowed, get_settings
 from ..errors import FinHubError
 from ..logging import configure_logging
+from ..services import auth as auth_service
+from ..services import ops as ops_service
 from .deps import get_db, get_repos
 from ..backtest5m import router as backtest5m_router
 from .routers import backtest as backtest_ensure
-from .routers import active_grid, grid, juejin, ops, overlap, overview, portfolio, screener, track
+from .routers import active_grid, auth, grid, juejin, ops, overlap, overview, portfolio, screener, track
 
 log = logging.getLogger(__name__)
 
@@ -120,6 +121,13 @@ _FIELD_LABELS: dict[str, str] = {
     "horizon_weeks": "复盘周期(周)",
     "strategy_key": "策略标识",
     "strategy_name": "策略名称",
+    "username": "用户名",
+    "password": "密码",
+    "current_password": "当前密码",
+    "new_password": "新密码",
+    "display_name": "显示名称",
+    "role": "角色",
+    "is_active": "启用状态",
 }
 
 _LOCATION_LABELS = {
@@ -277,6 +285,37 @@ def _index_html(token: str) -> str:
     return html
 
 
+_PUBLIC_API_PATHS = frozenset({
+    "/api/v1/health",
+    "/api/v1/csrf",
+    "/api/v1/auth/me",
+    "/api/v1/auth/login",
+    "/api/v1/auth/logout",
+})
+_PUBLIC_API_PREFIXES = ("/api/v1/juejin/worker/",)
+_ROOT_ONLY_PREFIXES = ("/api/v1/ops", "/api/v1/auth/users")
+_CSRF_PREFIXES = ("/api/v1/ops", "/api/v1/my-grids", "/api/v1/auth")
+
+
+def _apply_response_headers(response: Response, path: str) -> Response:
+    for k, v in SECURITY_HEADERS.items():
+        response.headers.setdefault(k, v)
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    elif path.startswith("/static/"):
+        # 无构建步骤，文件名不带 hash：必须每次 revalidate，否则升级后浏览器会用旧 JS/CSS
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+def _error_response(status_code: int, code: str, message: str, path: str) -> JSONResponse:
+    resp = JSONResponse(
+        status_code=status_code,
+        content={"ok": False, "error": {"code": code, "message": message}},
+    )
+    return _apply_response_headers(resp, path)  # type: ignore[return-value]
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     ensure_bind_allowed(settings.host)
@@ -294,30 +333,50 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
-        # CSRF：写接口必须带页面下发的 token
-        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith(("/api/v1/ops", "/api/v1/my-grids")):
+        path = request.url.path
+
+        # 认证与 RBAC：除健康检查/CSRF/登录登出/Worker Bearer 接口外，其余 /api/v1/* 按配置鉴权
+        if path.startswith("/api/v1/"):
+            is_public = path in _PUBLIC_API_PATHS or path.startswith(_PUBLIC_API_PREFIXES)
+            raw_token = request.cookies.get(settings.session_cookie_name)
+            if is_public:
+                if path in ("/api/v1/auth/me", "/api/v1/auth/logout") and raw_token:
+                    try:
+                        resolved = auth_service.resolve_session(get_repos(), raw_token)
+                    except Exception:  # noqa: BLE001
+                        resolved = None
+                    if resolved is not None:
+                        request.state.user = resolved
+            else:
+                repos = get_repos()
+                auth_required = auth_service.is_auth_required(repos, settings)
+                if auth_required:
+                    user = auth_service.resolve_session(repos, raw_token) if raw_token else None
+                    if user is None:
+                        return _error_response(401, "UNAUTHORIZED", "请先登录", path)
+                    request.state.user = user
+                    if path.startswith(_ROOT_ONLY_PREFIXES) and user.get("role") != "root":
+                        return _error_response(403, "FORBIDDEN", "需要 root 管理员权限", path)
+                else:
+                    resolved = auth_service.resolve_session(repos, raw_token) if raw_token else None
+                    request.state.user = resolved or auth_service.dev_fallback_user()
+
+        # CSRF + Origin：写接口必须带页面下发的 token
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith(_CSRF_PREFIXES):
             token = request.headers.get("X-CSRF-Token", "")
             try:
                 ok = get_repos().ops.check_csrf(token)
             except Exception:  # noqa: BLE001
                 ok = False
             if not ok:
-                return JSONResponse(status_code=403, content={
-                    "ok": False, "error": {"code": "FORBIDDEN", "message": "CSRF token 无效或已过期"}})
+                return _error_response(403, "FORBIDDEN", "CSRF token 无效或已过期", path)
             origin = request.headers.get("Origin")
             if origin and settings.allowed_origins:
                 if origin not in settings.allowed_origins:
-                    return JSONResponse(status_code=403, content={
-                        "ok": False, "error": {"code": "FORBIDDEN", "message": "Origin 不被允许"}})
+                    return _error_response(403, "FORBIDDEN", "Origin 不被允许", path)
+
         response = await call_next(request)
-        for k, v in SECURITY_HEADERS.items():
-            response.headers.setdefault(k, v)
-        if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        elif request.url.path.startswith("/static/"):
-            # 无构建步骤，文件名不带 hash：必须每次 revalidate，否则升级后浏览器会用旧 JS/CSS
-            response.headers["Cache-Control"] = "no-cache"
-        return response
+        return _apply_response_headers(response, path)
 
     static_dir = settings.web_root / "static"
     app.mount("/static", StaticFiles(directory=str(static_dir), check_dir=False), name="static")
@@ -325,8 +384,7 @@ def create_app() -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         repos = get_repos()
-        token = secrets.token_urlsafe(24)
-        repos.ops.create_csrf(token, settings.csrf_ttl_seconds)
+        token = ops_service.issue_csrf_token(repos, settings.csrf_ttl_seconds)
         return HTMLResponse(_index_html(token), headers={"Cache-Control": "no-store"})
 
     @app.get("/favicon.ico")
@@ -335,11 +393,11 @@ def create_app() -> FastAPI:
 
     @app.get("/api/v1/csrf")
     def csrf() -> dict:
-        token = secrets.token_urlsafe(24)
-        get_repos().ops.create_csrf(token, settings.csrf_ttl_seconds)
+        token = ops_service.issue_csrf_token(get_repos(), settings.csrf_ttl_seconds)
         return {"ok": True, "data": {"token": token}}
 
     app.include_router(overview.router, prefix="/api/v1")
+    app.include_router(auth.router, prefix="/api/v1")
     app.include_router(screener.router, prefix="/api/v1")
     app.include_router(grid.router, prefix="/api/v1")
     app.include_router(track.router, prefix="/api/v1")

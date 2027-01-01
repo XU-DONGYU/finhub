@@ -496,3 +496,30 @@ class ActiveGridUpdateRequest(BaseModel):
 class DailyNotifySendRequest(BaseModel):
     force: bool = False
     date: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+class AuthLoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class AuthChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class AuthUserCreateRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=32)
+    password: str = Field(..., min_length=8, max_length=128)
+    display_name: str = Field("", max_length=64)
+    role: Literal["root", "user"] = "user"
+
+
+class AuthUserUpdateRequest(BaseModel):
+    display_name: str | None = Field(None, max_length=64)
+    role: Literal["root", "user"] | None = None
+    is_active: bool | None = None
+
+
+class AuthUserResetPasswordRequest(BaseModel):
+    new_password: str = Field(..., min_length=8, max_length=128)

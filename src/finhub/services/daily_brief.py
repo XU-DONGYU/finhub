@@ -139,8 +139,15 @@ def build_daily_brief(
     *,
     target_date: str | None = None,
     top_candidates: int = 3,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """构建只读的每日盘后网格决策简报（不写入任何数据库表）。"""
+    effective_user_id = user_id
+    if effective_user_id is None and repos.user is not None:
+        root = repos.user.get_primary_root()
+        if root is not None and root.get("id") is not None:
+            effective_user_id = int(root["id"])
+
     today = dt.date.today().isoformat()
     try:
         trading_dates = repos.bar.stock_trading_dates(adjust="qfq")
@@ -162,7 +169,7 @@ def build_daily_brief(
         national_team_net_5d=nt.get("net_5d_amount"),
     )
 
-    grid_health = ag_service.list_grids_with_health(repos)
+    grid_health = ag_service.list_grids_with_health(repos, user_id=effective_user_id)
     all_items = grid_health["items"]
     active_items = [it for it in all_items if it["status"] == "active"]
     watch_alerts = [
@@ -351,8 +358,9 @@ def dispatch_daily_brief(
     force: bool = False,
     target_date: str | None = None,
     hub_url: str | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
-    brief = build_daily_brief(repos, target_date=target_date)
+    brief = build_daily_brief(repos, target_date=target_date, user_id=user_id)
     trade_date = str(brief["trade_date"])
     title = f"FinHub 盘后决策简报 ({trade_date})"
     text = format_daily_brief_markdown(brief, hub_url=hub_url)

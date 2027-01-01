@@ -9,11 +9,11 @@ from ...services import daily_brief as daily_brief_service
 from ...services import jobs as job_service
 from ...services import notify as notify_service
 from ...services import ops as ops_service
-from ..deps import Database, Repos, get_db, get_repos, get_settings_dep
-from ..helpers import client_host, envelope
+from ..deps import Database, Repos, actor_label, get_db, get_repos, get_settings_dep, require_root_user
+from ..helpers import envelope
 from ..schemas import DailyNotifySendRequest
 
-router = APIRouter(tags=["ops"])
+router = APIRouter(tags=["ops"], dependencies=[Depends(require_root_user)])
 
 
 @router.get("/ops/status")
@@ -40,7 +40,7 @@ def run_job(name: str, request: Request, repos: Repos = Depends(get_repos),
         raise ValidationError(f"未知任务：{name}")
     job_service.check_job_rate_limit(repos, settings)
     result = job_service.request_job(name, repos=repos, settings=settings, trigger="web")
-    ops_service.record_audit(repos, client_host(request), f"job.request:{name}", result)
+    ops_service.record_audit(repos, actor_label(request, getattr(request.state, "user", None)), f"job.request:{name}", result)
     return envelope(result)
 
 
@@ -49,7 +49,7 @@ def backup(request: Request, repos: Repos = Depends(get_repos),
            settings: Settings = Depends(get_settings_dep)) -> dict:
     job_service.check_backup_not_running(repos)
     result = job_service.request_job("backup", repos=repos, settings=settings, trigger="web")
-    ops_service.record_audit(repos, client_host(request), "backup.request", result)
+    ops_service.record_audit(repos, actor_label(request, getattr(request.state, "user", None)), "backup.request", result)
     return envelope(result)
 
 
@@ -62,7 +62,7 @@ def job_log(job_id: int, tail: int = Query(200, ge=1, le=500),
 @router.post("/ops/jobs/{job_id}/reset")
 def reset_job(job_id: int, request: Request, repos: Repos = Depends(get_repos)) -> dict:
     result = job_service.force_reset_job(job_id, repos=repos)
-    ops_service.record_audit(repos, client_host(request), f"job.reset:{job_id}", result)
+    ops_service.record_audit(repos, actor_label(request, getattr(request.state, "user", None)), f"job.reset:{job_id}", result)
     return envelope(result)
 
 
@@ -88,7 +88,7 @@ def notify_send(request: Request, body: dict | None = Body(default=None),
     result = notify_service.send_webhook(webhook_url, digest)
     ops_service.record_audit(
         repos,
-        client_host(request),
+        actor_label(request, getattr(request.state, "user", None)),
         "notify.send",
         {"ok": result.get("ok"), "status_code": result.get("status_code")},
     )
@@ -145,7 +145,7 @@ def daily_notify_send(
     )
     ops_service.record_audit(
         repos,
-        client_host(request),
+        actor_label(request, getattr(request.state, "user", None)),
         "notify.daily.send",
         {"ok": result.get("ok"), "skipped": result.get("skipped"), "trade_date": result.get("trade_date")},
     )

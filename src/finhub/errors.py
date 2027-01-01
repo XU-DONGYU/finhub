@@ -45,3 +45,13 @@ class ConflictError(FinHubError):
 class SecurityError(FinHubError):
     code = "FORBIDDEN"
     status_code = 403
+
+
+class AuthError(FinHubError):
+    code = "UNAUTHORIZED"
+    status_code = 401
+
+
+class RateLimitError(FinHubError):
+    code = "RATE_LIMITED"
+    status_code = 429

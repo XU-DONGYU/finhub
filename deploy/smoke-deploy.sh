@@ -7,11 +7,41 @@ PY="/srv/finhub/.venv/bin/python"
 TMP="$(mktemp -d)"
 FAIL=0
 RUN_FULL=0
+SMOKE_TOKEN=""
+CURL_AUTH=()
+SKIP_PROTECTED=0
 for arg in "$@"; do
   case "$arg" in
     --full) RUN_FULL=1 ;;
   esac
 done
+
+load_finhub_db() {
+  local env_file="/etc/finhub/finhub.env"
+  if [ -r "$env_file" ]; then
+    grep -E '^FINHUB_DB=' "$env_file" | tail -n 1 | cut -d= -f2- | tr -d '\r'
+  fi
+}
+
+run_finhub_cli() {
+  local db_path="${FINHUB_DB:-}"
+  [ -z "$db_path" ] && db_path="$(load_finhub_db)"
+  [ -z "$db_path" ] && db_path="/srv/finhub/data/finhub.db"
+  if [ "$(id -u)" -eq 0 ] && id -u ubuntu >/dev/null 2>&1; then
+    sudo -u ubuntu env PYTHONPATH=/srv/finhub/src FINHUB_DB="$db_path" "$PY" -m finhub.cli "$@"
+  else
+    PYTHONPATH=/srv/finhub/src FINHUB_DB="$db_path" "$PY" -m finhub.cli "$@"
+  fi
+}
+
+cleanup() {
+  if [ -n "$SMOKE_TOKEN" ]; then
+    printf '%s' "$SMOKE_TOKEN" | run_finhub_cli user revoke-session --token-stdin >/dev/null 2>&1 || true
+    SMOKE_TOKEN=""
+  fi
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 step() { echo; echo "== $*"; }
 check() { # check <name> <python-expr-file>
@@ -38,8 +68,54 @@ if [ -f "/srv/finhub/setup.py" ]; then
   fi
 fi
 
+step "auth check"
+curl -s --max-time 15 "$BASE/api/v1/auth/me" -o "$TMP/auth_me.json"
+if "$PY" - "$TMP/auth_me.json" "$TMP" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["ok"], d
+data = d["data"]
+auth_enabled = bool(data.get("auth_enabled"))
+has_users = bool(data.get("has_users"))
+open(sys.argv[2] + "/auth_enabled.txt", "w").write("1" if auth_enabled else "0")
+open(sys.argv[2] + "/has_users.txt", "w").write("1" if has_users else "0")
+print("auth_enabled", auth_enabled, "has_users", has_users, "authenticated", data.get("authenticated"))
+PY
+then
+  AUTH_ENABLED="$(cat "$TMP/auth_enabled.txt" 2>/dev/null || echo 0)"
+  HAS_USERS="$(cat "$TMP/has_users.txt" 2>/dev/null || echo 0)"
+  if [ "$AUTH_ENABLED" = "1" ]; then
+    UNAUTH_CODE="$(curl -s -o "$TMP/unauth.json" -w '%{http_code}' --max-time 15 "$BASE/api/v1/screener/assets")"
+    if [ "$UNAUTH_CODE" = "401" ]; then
+      echo "[PASS] 未登录访问受保护接口返回 HTTP 401"
+    else
+      echo "[FAIL] 未登录访问 /api/v1/screener/assets 期望 401，实际 $UNAUTH_CODE"
+      FAIL=$((FAIL+1))
+    fi
+    if [ "$HAS_USERS" = "1" ]; then
+      SMOKE_TOKEN="$(run_finhub_cli user mint-smoke-session --username root --ttl 180 2>/dev/null | tail -n 1 | tr -d '\r')"
+      if [ -n "$SMOKE_TOKEN" ]; then
+        CURL_AUTH=(-b "finhub_session=$SMOKE_TOKEN")
+        echo "[PASS] 已签发 180s 冒烟会话"
+      else
+        echo "[FAIL] 无法签发冒烟会话"
+        FAIL=$((FAIL+1))
+        SKIP_PROTECTED=1
+      fi
+    else
+      echo "[WARN] 尚未初始化任何用户（has_users=false），跳过受保护业务 API 冒烟"
+      SKIP_PROTECTED=1
+    fi
+  fi
+else
+  echo "[FAIL] /api/v1/auth/me 检查失败"
+  FAIL=$((FAIL+1))
+  SKIP_PROTECTED=1
+fi
+
+if [ "$SKIP_PROTECTED" -eq 0 ]; then
 step "screener assets"
-curl -s --max-time 15 "$BASE/api/v1/screener/assets" -o "$TMP/screener_assets.json"
+curl -s "${CURL_AUTH[@]}" --max-time 15 "$BASE/api/v1/screener/assets" -o "$TMP/screener_assets.json"
 "$PY" - "$TMP/screener_assets.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -49,7 +125,7 @@ PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
 step "options"
-curl -s --max-time 30 "$BASE/api/v1/backtest5m/options" -o "$TMP/options.json"
+curl -s "${CURL_AUTH[@]}" --max-time 30 "$BASE/api/v1/backtest5m/options" -o "$TMP/options.json"
 "$PY" - "$TMP/options.json" "$TMP" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -76,7 +152,7 @@ step "trade rules by board（无 5 分钟数据依赖）"
 # /trade-rules 复用与 /run 相同的 service 推导函数，专门回归「按板块推导」。
 while IFS='|' read -r code expected board asset detected; do
   [ -z "$code" ] && continue
-  curl -s --max-time 30 "$BASE/api/v1/backtest5m/trade-rules?code=$code" -o "$TMP/rules.json"
+  curl -s "${CURL_AUTH[@]}" --max-time 30 "$BASE/api/v1/backtest5m/trade-rules?code=$code" -o "$TMP/rules.json"
   "$PY" - "$TMP/rules.json" "$code" "$expected" "$board" "$asset" "$detected" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -103,7 +179,7 @@ sh.113050|19.9|convertible_bond|cb|1
 999999|9.9|main|stock|0
 EOF
 
-curl -s --max-time 30 "$BASE/api/v1/backtest5m/trade-rules?code=300750&price_limit_pct=5.0" \
+curl -s "${CURL_AUTH[@]}" --max-time 30 "$BASE/api/v1/backtest5m/trade-rules?code=300750&price_limit_pct=5.0" \
   -o "$TMP/rules_override.json"
 "$PY" - "$TMP/rules_override.json" <<'PY'
 import json, sys
@@ -118,7 +194,7 @@ PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
 step "run 600000"
-curl -s --max-time 120 -X POST "$BASE/api/v1/backtest5m/run" \
+curl -s "${CURL_AUTH[@]}" --max-time 120 -X POST "$BASE/api/v1/backtest5m/run" \
   -H 'Content-Type: application/json' \
   -d '{"code":"600000","price_limit_pct":null}' -o "$TMP/run.json"
 "$PY" - "$TMP/run.json" <<'PY'
@@ -140,7 +216,7 @@ PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
 step "report (builtin zero-dep)"
-curl -s --max-time 180 -X POST "$BASE/api/v1/backtest5m/report" \
+curl -s "${CURL_AUTH[@]}" --max-time 180 -X POST "$BASE/api/v1/backtest5m/report" \
   -H 'Content-Type: application/json' \
   -d '{"code":"600000","engine":"builtin","title":"部署冒烟"}' -o "$TMP/report.json"
 "$PY" - "$TMP/report.json" "$TMP" <<'PY'
@@ -158,7 +234,7 @@ PY
 FNAME="$(cat "$TMP/file_name.txt" 2>/dev/null || true)"
 ENGINE="$(cat "$TMP/engine.txt" 2>/dev/null || true)"
 if [ -n "$FNAME" ]; then
-  CODE=$(curl -s -o "$TMP/report.html" -w '%{http_code}' --max-time 60 "$BASE/api/v1/backtest5m/report/$FNAME")
+  CODE=$(curl -s "${CURL_AUTH[@]}" -o "$TMP/report.html" -w '%{http_code}' --max-time 60 "$BASE/api/v1/backtest5m/report/$FNAME")
   if [ "$CODE" = "200" ] && grep -q '部署冒烟' "$TMP/report.html"; then
     echo "[PASS] 报告下载 200（$(wc -c < "$TMP/report.html") bytes, engine=$ENGINE）"
   else
@@ -179,7 +255,7 @@ fi
 
 if [ "$RUN_FULL" -eq 1 ]; then
 step "optimize (optuna)"
-curl -s --max-time 600 -X POST "$BASE/api/v1/backtest5m/optimize" \
+curl -s "${CURL_AUTH[@]}" --max-time 600 -X POST "$BASE/api/v1/backtest5m/optimize" \
   -H 'Content-Type: application/json' \
   -d '{"code":"600000","k_start":0.6,"k_end":1.0,"k_step":0.2,"stop_losses":[0,3],
        "in_sample_ratio":0.7,"min_oos_days":126,"n_trials":6,"seed":1,
@@ -199,7 +275,7 @@ PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
 step "plateau grid（显式穷举）"
-curl -s --max-time 600 -X POST "$BASE/api/v1/backtest5m/plateau" \
+curl -s "${CURL_AUTH[@]}" --max-time 600 -X POST "$BASE/api/v1/backtest5m/plateau" \
   -H 'Content-Type: application/json' \
   -d '{"code":"600000","k_start":0.6,"k_end":1.0,"k_step":0.2,"stop_losses":[0,3],
        "window_days":126,"in_sample_ratio":0.7,"final_blind_days":63,
@@ -219,7 +295,7 @@ PY
 [ $? -ne 0 ] && FAIL=$((FAIL+1))
 
 step "plateau tpe（稀疏采样）"
-curl -s --max-time 600 -X POST "$BASE/api/v1/backtest5m/plateau" \
+curl -s "${CURL_AUTH[@]}" --max-time 600 -X POST "$BASE/api/v1/backtest5m/plateau" \
   -H 'Content-Type: application/json' \
   -d '{"code":"600000","k_start":0.6,"k_end":1.0,"k_step":0.2,"stop_losses":[0,3],
        "window_days":126,"in_sample_ratio":0.7,"final_blind_days":63,
@@ -245,13 +321,14 @@ else
   step "optimize / plateau [SKIP / GUARD CHECK]"
   echo "[SKIP] 默认轻量冒烟跳过高 CPU 的 optimize/plateau，传 --full 可完整回归。"
   if [ "$(cat "$TMP/heavy_enabled.txt" 2>/dev/null || echo 1)" = "0" ]; then
-    GUARD_CODE=$(curl -s -o "$TMP/guard.json" -w '%{http_code}' --max-time 15 -X POST "$BASE/api/v1/backtest5m/plateau" -H 'Content-Type: application/json' -d '{"code":"600000"}')
+    GUARD_CODE=$(curl -s "${CURL_AUTH[@]}" -o "$TMP/guard.json" -w '%{http_code}' --max-time 15 -X POST "$BASE/api/v1/backtest5m/plateau" -H 'Content-Type: application/json' -d '{"code":"600000"}')
     if [ "$GUARD_CODE" = "403" ]; then
       echo "[PASS] 生产重计算门禁生效 (/plateau -> HTTP 403)"
     else
       echo "[FAIL] 生产重计算门禁异常 (/plateau -> HTTP $GUARD_CODE)"; FAIL=$((FAIL+1))
     fi
   fi
+fi
 fi
 
 step "frontend assets"

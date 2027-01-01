@@ -13,8 +13,8 @@
 {"ok": false, "error": {"code": "NOT_FOUND", "message": "..."}}
 ```
 
-错误码：`INVALID_ARGUMENT`(400) / `FORBIDDEN`(403) / `NOT_FOUND`(404) / `CONFLICT`(409) /
-`SOURCE_RATE_LIMITED`(429) / `SOURCE_ERROR`(502) / `DATA_UNAVAILABLE`(503) / `INTERNAL`(500)。
+错误码：`INVALID_ARGUMENT`(400) / `UNAUTHORIZED`(401) / `FORBIDDEN`(403) / `NOT_FOUND`(404) / `CONFLICT`(409) /
+`RATE_LIMITED`(429) / `SOURCE_RATE_LIMITED`(429) / `SOURCE_ERROR`(502) / `DATA_UNAVAILABLE`(503) / `INTERNAL`(500)。
 
 参数校验失败（FastAPI/Pydantic `RequestValidationError`）统一由 `api/app.py` 转换为
 HTTP 400 + `INVALID_ARGUMENT`：
@@ -485,7 +485,24 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 回归测试：`tests/test_portfolio_core.py`、`tests/test_portfolio_service.py`、
 `tests/test_portfolio_api.py`、`tests/test_web_assets.py::test_portfolio_backtest_ui_built_assets_and_zero_cdn`。
 
-## 运维
+## 多用户认证与用户管理（`/auth`）
+
+启用鉴权后（`FINHUB_AUTH_ENABLED=1`，或 `auto` 模式下处于生产环境、`FINHUB_ALLOW_LAN=1` 或 `users` 表非空），除 `/health`、`/csrf`、`/auth/me`、`/auth/login`、`/auth/logout` 及 Bearer 鉴权的 `/juejin/worker/*` 外，其余 `/api/v1/*` 接口未登录均返回 `401 UNAUTHORIZED`（附安全响应头与 `Cache-Control: no-store`）。所有 `/auth/*` 写接口均强制校验 `X-CSRF-Token`（缺失或无效返回 `403 FORBIDDEN`）。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/auth/me` | 公开 | 返回 `{authenticated, auth_enabled, has_users, user}`（脱敏，绝不含 `password_hash`） |
+| POST | `/auth/login` | 公开+CSRF | 校验 `{username, password}`，写入 `HttpOnly`/`SameSite=Lax`（HTTPS 下含 `Secure`）Session Cookie 并返回新 `csrf_token`；账号不存在/停用/密码错误统一返回 `401 UNAUTHORIZED`「用户名或密码错误」；15 分钟内同 `(ip, username)` 失败 ≥10 次或同 IP ≥30 次返回 `429 RATE_LIMITED` |
+| POST | `/auth/logout` | 公开+CSRF | 删除数据库中的当前会话并清理 Cookie，旧 Cookie 重放返回 `401` |
+| POST | `/auth/change-password` | 登录用户+CSRF | 校验 `{current_password, new_password}`；当前密码错误返回 `400 INVALID_ARGUMENT`（不会踢出登录）；成功后吊销旧会话并轮换新 Session Cookie |
+| GET | `/auth/users` | `root` | 列出所有用户（不含 `password_hash`）；普通用户返回 `403 FORBIDDEN` |
+| POST | `/auth/users` | `root`+CSRF | 创建用户 `{username, password, display_name, role}`；重名返回 `409 CONFLICT` |
+| PATCH | `/auth/users/{id}` | `root`+CSRF | 更新 `display_name` / `role` / `is_active`；禁止停用或降级最后一个启用 `root`，禁止停用当前登录管理员；停用后立即吊销该用户全部会话 |
+| POST | `/auth/users/{id}/reset-password` | `root`+CSRF | 管理员重置用户密码（`new_password` 至少 8 位）并立即吊销其全部会话 |
+
+## 运维（仅限 `root`）
+
+以下接口均要求 `root` 角色（`user` 角色返回 `403 FORBIDDEN`）；写操作另需 `X-CSRF-Token`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -500,14 +517,17 @@ ETF 口径：`r=ΔS/S_prev`，估算净申赎 `ΔS×NAV`（元）；`z` 为 60 �
 
 ## 我的实盘网格账本（`/my-grids`）
 
+按当前登录用户的 `user_id` 严格隔离；跨用户 `PATCH`/`DELETE` 返回 `404 NOT_FOUND`。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/my-grids` | 获取实盘/观察网格列表（只读本地最新日线与指标计算水位/挂单/健康度，按严重度排序） |
+| GET | `/my-grids` | 获取当前用户的实盘/观察网格列表（只读本地最新日线与指标计算水位/挂单/健康度，按严重度排序） |
+| GET | `/my-grids/brief` | 获取当前用户的个人盘后决策简报预览；`user` 角色返回 `can_send_notify: false`，不暴露 `env_configured` 或 Webhook 信息 |
 | POST | `/my-grids` | 新增实盘网格（需 `X-CSRF-Token`） |
 | PATCH | `/my-grids/{id}` | 修改网格参数、备注或切换运行状态（需 `X-CSRF-Token`） |
 | DELETE | `/my-grids/{id}` | 删除网格记录（需 `X-CSRF-Token`） |
 
-写操作在 nginx 层复用 `/_kb_check` 登录门禁，应用层再校验 CSRF；两者缺一不可。
+鉴权与写操作安全均由应用层内置多用户 Session + RBAC + CSRF 统一校验。
 
 
 ## 掘金双层漏斗、精测回写与统一看板（`/juejin`）

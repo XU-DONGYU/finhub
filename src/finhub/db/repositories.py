@@ -12,6 +12,7 @@ from .market_repo import BarRepository, InstrumentRepository, MetricRepository
 from .ops_repo import ActiveGridRepository, OpsRepository
 from .screen_repo import ScreenRepository
 from .track_repo import TrackRepository
+from .user_repo import UserRepository
 
 
 @dataclass
@@ -24,12 +25,15 @@ class Repos:
     ops: OpsRepository
     active_grid: ActiveGridRepository | None = None
     juejin: JuejinRepository | None = None
+    user: UserRepository | None = None
 
     def __post_init__(self) -> None:
         if self.active_grid is None and hasattr(self.ops, "db"):
             self.active_grid = ActiveGridRepository(self.ops.db)
         if self.juejin is None and hasattr(self.ops, "db"):
             self.juejin = JuejinRepository(self.ops.db)
+        if self.user is None and hasattr(self.ops, "db"):
+            self.user = UserRepository(self.ops.db)
 
 
 __all__ = [
@@ -44,6 +48,7 @@ __all__ = [
     "Repos",
     "ScreenRepository",
     "TrackRepository",
+    "UserRepository",
     "dumps",
     "loads",
     "now_iso",

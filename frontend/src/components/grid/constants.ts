@@ -11,6 +11,20 @@ export const ASSET_LABELS = { stock: '股票', etf: 'ETF', cb: '可转债' };
 export const ACCOUNT_PROFILES_KEY = 'finhub.account_profiles.v1';
 export const RECENT_CODES_KEY = 'finhub.grid_recent_codes.v1';
 
+let activeStorageUser: string | null = null;
+
+export function setActiveStorageUser(username: string | null): void {
+  const clean = typeof username === 'string' ? username.trim() : '';
+  activeStorageUser = clean || null;
+}
+
+function scopedKey(baseKey: string): string {
+  if (!activeStorageUser || activeStorageUser === 'root' || activeStorageUser === 'local-dev') {
+    return baseKey;
+  }
+  return `finhub.u.${activeStorageUser}.${baseKey}`;
+}
+
 export const GRID_INPUT_CLS =
   'h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent';
 export const GRID_LABEL_CLS = 'block text-[11px] font-medium text-ink-2 mb-1';
@@ -29,7 +43,7 @@ export interface AccountProfile {
 
 export function loadRecentCodes(): RecentCode[] {
   try {
-    const raw = localStorage.getItem(RECENT_CODES_KEY);
+    const raw = localStorage.getItem(scopedKey(RECENT_CODES_KEY));
     const parsed = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((it) => it && typeof it.code === 'string' && it.code.trim()).slice(0, 5);
@@ -49,7 +63,7 @@ export function saveRecentCode(code: string, name = ''): RecentCode[] {
     ...prev.filter((it) => it.code.toUpperCase() !== norm),
   ].slice(0, 5);
   try {
-    localStorage.setItem(RECENT_CODES_KEY, JSON.stringify(next));
+    localStorage.setItem(scopedKey(RECENT_CODES_KEY), JSON.stringify(next));
   } catch {
     // ignore
   }
@@ -68,7 +82,7 @@ export function loadAccountProfile(code: string): AccountProfile {
   const asset = guessAsset(code);
   const defaults = defaultProfileFor(code);
   try {
-    const raw = localStorage.getItem(ACCOUNT_PROFILES_KEY);
+    const raw = localStorage.getItem(scopedKey(ACCOUNT_PROFILES_KEY));
     const parsed = raw ? JSON.parse(raw) : {};
     const saved = parsed && typeof parsed === 'object' ? parsed[asset] : null;
     if (saved && typeof saved === 'object') {
@@ -88,10 +102,10 @@ export function loadAccountProfile(code: string): AccountProfile {
 export function saveAccountProfile(code: string, prof: AccountProfile) {
   const asset = guessAsset(code);
   try {
-    const raw = localStorage.getItem(ACCOUNT_PROFILES_KEY);
+    const raw = localStorage.getItem(scopedKey(ACCOUNT_PROFILES_KEY));
     const all = raw ? JSON.parse(raw) : {};
     all[asset] = prof;
-    localStorage.setItem(ACCOUNT_PROFILES_KEY, JSON.stringify(all));
+    localStorage.setItem(scopedKey(ACCOUNT_PROFILES_KEY), JSON.stringify(all));
   } catch {
     // ignore
   }

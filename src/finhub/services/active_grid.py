@@ -64,7 +64,7 @@ def _validate_bounds(lower: float, upper: float, step_pct: float, lot_shares: in
         raise ValidationError(f"状态必须是 {VALID_STATUSES} 之一")
 
 
-def create_grid(repos: Repos, payload: dict[str, Any]) -> dict[str, Any]:
+def create_grid(repos: Repos, payload: dict[str, Any], *, user_id: int | None = None) -> dict[str, Any]:
     raw_asset = payload.get("asset")
     code, asset, inst = _resolve_instrument_meta(repos, str(payload.get("code") or ""), raw_asset)
     name = str(payload.get("name") or "").strip() or (str(inst["name"]) if inst else "")
@@ -76,6 +76,7 @@ def create_grid(repos: Repos, payload: dict[str, Any]) -> dict[str, Any]:
     _validate_bounds(lower, upper, step_pct, lot_shares, status)
 
     row = repos.active_grid.create({
+        "user_id": user_id,
         "code": code,
         "asset": asset,
         "name": name,
@@ -91,8 +92,8 @@ def create_grid(repos: Repos, payload: dict[str, Any]) -> dict[str, Any]:
     return evaluate_single_grid(repos, row)
 
 
-def update_grid(repos: Repos, grid_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-    existing = repos.active_grid.get(grid_id)
+def update_grid(repos: Repos, grid_id: int, payload: dict[str, Any], *, user_id: int | None = None) -> dict[str, Any]:
+    existing = repos.active_grid.get(grid_id, user_id=user_id)
     if existing is None:
         raise NotFoundError(f"实盘网格 #{grid_id} 不存在")
 
@@ -123,17 +124,19 @@ def update_grid(repos: Repos, grid_id: int, payload: dict[str, Any]) -> dict[str
     merged_status = str(patch.get("status", existing["status"]))
     _validate_bounds(merged_lower, merged_upper, merged_step, merged_lots, merged_status)
 
-    updated = repos.active_grid.update(grid_id, patch)
+    updated = repos.active_grid.update(grid_id, patch, user_id=user_id)
     if updated is None:
         raise NotFoundError(f"实盘网格 #{grid_id} 不存在")
     return evaluate_single_grid(repos, updated)
 
 
-def delete_grid(repos: Repos, grid_id: int) -> dict[str, Any]:
-    existing = repos.active_grid.get(grid_id)
+def delete_grid(repos: Repos, grid_id: int, *, user_id: int | None = None) -> dict[str, Any]:
+    existing = repos.active_grid.get(grid_id, user_id=user_id)
     if existing is None:
         raise NotFoundError(f"实盘网格 #{grid_id} 不存在")
-    repos.active_grid.delete(grid_id)
+    deleted = repos.active_grid.delete(grid_id, user_id=user_id)
+    if not deleted:
+        raise NotFoundError(f"实盘网格 #{grid_id} 不存在")
     return {"id": int(grid_id), "deleted": True}
 
 
@@ -202,10 +205,15 @@ def evaluate_single_grid(repos: Repos, grid: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def list_grids_with_health(repos: Repos, *, status: str | None = None) -> dict[str, Any]:
+def list_grids_with_health(
+    repos: Repos,
+    *,
+    status: str | None = None,
+    user_id: int | None = None,
+) -> dict[str, Any]:
     if status and status not in VALID_STATUSES:
         raise ValidationError(f"status 必须是 {VALID_STATUSES} 之一")
-    all_rows = repos.active_grid.list()
+    all_rows = repos.active_grid.list(user_id=user_id)
     evaluated_all = [evaluate_single_grid(repos, row) for row in all_rows]
 
     counts = {
