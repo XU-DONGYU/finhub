@@ -236,6 +236,15 @@ def record_audit(repos: Repos, actor: str, action: str, detail: dict | None = No
     repos.ops.audit(actor, action, detail)
 
 
+def issue_csrf_token(repos: Repos, ttl_seconds: int) -> str:
+    """生成并持久化一次性/短期 CSRF Token，避免路由层直连 repos.ops。"""
+    import secrets
+
+    token = secrets.token_urlsafe(24)
+    repos.ops.create_csrf(token, ttl_seconds)
+    return token
+
+
 def overview(repos: Repos) -> dict:
     assets = screening.asset_stats(repos)
     return {

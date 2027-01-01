@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, Edit3, Pause, Play, Plus, Send, Trash2 } from 'lucide-react';
 import { api, ApiError, ensureCsrf } from '@/lib/api';
 import { arr, dateFull, isNum, MISSING, obj, pct, price, signedPct } from '@/lib/format';
+import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/components/ToastProvider';
 import { Badge, BadgeTone } from '@/components/ui/Badge';
 import { SectionCard } from '@/components/ui/Card';
@@ -55,6 +56,7 @@ const RUN_STATUS_META: Record<string, { label: string; tone: BadgeTone }> = {
 export function MyGridsPanel() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { isRoot } = useAuth();
   const { toast } = useToast();
 
   const [statusTab, setStatusTab] = useState<string>('all');
@@ -70,8 +72,11 @@ export function MyGridsPanel() {
   });
 
   const previewQuery = useQuery({
-    queryKey: ['notify-daily-preview'],
-    queryFn: ({ signal }) => api.opsDailyNotifyPreview(undefined, { signal }),
+    queryKey: ['notify-daily-preview', isRoot ? 'root' : 'user'],
+    queryFn: ({ signal }) =>
+      isRoot
+        ? api.opsDailyNotifyPreview(undefined, { signal })
+        : api.myGridsBrief(undefined, { signal }),
     staleTime: 60_000,
   });
 
@@ -221,7 +226,9 @@ export function MyGridsPanel() {
             })}
           </div>
           <span className="text-[11px] text-ink-3">
-            共 {filteredItems.length} 条记录 · 每日 17:10 定时推送飞书
+            {isRoot
+              ? `共 ${filteredItems.length} 条记录 · 每日 17:10 定时推送飞书`
+              : `共 ${filteredItems.length} 条记录 · 定时飞书推送由 root 管理员统一配置`}
           </span>
         </div>
 
@@ -399,24 +406,30 @@ export function MyGridsPanel() {
         open={briefOpen}
         title={String(previewData.title || '今日盘后决策简报预览')}
         subtitle={
-          previewData.env_configured
-            ? `Webhook 已配置 · ${previewData.already_sent ? '今日已推送过' : '今日尚未推送'}`
-            : '尚未配置 FINHUB_NOTIFY_WEBHOOK（仅本地预览）'
+          isRoot
+            ? previewData.env_configured
+              ? `Webhook 已配置 · ${previewData.already_sent ? '今日已推送过' : '今日尚未推送'}`
+              : '尚未配置 FINHUB_NOTIFY_WEBHOOK（仅本地预览）'
+            : '基于你的实盘网格与最新市场水温生成（个人预览）'
         }
         onClose={() => setBriefOpen(false)}
         foot={
-          <>
-            <span className="text-[11px] text-ink-3">定时任务：交易日 17:10 盘后简报 / 次日 08:55 国家队异动</span>
-            <button
-              type="button"
-              disabled={!previewData.env_configured || sending}
-              onClick={() => handleSendTest(true)}
-              className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {sending ? '发送中…' : '立即推送到飞书'}
-            </button>
-          </>
+          isRoot ? (
+            <>
+              <span className="text-[11px] text-ink-3">定时任务：交易日 17:10 盘后简报 / 次日 08:55 国家队异动</span>
+              <button
+                type="button"
+                disabled={!previewData.env_configured || sending}
+                onClick={() => handleSendTest(true)}
+                className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {sending ? '发送中…' : '立即推送到飞书'}
+              </button>
+            </>
+          ) : (
+            <span className="text-[11px] text-ink-3">定时飞书推送由 root 管理员统一配置</span>
+          )
         }
       >
         {previewQuery.isLoading && !previewQuery.data ? (
@@ -427,10 +440,14 @@ export function MyGridsPanel() {
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge label={`卡片色调：${String(previewData.template || 'blue')}`} tone={regimeTone} />
-              <Badge
-                label={previewData.env_configured ? '飞书 Webhook 已就绪' : '未配置 FINHUB_NOTIFY_WEBHOOK'}
-                tone={previewData.env_configured ? 'good' : 'warn'}
-              />
+              {isRoot ? (
+                <Badge
+                  label={previewData.env_configured ? '飞书 Webhook 已就绪' : '未配置 FINHUB_NOTIFY_WEBHOOK'}
+                  tone={previewData.env_configured ? 'good' : 'warn'}
+                />
+              ) : (
+                <Badge label="个人简报预览" tone="info" />
+              )}
             </div>
             <pre className="whitespace-pre-wrap rounded-[8px] border border-border bg-surface-2/60 p-3.5 font-mono text-xs leading-relaxed text-ink">
               {String(previewData.text || '暂无内容')}

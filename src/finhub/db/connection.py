@@ -31,6 +31,8 @@ class Database:
     def init(self) -> None:
         sql = SCHEMA_PATH.read_text(encoding="utf-8")
         with self.connect() as conn:
+            # 兼容旧库：schema.sql 含 idx_active_grid_user_status 索引，需先补齐 user_id 列再执行 DDL
+            self._ensure_active_grid_user_id(conn)
             conn.executescript(sql)
             row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
             if not row or row[0] is None:
@@ -39,7 +41,25 @@ class Database:
                     (SCHEMA_VERSION,),
                 )
             self._repair_star_tencent_lot(conn)
+            self._migrate_multi_user(conn)
             conn.commit()
+
+    @staticmethod
+    def _ensure_active_grid_user_id(conn: sqlite3.Connection) -> None:
+        """若旧库已存在 active_grid 但缺少 user_id 列，先补列避免 schema.sql 建索引失败。"""
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='active_grid'"
+        ).fetchone()
+        if exists is None:
+            return
+        cols = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(active_grid)").fetchall()
+        }
+        if "user_id" not in cols:
+            conn.execute(
+                "ALTER TABLE active_grid ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE"
+            )
 
     @staticmethod
     def _repair_star_tencent_lot(conn: sqlite3.Connection) -> None:
@@ -75,6 +95,34 @@ class Database:
         conn.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES ('fix_star_tencent_lot_v1', datetime('now'))"
         )
+
+    @staticmethod
+    def _migrate_multi_user(conn: sqlite3.Connection) -> None:
+        """幂等迁移 active_grid.user_id 与历史孤立网格归属（新库零写入）。"""
+        cols = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(active_grid)").fetchall()
+        }
+        if "user_id" not in cols:
+            conn.execute(
+                "ALTER TABLE active_grid ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_active_grid_user_status "
+                "ON active_grid(user_id, status, code)"
+            )
+        has_orphan = conn.execute(
+            "SELECT 1 FROM active_grid WHERE user_id IS NULL LIMIT 1"
+        ).fetchone()
+        if has_orphan is not None:
+            root = conn.execute(
+                "SELECT id FROM users WHERE role='root' ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            if root is not None:
+                conn.execute(
+                    "UPDATE active_grid SET user_id=? WHERE user_id IS NULL",
+                    (int(root[0]),),
+                )
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:

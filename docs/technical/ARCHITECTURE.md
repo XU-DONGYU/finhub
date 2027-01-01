@@ -383,11 +383,17 @@ finhub/
 | POST | `/ops/jobs/{name}` | 触发同步（CSRF + 限流） |
 | POST | `/ops/backup` | 触发 SQLite 备份 |
 
-写操作安全：
-- nginx 层 `/_kb_check` 登录门禁；应用层再校验 `X-CSRF-Token`（页面渲染时下发）与 `Origin`（覆盖 `/api/v1/ops` 与 `/api/v1/my-grids`）。
-- 只允许 POST/PATCH/DELETE 的运维及实盘网格账本路由；其余只读。
-- 新增 `active_grid` 与 `notify_log` 表、`core/active_grid.py` 纯计算体检内核、`services/active_grid.py` 与 `services/daily_brief.py`（飞书交互卡片推送与按日幂等去重）；其中 `services/active_grid.py` 通过 `metrics_canonical.fraction_to_pct` 将 `metric.atr_pct` 小数比例转换为百分数输出。
+写操作安全与内置多用户认证（Issue #217）：
+- **认证与 RBAC**：由应用层中间件与路由依赖统一承载（`src/finhub/services/auth.py`、`src/finhub/api/routers/auth.py`、`src/finhub/db/user_repo.py`），不再依赖 nginx `/_kb_check` 子请求。
+  - **存储与加密**：`schema.sql` 新增 `users`、`user_session` 表及 `active_grid.user_id` 外键列与 `idx_active_grid_user_status` 索引。密码使用 stdlib `hashlib.scrypt`（随机 16 字节盐，`scrypt$N$r$p$salt$dk`）与 `hmac.compare_digest` 常时间校验；账号不存在/停用时对启动期随机生成的 `_DUMMY_HASH` 等时校验以防枚举；会话 Cookie 仅在库中存 SHA-256 `token_hash`。
+  - **幂等旧库迁移**：`Database.init()` 在执行 `schema.sql` 前先调用 `_ensure_active_grid_user_id()` 为旧库 `active_grid` 补齐 `user_id` 列（防止 `idx_active_grid_user_status` 建索引失败）；随后 `_migrate_multi_user()` 以及首次创建/更新 `root` 用户时自动认领 `user_id IS NULL` 的历史孤立网格。
+  - **fail-closed 策略**：`FINHUB_AUTH_ENABLED` 支持 `1`/`0`/`auto`。`auto` 模式下，当 `APP_ENV=production`、`FINHUB_ALLOW_LAN=1` 或 `users` 表非空时强制开启鉴权（未登录返回 `401 UNAUTHORIZED`）；仅在非生产且空库时允许本地匿名降级（`local-dev`）。
+  - **Cookie 与限流**：登录签发 `HttpOnly`、`SameSite=Lax` 的 `finhub_session` Cookie，`FINHUB_COOKIE_SECURE=auto` 下依据 `X-Forwarded-Proto: https` 或请求 scheme 动态附带 `Secure`；登录失败按 `(ip, username)` 15 分钟内上限 10 次、按 IP 上限 30 次，超限返回 `429 RATE_LIMITED`。
+  - **RBAC 矩阵**：公开接口仅 `/api/v1/health`、`/api/v1/csrf`、`/api/v1/auth/me`、`/api/v1/auth/login`、`/api/v1/auth/logout` 及自带 Bearer 鉴权的 `/api/v1/juejin/worker/*`；`user` 角色可访问看板/筛选/回测/个人 `/api/v1/my-grids` 与 `/api/v1/my-grids/brief`（不含 `env_configured` 与 Webhook 信息）；`/api/v1/ops/*` 与 `/api/v1/auth/users/*` 仅限 `root`（`user` 访问返回 `403 FORBIDDEN`）。
+  - **CSRF 与数据隔离**：所有写操作前缀 `/api/v1/ops`、`/api/v1/my-grids`、`/api/v1/auth` 强制校验 `X-CSRF-Token` 与可选 `Origin` 白名单；`active_grid` 读写改删严格按 `user_id` 隔离，跨用户改删返回 `404 NOT_FOUND`；`services/daily_brief.py::build_daily_brief(repos, user_id=None)` 在存在用户时默认仅聚合主 `root` 账号的实盘网格，避免将普通用户网格泄露到定时飞书推送。
+- **审计与输入约束**：审计日志 `audit_log.actor` 记录 `<username>@<ip>`；新增 `notify_log` 表、`core/active_grid.py` 纯计算体检内核、`services/active_grid.py` 与 `services/daily_brief.py`（飞书交互卡片推送与按日幂等去重）；其中 `services/active_grid.py` 通过 `metrics_canonical.fraction_to_pct` 将 `metric.atr_pct` 小数比例转换为百分数输出。
 - 参数用 Pydantic 限制范围；代码用白名单正则；SQL 全部参数化。
+- 回归锚点：`tests/test_auth_and_multiuser.py::test_unauthenticated_protected_apis_return_401_with_security_headers`、`::test_rbac_user_vs_root_permissions`、`::test_active_grid_strict_user_isolation`、`::test_legacy_db_migration_claims_orphan_grids_for_root`。
 
 ## 7. 前端
 

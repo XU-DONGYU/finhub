@@ -95,10 +95,14 @@ class Settings:
     ifind_refresh_token: str = field(default="", repr=False)
     ifind_access_token: str = field(default="", repr=False)
 
-    # 写接口安全
+    # 写接口安全与多用户认证
     allowed_origins: tuple[str, ...] = ()
     csrf_ttl_seconds: int = 28800
     job_rate_limit_seconds: int = 60
+    auth_enabled: str = "auto"
+    session_ttl_days: int = 30
+    cookie_secure: str = "auto"
+    session_cookie_name: str = "finhub_session"
 
     # 展示/分析默认值
     default_capital: float = 100_000.0
@@ -151,6 +155,10 @@ class Settings:
             allowed_origins=tuple(x.strip() for x in _env("FINHUB_ALLOWED_ORIGINS").split(",") if x.strip()),
             csrf_ttl_seconds=_env_int("FINHUB_CSRF_TTL", 28800),
             job_rate_limit_seconds=_env_int("FINHUB_JOB_RATE_LIMIT", 60),
+            auth_enabled=_env("FINHUB_AUTH_ENABLED", "auto").lower() or "auto",
+            session_ttl_days=max(1, min(365, _env_int("FINHUB_SESSION_TTL_DAYS", 30))),
+            cookie_secure=_env("FINHUB_COOKIE_SECURE", "auto").lower() or "auto",
+            session_cookie_name=_env("FINHUB_SESSION_COOKIE_NAME", "finhub_session") or "finhub_session",
             default_capital=_env_float("FINHUB_DEFAULT_CAPITAL", 100_000.0),
             default_fee_pct=_env_float("FINHUB_DEFAULT_FEE_PCT", 0.025),
             default_min_fee=_env_float("FINHUB_DEFAULT_MIN_FEE", 5.0),

@@ -377,9 +377,36 @@ CREATE TABLE IF NOT EXISTS csrf_token (
     expires_at TEXT NOT NULL
 );
 
+-- ---------------------------------------------------------------- 多用户与会话
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    username      TEXT NOT NULL UNIQUE,
+    display_name  TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('root','user')),
+    is_active     INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    last_login_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, is_active);
+
+CREATE TABLE IF NOT EXISTS user_session (
+    token_hash   TEXT PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    user_agent   TEXT,
+    ip           TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_user_session_user ON user_session(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_session_expires ON user_session(expires_at);
+
 -- ---------------------------------------------------------------- 实盘网格账本与每日推送审计
 CREATE TABLE IF NOT EXISTS active_grid (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER REFERENCES users(id) ON DELETE CASCADE,
     code        TEXT NOT NULL,
     asset       TEXT NOT NULL DEFAULT 'etf' CHECK (asset IN ('etf','stock','cb','us_etf')),
     name        TEXT NOT NULL DEFAULT '',
@@ -395,6 +422,7 @@ CREATE TABLE IF NOT EXISTS active_grid (
     updated_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_active_grid_status ON active_grid(status, code);
+CREATE INDEX IF NOT EXISTS idx_active_grid_user_status ON active_grid(user_id, status, code);
 
 CREATE TABLE IF NOT EXISTS notify_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -190,30 +190,44 @@ class ActiveGridRepository:
     def __init__(self, db: Database):
         self.db = db
 
-    def list(self, status: str | None = None) -> list[dict[str, Any]]:
+    def list(self, status: str | None = None, *, user_id: int | None = None) -> list[dict[str, Any]]:
         sql = "SELECT * FROM active_grid"
+        clauses: list[str] = []
         args: list[Any] = []
+        if user_id is not None:
+            clauses.append("user_id=?")
+            args.append(int(user_id))
         if status:
-            sql += " WHERE status=?"
+            clauses.append("status=?")
             args.append(status)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += f" ORDER BY {self._STATUS_ORDER}, updated_at DESC, id DESC"
         with self.db.read() as conn:
             return [dict(r) for r in conn.execute(sql, args)]
 
-    def get(self, grid_id: int) -> dict[str, Any] | None:
+    def get(self, grid_id: int, *, user_id: int | None = None) -> dict[str, Any] | None:
+        sql = "SELECT * FROM active_grid WHERE id=?"
+        args: list[Any] = [int(grid_id)]
+        if user_id is not None:
+            sql += " AND user_id=?"
+            args.append(int(user_id))
         with self.db.read() as conn:
-            row = conn.execute("SELECT * FROM active_grid WHERE id=?", (int(grid_id),)).fetchone()
+            row = conn.execute(sql, args).fetchone()
             return row_to_dict(row)
 
     def create(self, data: dict[str, Any]) -> dict[str, Any]:
         now = now_iso()
+        raw_uid = data.get("user_id")
+        uid = int(raw_uid) if raw_uid is not None else None
         with self.db.write() as conn:
             cur = conn.execute(
                 """INSERT INTO active_grid(
-                       code, asset, name, status, lower_price, upper_price, step_pct,
+                       user_id, code, asset, name, status, lower_price, upper_price, step_pct,
                        base_price, lot_shares, avg_cost, note, created_at, updated_at
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
+                    uid,
                     str(data["code"]),
                     str(data.get("asset") or "etf"),
                     str(data.get("name") or ""),
@@ -232,7 +246,7 @@ class ActiveGridRepository:
             row = conn.execute("SELECT * FROM active_grid WHERE id=?", (int(cur.lastrowid),)).fetchone()
             return dict(row)
 
-    def update(self, grid_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+    def update(self, grid_id: int, patch: dict[str, Any], *, user_id: int | None = None) -> dict[str, Any] | None:
         allowed = (
             "code", "asset", "name", "status", "lower_price", "upper_price",
             "step_pct", "base_price", "lot_shares", "avg_cost", "note",
@@ -244,13 +258,17 @@ class ActiveGridRepository:
                 updates.append(f"{col}=?")
                 args.append(patch[col])
         if not updates:
-            return self.get(grid_id)
+            return self.get(grid_id, user_id=user_id)
         updates.append("updated_at=?")
         args.append(now_iso())
+        where_sql = "id=?"
         args.append(int(grid_id))
+        if user_id is not None:
+            where_sql += " AND user_id=?"
+            args.append(int(user_id))
         with self.db.write() as conn:
             cur = conn.execute(
-                f"UPDATE active_grid SET {', '.join(updates)} WHERE id=?",
+                f"UPDATE active_grid SET {', '.join(updates)} WHERE {where_sql}",
                 args,
             )
             if cur.rowcount == 0:
@@ -258,7 +276,12 @@ class ActiveGridRepository:
             row = conn.execute("SELECT * FROM active_grid WHERE id=?", (int(grid_id),)).fetchone()
             return row_to_dict(row)
 
-    def delete(self, grid_id: int) -> bool:
+    def delete(self, grid_id: int, *, user_id: int | None = None) -> bool:
+        sql = "DELETE FROM active_grid WHERE id=?"
+        args: list[Any] = [int(grid_id)]
+        if user_id is not None:
+            sql += " AND user_id=?"
+            args.append(int(user_id))
         with self.db.write() as conn:
-            cur = conn.execute("DELETE FROM active_grid WHERE id=?", (int(grid_id),))
+            cur = conn.execute(sql, args)
             return cur.rowcount > 0

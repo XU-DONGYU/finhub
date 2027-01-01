@@ -166,6 +166,46 @@ def main(argv: list[str] | None = None) -> int:
     p_jn.add_argument("--webhook", default=None)
     p_jn.add_argument("--dry-run", action="store_true")
 
+    p_user = sub.add_parser("user", help="管理内置多用户账号与冒烟会话")
+    user_sub = p_user.add_subparsers(dest="user_cmd", required=True)
+
+    user_sub.add_parser("list", help="列出全部用户（不含密码哈希）")
+
+    p_ucreate = user_sub.add_parser("create", help="创建用户")
+    p_ucreate.add_argument("--username", required=True)
+    p_ucreate.add_argument("--role", choices=("root", "user"), default="user")
+    p_ucreate.add_argument("--display-name", default="")
+    p_ucreate.add_argument("--password-file", default=None)
+    p_ucreate.add_argument("--password-stdin", action="store_true")
+    p_ucreate.add_argument("--allow-legacy-length", action="store_true")
+
+    p_uupsert = user_sub.add_parser("upsert", help="创建或更新用户（更新时吊销旧会话）")
+    p_uupsert.add_argument("--username", required=True)
+    p_uupsert.add_argument("--role", choices=("root", "user"), default="user")
+    p_uupsert.add_argument("--display-name", default=None)
+    p_uupsert.add_argument("--inactive", action="store_true")
+    p_uupsert.add_argument("--password-file", default=None)
+    p_uupsert.add_argument("--password-stdin", action="store_true")
+    p_uupsert.add_argument("--allow-legacy-length", action="store_true")
+
+    p_upwd = user_sub.add_parser("set-password", help="重置用户密码并吊销旧会话")
+    p_upwd.add_argument("--username", required=True)
+    p_upwd.add_argument("--password-file", default=None)
+    p_upwd.add_argument("--password-stdin", action="store_true")
+    p_upwd.add_argument("--allow-legacy-length", action="store_true")
+
+    p_uact = user_sub.add_parser("set-active", help="启用或停用用户")
+    p_uact.add_argument("--username", required=True)
+    p_uact.add_argument("--active", required=True, choices=("0", "1", "true", "false"))
+
+    p_usmoke = user_sub.add_parser("mint-smoke-session", help="签发短期冒烟测试会话 Token（仅输出裸 Token）")
+    p_usmoke.add_argument("--username", default="root")
+    p_usmoke.add_argument("--ttl", type=int, default=120)
+
+    p_urevoke = user_sub.add_parser("revoke-session", help="吊销指定会话 Token")
+    p_urevoke.add_argument("--token", default=None)
+    p_urevoke.add_argument("--token-stdin", action="store_true")
+
     args = parser.parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -296,7 +336,101 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         _print_json(res)
         return 0 if res.get("ok") else 1
+    if args.cmd == "user":
+        return _run_user_cmd(args, repos)
     return 2
+
+
+def _read_secret_input(password_file: str | None, password_stdin: bool, *, label: str = "密码") -> str:
+    from pathlib import Path
+    from .errors import ValidationError
+
+    if bool(password_file) == bool(password_stdin):
+        raise ValidationError(f"必须且只能指定 --{label}-file 或 --{label}-stdin 之一")
+    if password_file:
+        raw = Path(password_file).read_text(encoding="utf-8")
+    else:
+        raw = sys.stdin.read()
+    return raw.rstrip("\r\n")
+
+
+def _run_user_cmd(args, repos) -> int:
+    from .errors import NotFoundError, ValidationError
+    from .services import auth as auth_service
+
+    try:
+        cmd = args.user_cmd
+        if cmd == "list":
+            _print_json({"ok": True, "users": auth_service.list_users(repos)})
+            return 0
+        if cmd == "create":
+            password = _read_secret_input(args.password_file, args.password_stdin, label="password")
+            user = auth_service.create_user(
+                repos,
+                username=args.username,
+                password=password,
+                role=args.role,
+                display_name=args.display_name,
+                allow_legacy_length=bool(args.allow_legacy_length),
+            )
+            _print_json({"ok": True, "user": user})
+            return 0
+        if cmd == "upsert":
+            password = _read_secret_input(args.password_file, args.password_stdin, label="password")
+            user = auth_service.upsert_user(
+                repos,
+                username=args.username,
+                password=password,
+                role=args.role,
+                display_name=args.display_name,
+                is_active=not bool(args.inactive),
+                allow_legacy_length=bool(args.allow_legacy_length),
+            )
+            _print_json({"ok": True, "user": user})
+            return 0
+        if cmd == "set-password":
+            password = _read_secret_input(args.password_file, args.password_stdin, label="password")
+            target = repos.user.get_by_username(args.username) if repos.user else None
+            if target is None:
+                raise NotFoundError(f"用户 '{args.username}' 不存在")
+            user = auth_service.reset_user_password(
+                repos,
+                int(target["id"]),
+                password,
+                allow_legacy_length=bool(args.allow_legacy_length),
+            )
+            _print_json({"ok": True, "user": user})
+            return 0
+        if cmd == "set-active":
+            target = repos.user.get_by_username(args.username) if repos.user else None
+            if target is None:
+                raise NotFoundError(f"用户 '{args.username}' 不存在")
+            active = args.active in ("1", "true")
+            user = auth_service.update_user(repos, int(target["id"]), {"is_active": active})
+            _print_json({"ok": True, "user": user})
+            return 0
+        if cmd == "mint-smoke-session":
+            token = auth_service.mint_smoke_session(
+                repos,
+                username=args.username,
+                ttl_seconds=args.ttl,
+            )
+            print(token)
+            return 0
+        if cmd == "revoke-session":
+            if bool(args.token) == bool(args.token_stdin):
+                raise ValidationError("必须且只能指定 --token 或 --token-stdin 之一")
+            raw_token = args.token if args.token else sys.stdin.read().rstrip("\r\n")
+            revoked = auth_service.logout(repos, raw_token)
+            _print_json({"ok": True, "revoked": bool(revoked)})
+            return 0
+        raise ValidationError(f"未知 user 子命令：{cmd}")
+    except FinHubError as exc:
+        _print_json({"ok": False, "error": {"code": exc.code, "message": exc.message}})
+        return 1
+    except OSError as exc:
+        _print_json({"ok": False, "error": {"code": "IO_ERROR", "message": str(exc)}})
+        return 1
 
 
 if __name__ == "__main__":

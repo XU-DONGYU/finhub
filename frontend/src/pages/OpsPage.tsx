@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { RefreshCw, Play, Send, Eye, ShieldCheck, RotateCcw } from 'lucide-react';
 import { api, ensureCsrf, hasCsrf } from '@/lib/api';
 import { arr, dateFull, duration, humanizeKey, int, isNum, isObj, MISSING, obj, stamp } from '@/lib/format';
 import { useGlobalState } from '@/hooks/useGlobalState';
+import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/components/ToastProvider';
 import { Badge, StaleTag, StatusBadge } from '@/components/ui/Badge';
 import { KpiGrid, SectionCard, SourceFoot } from '@/components/ui/Card';
 import { DataTable, TableColumn } from '@/components/ui/DataTable';
 import { Drawer } from '@/components/ui/Drawer';
 import { InlineNotice, StateEmpty, StateError, StateLoading } from '@/components/ui/StatePanel';
+import { UserManagementSection } from '@/components/ops/UserManagementSection';
 
 export interface OpsPageProps {
   readonly title?: string;
@@ -40,6 +43,8 @@ function isDisabledSourceError(err: string) {
 }
 
 export function OpsPage(_props: Readonly<OpsPageProps>) {
+  const navigate = useNavigate();
+  const { isRoot } = useAuth();
   const { setGlobalDates, setStaleFlag } = useGlobalState();
   const { toast } = useToast();
 
@@ -56,6 +61,7 @@ export function OpsPage(_props: Readonly<OpsPageProps>) {
   const statusQuery = useQuery({
     queryKey: ['ops', 'status'],
     queryFn: ({ signal }) => api.opsStatus({ signal, timeoutMs: 60_000 }),
+    enabled: isRoot,
     refetchInterval: (q) => {
       const jobs = arr<Record<string, unknown>>(q.state.data?.data?.jobs);
       const running = jobs.some((j) => ['running', 'queued'].includes(String(j?.status || '').toLowerCase()));
@@ -66,10 +72,11 @@ export function OpsPage(_props: Readonly<OpsPageProps>) {
   const logQuery = useQuery({
     queryKey: ['ops', 'jobLog', activeLogJobId],
     queryFn: ({ signal }) => api.opsJobLog(activeLogJobId!, 200, { signal }),
-    enabled: activeLogJobId != null,
+    enabled: isRoot && activeLogJobId != null,
   });
 
   useEffect(() => {
+    if (!isRoot) return;
     if (!csrfReady) {
       ensureCsrf()
         .then(() => {
@@ -84,7 +91,7 @@ export function OpsPage(_props: Readonly<OpsPageProps>) {
         if (isObj(data)) setNotifyPreview(data);
       })
       .catch(() => {});
-  }, [csrfReady]);
+  }, [isRoot, csrfReady]);
 
   const status = obj(statusQuery.data?.data);
   const sourcesRaw = arr<Record<string, unknown>>(status.sources);
@@ -294,6 +301,24 @@ export function OpsPage(_props: Readonly<OpsPageProps>) {
     },
   ];
 
+  if (!isRoot) {
+    return (
+      <div className="py-6">
+        <StateEmpty
+          title="无权限访问运维控制台"
+          desc="仅 root 管理员可访问数据运维与账户管理。"
+          actions={[
+            {
+              label: '返回总览',
+              onClick: () => navigate('/overview'),
+              primary: true,
+            },
+          ]}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -437,6 +462,9 @@ export function OpsPage(_props: Readonly<OpsPageProps>) {
           </pre>
         )}
       </SectionCard>
+
+      {/* User Management (root only) */}
+      <UserManagementSection />
 
       {/* Sources + Counts */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.5fr_1fr]">
