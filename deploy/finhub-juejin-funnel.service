@@ -4,9 +4,11 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=finhub
+User=ubuntu
+Group=ubuntu
 WorkingDirectory=/srv/finhub
-EnvironmentFile=-/etc/finhub/finhub.env
+EnvironmentFile=/etc/finhub/finhub.env
+Environment=PYTHONPATH=/srv/finhub/src
 ExecStart=/srv/finhub/.venv/bin/python -m finhub.cli juejin-funnel
 Nice=10
 TimeoutStartSec=2700
