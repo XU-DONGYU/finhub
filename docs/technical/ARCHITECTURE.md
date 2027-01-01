@@ -105,6 +105,7 @@ finhub/
 │  │  ├─ market_repo.py    # Instrument/Bar/Metric 行情与指标仓库
 │  │  ├─ screen_repo.py    # Screen 筛选结果与运行账本仓库
 │  │  ├─ track_repo.py     # ETF 申赎、指数权重、重叠与龙虎榜仓库
+│  │  ├─ user_repo.py      # 用户、Session Cookie 哈希与个人通知设置仓库
 │  │  ├─ ops_repo.py       # Ops 运维/任务/锁/通知与 ActiveGrid 仓库
 │  │  ├─ juejin_repo.py    # 掘金漏斗批次、结果、纸面追踪与模拟快照仓库
 │  │  └─ repositories.py   # 门面与兼容重导出（Repos dataclass + 全部仓库类与共享工具）
@@ -132,6 +133,9 @@ finhub/
 │  │  ├─ portfolio.py      # 2~3 只 ETF 组合：公共日对齐、资金分摊、联合净值/Sharpe/相关性
 │  │  ├─ plateau.py        # ATR 归一化参数高原（旧 grid 实验模块移植）
 │  │  ├─ metrics_canonical.py # 跨页面唯一指标口径（波动/ATR/涨跌幅）
+│  │  ├─ active_grid.py    # 实盘网格体检纯计算内核（水位/挂单/偏离/健康度）
+│  │  ├─ main_force.py     # 主力追踪静态定义与归因工具
+│  │  ├─ market_compare.py # 全市场双时点区间涨跌对比纯计算内核
 │  │  ├─ risk.py           # 风险提示
 │  │  ├─ market_regime.py  # 市场环境判定器（20日区间强弱 + 5日国家队资金流）
 │  │  ├─ screen.py         # 硬过滤、打分、网格建议、理由
@@ -157,6 +161,13 @@ finhub/
 │  │  └─ router.py         # /api/v1/backtest5m/*
 │  ├─ services/
 │  │  ├─ cache.py
+│  │  ├─ auth.py           # 内置多用户认证（scrypt 密码/SHA-256 会话/RBAC/限流）
+│  │  ├─ user_notify.py    # 按用户隔离的飞书通知订阅与分流派发
+│  │  ├─ active_grid.py    # 实盘网格账本 CRUD 与健康体检编排（按 user_id 隔离）
+│  │  ├─ daily_brief.py    # 每日盘后决策简报与国家队盘前快讯组装
+│  │  ├─ notify.py         # Webhook SSRF/官方域名白名单校验、脱敏与卡片发送
+│  │  ├─ juejin_funnel.py  # 掘金周度双层漏斗、Paper-Track 复盘与仿真汇总
+│  │  ├─ backup.py         # SQLite 备份与保留清理
 │  │  ├─ market.py         # 行情读取（DB 优先 + 实时补）
 │  │  ├─ regime.py         # 市场环境判定编排与 300s TTL 缓存
 │  │  ├─ analysis.py       # 单票分析用例
@@ -175,7 +186,7 @@ finhub/
 │  │  ├─ app.py            # create_app、中间件、异常处理
 │  │  ├─ deps.py           # FastAPI 依赖注入适配器（委托 runtime.py）
 │  │  ├─ schemas.py        # Pydantic 契约
-│  │  └─ routers/          # overview/screener/grid/track/overlap/portfolio/ops
+│  │  └─ routers/          # overview/screener/grid/backtest/track/overlap/portfolio/active_grid/juejin/auth/ops
 │  └─ web/                 # Vite 构建输出目录（.gitignore 忽略，CI/CD 自动构建部署，源码在 frontend/）
 ├─ scripts/
 │  ├─ close_linked_issues.py # CI 入口：环境变量 → tools.ci.close_linked_issues
@@ -483,9 +494,9 @@ finhub/
   active/draft 两条 run 下只读 active run。
   负向用例删除已安装的 `schema.sql` 后，分别验证 `initdb`、`weekly-notify --dry-run`、`serve`
   都以 `FileNotFoundError` 非零退出且不生成空库。
-- `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`。
-- nginx `location /hub/` 反代并剥前缀；复用 `/_kb_check` 登录。
-- 每日 16:45 同步行情与筛选，每日 08:40 同步 ETF 份额/净值/龙虎榜；周一 09:30 同步指数权重。
+- `finhub.service`：`uvicorn finhub.api.app:app --host 127.0.0.1 --port 8200`，`MemoryMax=700M`（`User=ubuntu`，`Group=ubuntu`，`PYTHONPATH=/srv/finhub/src`）。
+- nginx `reversion.top /` 直接反代至 `127.0.0.1:8200`，鉴权与 RBAC 由 finhub 内置多用户认证承载；邻近服务 `/kb`、`/capture`、`/mcp` 继续保留 `/_kb_check` 门禁。
+- 8 个 systemd 定时器（详情见 `docs/technical/DEPLOYMENT.md`）：`finhub-screen.timer`（工作日 16:52）、`finhub-track.timer`（周二至周六 08:45）、`finhub-dragon.timer`（工作日 19:30）、`finhub-universe.timer`（周日 04:15）、`finhub-backup.timer`（每日 03:40）、`finhub-daily-notify.timer`（工作日 17:10）、`finhub-national-alert.timer`（周二至周六 08:55）、`finhub-juejin-funnel.timer`（每周五 17:30）。
 - 已完全脱离旧服务独立运行（不再依赖 `grid` / `screener` / `ashare` 旧库或定时任务）。
 
 ### 8.1 CLI 同步与任务命令

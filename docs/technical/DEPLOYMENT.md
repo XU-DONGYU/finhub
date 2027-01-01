@@ -2,16 +2,19 @@
 
 ## 访问
 
-- 主工作台：`https://reversion.top/`（复用 `/_kb_check` 登录；未登录自动回落中性页）
+- 主工作台：`https://reversion.top/`（启用内置多用户登录 `FINHUB_AUTH_ENABLED=1` 与 RBAC，不再依赖 `/_kb_check` 子请求；未登录时受保护 API 返回 HTTP 401，前端展示登录界面）
+- 知识库等邻近站点 `/kb/`、`/capture/`、`/mcp` 继续保留各自的 `/_kb_check` 登录门禁（与 FinHub 账号体系独立）
 - 旧入口 `/screener/`、`/ashare/`、`/app` 已下线并 302 重定向至 FinHub 对应页面
 - 健康检查（服务器本机）：`curl http://127.0.0.1:8200/api/v1/health`
 
 ## 服务与定时器
 
+所有 `finhub*.service` 单元均以 `User=ubuntu`、`Group=ubuntu`、`PYTHONPATH=/srv/finhub/src` 运行。
+
 ```bash
 systemctl status finhub.service
 systemctl restart finhub.service
-systemctl status finhub-screen.timer finhub-track.timer finhub-dragon.timer finhub-universe.timer finhub-backup.timer
+systemctl status finhub-screen.timer finhub-track.timer finhub-dragon.timer finhub-universe.timer finhub-backup.timer finhub-daily-notify.timer finhub-national-alert.timer finhub-juejin-funnel.timer
 systemctl list-timers --all 'finhub*'
 ```
 
@@ -22,6 +25,11 @@ systemctl list-timers --all 'finhub*'
 | `finhub-dragon.timer` | 周一至周五 19:30 | fuyao 龙虎榜（全部/机构/游资） |
 | `finhub-universe.timer` | 每周日 04:15 | fuyao 标的目录同步（A股/ETF 新股新基纳入） |
 | `finhub-backup.timer` | 每天 03:40 | SQLite 备份，保留最近 `FINHUB_BACKUP_KEEP` 份（默认 7，生产设 3） |
+| `finhub-daily-notify.timer` | 周一至周五 17:10 | `finhub.cli daily-notify`：盘后决策简报推送（按用户隔离与去重） |
+| `finhub-national-alert.timer` | 周二至周六 08:55 | `finhub.cli national-alert`：盘前国家队资金异动快讯（按用户隔离与去重） |
+| `finhub-juejin-funnel.timer` | 每周五 17:30 | `finhub.cli juejin-funnel`：阶段一 60 日 5m 粗筛并生成掘金周度任务单 |
+
+> 注：原 60 秒轮询定时器 `finhub-autodeploy.timer` 已停用，现默认走 GitHub Actions SSH Push 部署；如需临时恢复见下文「自动部署」。
 
 手动执行：
 
@@ -34,7 +42,40 @@ set -a; . /etc/finhub/finhub.env; set +a
 .venv/bin/python -m finhub.cli sync dragon
 .venv/bin/python -m finhub.cli sync all
 .venv/bin/python -m finhub.cli backup
+.venv/bin/python -m finhub.cli daily-notify --dry-run
+.venv/bin/python -m finhub.cli national-alert --dry-run
+.venv/bin/python -m finhub.cli juejin-funnel
 ```
+
+## 多用户与通知运维
+
+### 认证与会话环境变量（`/etc/finhub/finhub.env`）
+
+| 变量 | 生产值 | 说明 |
+|---|---|---|
+| `FINHUB_AUTH_ENABLED` | `1` | 强制开启内置多用户登录与 RBAC（`auto` 在生产/允许局域网/已有用户时同样强制开启） |
+| `FINHUB_SESSION_TTL_DAYS` | `30` | Session Cookie 有效期（天），数据库仅存 SHA-256 `token_hash` |
+| `FINHUB_COOKIE_SECURE` | `auto` | 根据 `X-Forwarded-Proto: https` 或请求 scheme 动态附带 `Secure` |
+
+### 账号管理 CLI（`python -m finhub.cli user`）
+
+密码支持 `--password-file` 或 `--password-stdin` 传入（避免留在 shell 历史或进程列表中）：
+
+```bash
+PYTHONPATH=/srv/finhub/src .venv/bin/python -m finhub.cli user list
+PYTHONPATH=/srv/finhub/src .venv/bin/python -m finhub.cli user create --username alice --role user --display-name "Alice" --password-stdin
+PYTHONPATH=/srv/finhub/src .venv/bin/python -m finhub.cli user upsert --username root --role root --password-stdin
+PYTHONPATH=/srv/finhub/src .venv/bin/python -m finhub.cli user set-password --username alice --password-stdin
+PYTHONPATH=/srv/finhub/src .venv/bin/python -m finhub.cli user set-active --username alice --active false
+```
+
+`mint-smoke-session` 与 `revoke-session` 供部署冒烟脚本签发/吊销短期临时会话，日常无需手动执行。
+
+### 飞书通知隔离（环境变量 vs 用户个人绑定）
+
+- `FINHUB_NOTIFY_WEBHOOK` / `FINHUB_JUEJIN_WEBHOOK` **仅作为 `root` 管理员的兜底 Webhook**（当 `root` 未在前端绑定个人 Webhook 时回退使用）。
+- 普通用户（`role=user`）必须在前端「用户菜单 → 通知设置」自行绑定官方飞书/Lark Webhook（仅接受 `open.feishu.cn` / `open.larksuite.com` 的 `/open-apis/bot/v2/hook/<token>`），**绝不回退到全局环境变量**，也收不到运维告警（`source_alerts`）或他用户实盘网格/Worker 主机详情。
+- 定时任务通过 `notify_log(kind, trade_date, COALESCE(user_id, 0))` 唯一索引按用户独立幂等去重。
 
 ## 打包与安装校验（Issue #18）
 
@@ -90,9 +131,12 @@ CHECK
 - 备份：`/srv/finhub/backup/finhub-YYYYMMDD-HHMMSS.db` 与 `intraday-*.sqlite3`，自动清理到最近
   `FINHUB_BACKUP_KEEP` 份（默认 7；服务器设 3，约 3 天，主库 ~1GB/份）
 - 日志：`/srv/finhub/data/logs/`（手动同步）与 `journalctl -u finhub-*`
-- 数据表：`instrument`、`bar_daily`、`metric`、`screen_run/screen_result/screen_state`、
-  `etf_share/etf_nav`、`index_weight/index_member`、`etf_flow_signal/etf_flow_day`、
-  `overlap_pair/overlap_matrix`、`dragon_tiger_*`、`job_run`、`source_status`
+- 数据表：`instrument`、`bar_daily`、`stock_cap`、`metric`、`cb_profile`、`screen_run/screen_result/screen_state`、
+  `etf_profile/etf_share/etf_nav`、`index_weight/index_member/index_close`、`trade_calendar`、
+  `etf_flow_signal/etf_flow_day`、`overlap_pair/overlap_matrix`、`dragon_tiger_*`、
+  `users`、`user_session`、`user_notify_setting`、`active_grid`、`notify_log`、
+  `juejin_batch/juejin_candidate_result/juejin_paper_track/juejin_sim_snapshot`、
+  `job_run/job_lock`、`source_status`、`audit_log`、`csrf_token`
 
 同步管线已完全脱离旧系统运行，不再读取任何外部过渡期旧库。
 
@@ -104,7 +148,7 @@ CHECK
 
 ## 安全
 
-- `finhub.service` 只监听 `127.0.0.1:8200`；公网入口只有 nginx `/hub/`，复用 `/_kb_check` 登录。
+- `finhub.service` 只监听 `127.0.0.1:8200`；公网入口 `https://reversion.top/` 由 nginx 直接反代，鉴权与 RBAC 由应用层内置多用户 Session（`FINHUB_AUTH_ENABLED=1`、`scrypt` 哈希、SHA-256 `token_hash`）负责；`/kb/`、`/capture/`、`/mcp` 继续保留各自的 `/_kb_check` 门禁。
 - 启动时若 `FINHUB_HOST` 或 `finhub serve --host` 不是回环地址（`127.0.0.1`、`localhost`、`::1`），且没有 `FINHUB_ALLOW_LAN=1`，进程拒绝启动。不要把该变量设为 `0.0.0.0`，除非明确接受局域网直连。
 - 写操作（触发同步/备份）需要登录 + `X-CSRF-Token`（页面自动下发，8 小时有效）。
 - 密钥只在 `/etc/finhub/finhub.env`（root 600）；代码/前端/日志不含密钥。
@@ -139,7 +183,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\deploy-remote.ps1
 `pip install --no-deps -e .` → `systemctl restart finhub` →
 运行 `deploy/smoke-deploy.sh` 冒烟。
 
-- **冒烟内容**：默认运行轻量冒烟（`health` / `screener/assets` / `options` 含 `capabilities` / `trade-rules` 板块阈值 / 单次 `run` 含 `resolved` 与涨跌停诊断 / `report` 内置生成与下载 / 若 `heavy_backtest_enabled=0` 则校验 403 门禁 / 前端资源 token / `systemd active`），避免每次自动发版在 2C2G 上拉满 CPU；传入 `bash deploy/smoke-deploy.sh --full` 可额外回归 `optimize (TPE)` 与 `plateau (grid/tpe)`；
+- **冒烟内容**：`deploy/smoke-deploy.sh` 首先校验 `/api/v1/health` 与强制 C99 原生扩展（`_engine_c` / `_stats_c`），再请求 `/api/v1/auth/me`：当 `auth_enabled=1` 时断言未登录访问 `/api/v1/screener/assets` 返回 **HTTP 401**，并在 `has_users=1` 时通过 `finhub.cli user mint-smoke-session --username root --ttl 180` 签发临时 180s 会话执行受保护接口冒烟（脚本 `EXIT` trap 自动调用 `user revoke-session --token-stdin` 吊销）。默认运行轻量冒烟（`health` / `screener/assets` / `options` 含 `capabilities` / `trade-rules` 板块阈值 / 单次 `run` 含 `resolved` 与涨跌停诊断 / `report` 内置生成与下载 / 若 `heavy_backtest_enabled=0` 则校验 403 门禁 / 前端资源 token / `systemd active`），避免每次自动发版在 2C2G 上拉满 CPU；传入 `bash deploy/smoke-deploy.sh --full` 可额外回归 `optimize (TPE)` 与 `plateau (grid/tpe)`；
   输出 `SMOKE OK` 才算成功。
   `options` 的默认 `price_limit_pct` 必须是 `null`（按板块自动推导）。
   `trade-rules` 不读 5 分钟缓存，断言 `600000`/`000001` = `9.9`、
