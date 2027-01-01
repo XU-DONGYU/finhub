@@ -1,14 +1,14 @@
 # finhub
 
-**A 股网格与量化研究一体化工作台**（`v1.32.3`）—— 网格标的筛选 / 单票网格参数与 5 分钟回测 / 掘金双层漏斗精测 / 全市场区间对比 / 主力追踪（ETF 申赎 + 龙虎榜）/ ETF 成分重叠与组合回测。
+**A 股网格与量化研究一体化工作台** —— 网格标的筛选 / 单票网格参数与 5 分钟回测 / 掘金双层漏斗精测 / 全市场区间对比 / 主力追踪（ETF 申赎 + 龙虎榜）/ ETF 成分重叠与组合回测。
 
-![version](https://img.shields.io/badge/version-v1.32.3-2563eb)
+[![version](https://img.shields.io/github/v/release/XU-DONGYU/finhub?label=version&color=2563eb)](https://github.com/XU-DONGYU/finhub/releases/latest)
 ![backend](https://img.shields.io/badge/backend-FastAPI%20%7C%20SQLite%20WAL%20%7C%20C99-0f172a)
 ![frontend](https://img.shields.io/badge/frontend-React%2018%20%7C%20TypeScript%20%7C%20ECharts-0284c7)
 
 线上入口：**<https://reversion.top/>**（应用层内置多用户登录与 RBAC 鉴权，不再依赖外部认证子请求；`/kb/` 知识库保留独立 `/kb/login` 登录门禁）。
 
-## 界面实景（v1.32.3）
+## 界面实景
 
 ![3D 回归地形首页](docs/screenshots/home.png)
 
