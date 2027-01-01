@@ -1,54 +1,54 @@
 flowchart TB
-  subgraph WEB[显示层 finhub/web]
-    W1[index.html · Hash 路由 · ES Modules]
+  subgraph FE["显示层 frontend/ (构建至 finhub/web)"]
+    W1["React 18 + Vite + ECharts (离线零 CDN)"]
   end
-  subgraph API[接口层 finhub/api]
-    A1[app.py 中间件]
-    A2[routers/*]
+  subgraph API["接口层 finhub/api"]
+    A1["app.py (Session / RBAC / CSRF / CSP)"]
+    A2["11 组领域路由 (auth / active_grid / ops / juejin / 业务)"]
   end
-  subgraph SVC[应用层 finhub/services]
-    S1[sync/screening/analysis/market]
-    S2[plateau/tracking/jobs/ops/cache]
+  subgraph SVC["应用层 finhub/services"]
+    S1["auth / user_notify / daily_brief / notify / active_grid"]
+    S2["market / regime / screening / analysis / portfolio / tracking_*"]
+    S3["juejin_funnel / intraday_ensure / sync / jobs / ops / backup"]
   end
-  subgraph CORE[核心层 finhub/core]
-    C1[indicators · metrics_canonical]
-    C2[grid/backtest/plateau/screen]
-    C3[cb/etf_flow/overlap/risk]
+  subgraph CORE["核心层 finhub/core (纯计算)"]
+    C1["indicators_stats (_stats_c.c C99) / metrics_canonical"]
+    C2["grid_engine / backtest / portfolio / screen_rules / cb_engine"]
+    C3["etf_flow / main_force / overlap / market_compare / market_regime"]
   end
-  subgraph ADAPT[适配层 finhub/sources]
-    D1[base/http/registry]
-    D2[tencent/fuyao/ifind/intraday]
+  subgraph ADAPT["适配层 finhub/sources"]
+    D1["base / http / registry (能力链 + 熔断)"]
+    D2["tencent / fuyao / ifind / csindex / track_feeds / intraday"]
   end
-  subgraph PARSE[解析层 finhub/parsing]
-    P1[symbols]
-    P2[tencent/fuyao/ifind/files]
+  subgraph PARSE["解析层 finhub/parsing"]
+    P1["symbols"]
+    P2["tencent / fuyao / ifind / files"]
   end
-  subgraph DB[数据层 finhub/db]
-    DB1[connection/migrations/repositories]
-    DB2[(finhub.db / intraday.sqlite3 / reports)]
+  subgraph DB["数据层 finhub/db (SQLite WAL)"]
+    DB1["connection (幂等迁移) / 6 领域 Repository"]
+    DB2[("finhub.db / intraday.sqlite3 / reports")]
   end
-  subgraph EXT[外部数据源]
-    X1[BaoStock]
-    X2[东方财富 klt=5]
-    X3[腾讯/新浪]
-    X4[同花顺 fuyao REST]
-    X5[iFinD MCP]
-    X6[交易所/指数文件]
+  subgraph EXT["外部系统与通知"]
+    X1["BaoStock / 东财 / 腾讯 / fuyao / iFinD / 两所与中证"]
+    X2["飞书 Webhook (root 运维+业务 / 个人独立订阅)"]
+    X3["本地掘金 Worker (Bearer Token)"]
   end
-  subgraph BT[独立子系统 backtest5m]
-    B1[data/grid/engine/metrics]
-    B2[service/optimizer/report/router]
+  subgraph BT["独立子系统 backtest5m"]
+    B1["data / cache / trade_rules / grid / engine (_engine_c.c C99)"]
+    B2["plateau_runner / optimize_runner / report / router"]
   end
-  subgraph OPS[部署与运行]
-    O1[nginx /hub/ + 登录门禁]
-    O2[uvicorn + systemd/timers]
+  subgraph OPS["部署与运行"]
+    O1["nginx reversion.top (内置多用户登录)"]
+    O2["uvicorn + systemd timers (User=ubuntu)"]
   end
-  WEB --> API --> SVC --> CORE
-  CORE -.-> ADAPT
-  ADAPT --> PARSE
+  FE --> API --> SVC --> CORE
+  CORE -->|"仅 core/backtest.py"| BT
+  SVC --> ADAPT --> PARSE
   SVC --> DB
-  BT --> DB
-  BT -.-> API
-  EXT --> ADAPT
+  BT -->|"只读"| DB2
+  BT --> API
+  X1 --> ADAPT
+  SVC --> X2
+  X3 --> O1
   O1 --> API
   O2 --> O1

@@ -1,16 +1,15 @@
 """生成 finhub 架构图（自包含 SVG + Mermaid 源码）。
 
-架构图的**左侧自上而下就是代码分层**（与 ``docs/TECH-ARCHITECTURE.md``
-§1.1 的分层职责表一一对应），右侧依次是外部数据源、独立回测子系统、
-部署运行环境（支撑信息，不是代码层）。
+架构图的**左侧自上而下就是代码分层**（与 ``docs/technical/ARCHITECTURE.md``
+一一对应），右侧依次是外部数据源、独立回测子系统、部署运行环境（支撑信息）。
 
 用法::
 
     python scripts/gen_architecture.py
 
 输出：
-- ``docs/ARCHITECTURE.svg`` —— 自包含矢量架构图（无外部字体/图片依赖）
-- ``docs/ARCHITECTURE.mmd`` —— 同一结构的 Mermaid 源码（便于在 Markdown 中复用）
+- ``docs/technical/ARCHITECTURE.svg`` —— 自包含矢量架构图（无外部字体/图片依赖）
+- ``docs/technical/ARCHITECTURE.mmd`` —— 同一结构的 Mermaid 源码（便于在 Markdown 中复用）
 
 脚本只用标准库；改模块或分层时改下方数据表即可重新生成。
 """
@@ -95,53 +94,59 @@ class Svg:
 def build() -> str:
     s = Svg()
     s.rect(0, 0, WIDTH, HEIGHT, fill=BG, stroke=BG, rx=0)
-    s.text(40, 40, "finhub 平台架构（代码分层视图）", size=24, weight="700")
-    s.text(40, 64, "左侧自上而下 = 代码分层（与 TECH-ARCHITECTURE §1.1 表一致）；右侧为外部数据源 / 独立子系统 / 部署环境", size=12.5, fill=MUTED)
+    s.text(40, 40, "finhub 平台架构（v1.32.1 · 代码分层视图）", size=24, weight="700")
+    s.text(
+        40,
+        64,
+        "左侧自上而下 = 代码分层（AST 守卫锁死单向依赖）；分模块下钻图见 docs/technical/MODULE-ARCHITECTURE.md",
+        size=12.5,
+        fill=MUTED,
+    )
 
     # ---------------------------------------------------------- 左侧：代码分层
     left_x, left_w = 40, 880
     layers = [
         (
-            "显示层 · finhub/web",
-            "web/static",
-            "index.html · 7 页 Hash 路由 · 原生 ES Modules（api / ui / charts / format / memory）",
+            "显示层 · frontend/ (构建至 finhub/web)",
+            "frontend/src",
+            "React 18 + Vite + ECharts（零 CDN 离线包）· 登录页 / 通知设置 / 账户管理 · Hash 路由",
             None,
         ),
         (
             "接口层 · finhub/api",
             "api/",
-            "app.py（CSP / CSRF / GZip / 静态 no-cache）· routers/*（overview / screener / grid / backtest / track / overlap / ops）· schemas",
+            "app.py（Session / RBAC / CSRF / CSP / GZip）· 11 组领域路由（auth / active_grid / ops / juejin / 业务）",
             None,
         ),
         (
             "应用层 · finhub/services",
             "services/",
-            "sync · screening · analysis · market · plateau · tracking · jobs · ops · cache",
+            "auth · user_notify · daily_brief · notify · active_grid · screening · tracking_* · juejin_funnel · intraday_ensure · sync · jobs",
             None,
         ),
         (
-            "核心层 · finhub/core（纯计算，不碰网络 / DB / FastAPI）",
+            "核心层 · finhub/core（纯计算，无网络/DB/FastAPI）",
             "core/",
-            "indicators_stats/vol · metrics_canonical · grid_engine/backtest · plateau · screen_rules/config · cb_engine · etf_flow · overlap · risk",
+            "indicators_stats（_stats_c.c C99）· metrics_canonical · grid_engine · backtest · portfolio · screen_rules · cb_engine · etf_flow · overlap",
             None,
         ),
         (
             "适配层 · finhub/sources（数据源协议与实现）",
             "sources/",
-            "base 协议 · http（超时 / 重试 / 限速）· registry（能力链 / 熔断）· tencent · fuyao · ifind · intraday（BaoStock → 东财 → 腾讯）",
+            "base 协议 · http（重试/限速/脱敏）· registry（能力链/熔断）· tencent · fuyao · ifind · csindex · track_feeds · intraday",
             None,
         ),
         (
             "解析层 · finhub/parsing（响应 / 文件 → 领域对象）",
             "parsing/",
-            "symbols（代码归一化 / thscode）· tencent / fuyao / ifind 响应解析 · files（交易所 / 指数 Excel、CSV）",
+            "symbols（代码归一化 / thscode）· tencent / fuyao / ifind 响应解析 · files（两所份额 / 净值 / 指数 Excel）",
             None,
         ),
         (
-            "数据层 · finhub/db（SQLite WAL，Repository / UnitOfWork）",
+            "数据层 · finhub/db（SQLite WAL + 6 领域 Repository）",
             "db/",
-            "connection（连接 / PRAGMA / 备份）· migrations（schema_version）· repositories（行情 / 筛选 / 跟踪 / 运维）",
-            "存储文件：data/finhub.db · data/intraday.sqlite3 · data/reports/*.html",
+            "connection（幂等迁移）· market / screen / track / juejin / ops（含 active_grid 隔离）/ user（users / session / notify_setting）",
+            "装配根：runtime.py · 存储：data/finhub.db · data/intraday.sqlite3 · data/reports/*.html",
         ),
     ]
     y = 96
@@ -156,115 +161,115 @@ def build() -> str:
 
     # ---------------------------------------------------------- 右侧：外部数据源
     right_x, right_w = 960, 480
-    s.section(right_x, 96, right_w, 204, "外部数据源（REST / SDK）")
+    s.section(right_x, 96, right_w, 204, "外部数据源与通知渠道")
     external = [
-        ("BaoStock", "5 分钟 / 日线 · 长历史"),
-        ("东方财富 klt=5", "5 分钟 · 近 31 个交易日"),
-        ("腾讯 mkline / 快照", "5 分钟 320 根 / 实时行情"),
-        ("iFinD MCP", "当日 5 分钟 · 自然语言"),
-        ("同花顺 fuyao REST", "日 K / 快照 / 龙虎榜"),
-        ("交易所 / 指数文件", "ETF 份额 / 指数权重"),
+        ("BaoStock / 东财 / 腾讯", "5 分钟三源链 & 实时行情"),
+        ("同花顺 fuyao REST", "日 K / 快照 / 龙虎榜三榜"),
+        ("iFinD quantapi", "可选估值 / 历史行情"),
+        ("交易所 / 中证 / 国证", "ETF 份额 / 净值 / 指数权重"),
+        ("飞书机器人 Webhook", "root 运维+业务 / 个人独立订阅"),
+        ("本地掘金 Worker", "Bearer Token 精测回传"),
     ]
     for index, (name, sub) in enumerate(external):
         col, row = index % 2, index // 2
         s.chip(right_x + 16 + col * 236, 128 + row * 52, 224, 44, name, sub,
-               fill=ACCENT_BG if name in {"东方财富 klt=5", "iFinD MCP"} else "#ffffff",
-               stroke=ACCENT if name in {"东方财富 klt=5", "iFinD MCP"} else LINE)
+               fill=ACCENT_BG if name in {"飞书机器人 Webhook", "本地掘金 Worker"} else "#ffffff",
+               stroke=ACCENT if name in {"飞书机器人 Webhook", "本地掘金 Worker"} else LINE)
 
     # ---------------------------------------------------------- 右侧：独立子系统
     s.section(right_x, 316, right_w, 290, "独立子系统 finhub/backtest5m")
     pipeline = [
-        ("data.py", "只读 SQLite 缓存"),
-        ("grid.py", "ATR14 / 区间 / 等比网格"),
-        ("engine.py", "T+1 / 费用 / 涨跌停 / 滑点"),
-        ("metrics.py", "收益 / 回撤 / 风险指标"),
-        ("service.py", "run_single / plateau / optimize"),
-        ("router.py", "挂载 /api/v1/backtest5m/*"),
+        ("data.py / cache.py", "只读 SQLite + 有界缓存"),
+        ("trade_rules.py", "按板块涨跌停/税费/T+N"),
+        ("grid.py / engine.py", "PreparedBars + 移网/止损"),
+        ("_engine_c.c (C99)", "Zero-Dict 仿真内核（无 GIL）"),
+        ("plateau / optimize", "滚动高原 + Optuna TPE"),
+        ("report / router", "自包含 HTML + /backtest5m/*"),
     ]
     for index, (name, sub) in enumerate(pipeline):
         col, row = index % 2, index // 2
         s.chip(right_x + 16 + col * 236, 348 + row * 52, 224, 44, name, sub)
-    s.text(right_x + 16, 522, "optimizer.py：optuna TPE（缺包退化为网格）", size=11.5, fill=MUTED)
-    s.text(right_x + 16, 544, "report.py：quantstats / 内置自包含 HTML", size=11.5, fill=MUTED)
-    s.text(right_x + 16, 572, "不 import services/core/sources/web", size=11.5, fill=MUTED)
+    s.text(right_x + 16, 522, "仅允许 core/backtest.py 单向委托；不 import 主链模块", size=11.5, fill=MUTED)
+    s.text(right_x + 16, 544, "FINHUB_HEAVY_BACKTEST_ENABLED 熔断 + _HEAVY_BACKTEST_LOCK", size=11.5, fill=MUTED)
+    s.text(right_x + 16, 572, "工程外围：utils/retry.py · tools/ci/ · tools/pm/", size=11.5, fill=MUTED)
 
     # ---------------------------------------------------------- 右侧：部署
     s.section(right_x, 622, right_w, 168, "部署与运行环境（非代码层）")
     deploy_lines = [
-        "nginx /hub/：登录门禁 /_kb_check · 限流 · 600s 超时",
+        "nginx reversion.top：/ 直连 FinHub（内置多用户登录）",
         "uvicorn 127.0.0.1:8200（systemd finhub.service，MemoryMax=700M）",
-        "timer：screen 16:52 / track 08:45 / dragon 18:30 / backup 03:40",
-        "数据与备份：/srv/finhub/data · /srv/finhub/backup",
+        "timers (ubuntu)：screen 16:53 · daily-notify 17:10 · juejin 17:30",
+        "dragon 19:30 · backup 03:40 · track 08:45 · national-alert 08:55",
     ]
     for index, line in enumerate(deploy_lines):
         s.text(right_x + 16, 674 + index * 22, line, size=11.5, fill=MUTED)
 
     # ---------------------------------------------------------- 跨列连线（支撑关系）
     gap_x = left_x + left_w + 2   # 922
-    s.arrow(right_x - 2, 300, gap_x, 465)   # 外部数据源 → 适配层
+    s.arrow(right_x - 2, 260, gap_x, 465)   # 外部数据源 → 适配层
     s.arrow(right_x - 2, 470, gap_x, 645)   # backtest5m → 数据层（只读）
     s.arrow(right_x - 2, 410, gap_x, 225)   # backtest5m.router → 接口层
 
     # ---------------------------------------------------------- 页脚
-    s.text(40, 850, "依赖方向：web → api → services → core → 适配层 / 解析层 → 数据层；backtest5m 独立成包，只经 data.py 只读缓存。", size=11.5, fill=MUTED)
-    s.text(40, 872, "青色 = 近期新增/增强能力（东方财富 provider、optuna TPE、quantstats 报告、规则自检）。", size=11.5, fill=MUTED)
-    s.text(40, 894, "口径：A 股 T+1；佣金最低 5 元；卖出印花税 0.05%；涨跌停按一字板（未指定时按标的板块自动，主板 9.9%/创业板等 19.9%/北交所 29.9%）；summary 优先 quantstats（252 日），缺包回退 243 日。", size=11.5, fill=MUTED)
+    s.text(40, 850, "依赖方向：frontend → api → services → core → sources / parsing → db；runtime.py 为中立装配根。", size=11.5, fill=MUTED)
+    s.text(40, 872, "青色 = 多用户认证后的新增外部交互（飞书运维/个人通知隔离、掘金 Worker Bearer 通道）。", size=11.5, fill=MUTED)
+    s.text(40, 894, "边界守卫：tests/test_architecture_boundaries.py（AST 静态强制校验）；下钻图：docs/technical/MODULE-ARCHITECTURE.md。", size=11.5, fill=MUTED)
     return s.render()
 
 
 def mermaid() -> str:
     return """flowchart TB
-  subgraph WEB[显示层 finhub/web]
-    W1[index.html · Hash 路由 · ES Modules]
+  subgraph FE["显示层 frontend/ (构建至 finhub/web)"]
+    W1["React 18 + Vite + ECharts (离线零 CDN)"]
   end
-  subgraph API[接口层 finhub/api]
-    A1[app.py 中间件]
-    A2[routers/*]
+  subgraph API["接口层 finhub/api"]
+    A1["app.py (Session / RBAC / CSRF / CSP)"]
+    A2["11 组领域路由 (auth / active_grid / ops / juejin / 业务)"]
   end
-  subgraph SVC[应用层 finhub/services]
-    S1[sync/screening/analysis/market]
-    S2[plateau/tracking/jobs/ops/cache]
+  subgraph SVC["应用层 finhub/services"]
+    S1["auth / user_notify / daily_brief / notify / active_grid"]
+    S2["market / regime / screening / analysis / portfolio / tracking_*"]
+    S3["juejin_funnel / intraday_ensure / sync / jobs / ops / backup"]
   end
-  subgraph CORE[核心层 finhub/core]
-    C1[indicators · metrics_canonical]
-    C2[grid/backtest/plateau/screen]
-    C3[cb/etf_flow/overlap/risk]
+  subgraph CORE["核心层 finhub/core (纯计算)"]
+    C1["indicators_stats (_stats_c.c C99) / metrics_canonical"]
+    C2["grid_engine / backtest / portfolio / screen_rules / cb_engine"]
+    C3["etf_flow / main_force / overlap / market_compare / market_regime"]
   end
-  subgraph ADAPT[适配层 finhub/sources]
-    D1[base/http/registry]
-    D2[tencent/fuyao/ifind/intraday]
+  subgraph ADAPT["适配层 finhub/sources"]
+    D1["base / http / registry (能力链 + 熔断)"]
+    D2["tencent / fuyao / ifind / csindex / track_feeds / intraday"]
   end
-  subgraph PARSE[解析层 finhub/parsing]
-    P1[symbols]
-    P2[tencent/fuyao/ifind/files]
+  subgraph PARSE["解析层 finhub/parsing"]
+    P1["symbols"]
+    P2["tencent / fuyao / ifind / files"]
   end
-  subgraph DB[数据层 finhub/db]
-    DB1[connection/migrations/repositories]
-    DB2[(finhub.db / intraday.sqlite3 / reports)]
+  subgraph DB["数据层 finhub/db (SQLite WAL)"]
+    DB1["connection (幂等迁移) / 6 领域 Repository"]
+    DB2[("finhub.db / intraday.sqlite3 / reports")]
   end
-  subgraph EXT[外部数据源]
-    X1[BaoStock]
-    X2[东方财富 klt=5]
-    X3[腾讯/新浪]
-    X4[同花顺 fuyao REST]
-    X5[iFinD MCP]
-    X6[交易所/指数文件]
+  subgraph EXT["外部系统与通知"]
+    X1["BaoStock / 东财 / 腾讯 / fuyao / iFinD / 两所与中证"]
+    X2["飞书 Webhook (root 运维+业务 / 个人独立订阅)"]
+    X3["本地掘金 Worker (Bearer Token)"]
   end
-  subgraph BT[独立子系统 backtest5m]
-    B1[data/grid/engine/metrics]
-    B2[service/optimizer/report/router]
+  subgraph BT["独立子系统 backtest5m"]
+    B1["data / cache / trade_rules / grid / engine (_engine_c.c C99)"]
+    B2["plateau_runner / optimize_runner / report / router"]
   end
-  subgraph OPS[部署与运行]
-    O1[nginx /hub/ + 登录门禁]
-    O2[uvicorn + systemd/timers]
+  subgraph OPS["部署与运行"]
+    O1["nginx reversion.top (内置多用户登录)"]
+    O2["uvicorn + systemd timers (User=ubuntu)"]
   end
-  WEB --> API --> SVC --> CORE
-  CORE -.-> ADAPT
-  ADAPT --> PARSE
+  FE --> API --> SVC --> CORE
+  CORE -->|"仅 core/backtest.py"| BT
+  SVC --> ADAPT --> PARSE
   SVC --> DB
-  BT --> DB
-  BT -.-> API
-  EXT --> ADAPT
+  BT -->|"只读"| DB2
+  BT --> API
+  X1 --> ADAPT
+  SVC --> X2
+  X3 --> O1
   O1 --> API
   O2 --> O1
 """

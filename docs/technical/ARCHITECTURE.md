@@ -6,6 +6,7 @@
 > 架构图：[ARCHITECTURE.svg](ARCHITECTURE.svg) / [ARCHITECTURE.png](ARCHITECTURE.png)
 > （可用 `python scripts/gen_architecture.py` 重新生成 SVG 与 Mermaid 源码；
 > PNG 为同一 SVG 的渲染快照）。Mermaid 源码见 [ARCHITECTURE.mmd](ARCHITECTURE.mmd)。
+> **全景与 7 大模块内部下钻 Mermaid 架构图**见 [MODULE-ARCHITECTURE.md](MODULE-ARCHITECTURE.md)。
 > 面向新人的完整导读（分层、数据流、开源项目、术语表）见
 > [TECH-ARCHITECTURE.md](TECH-ARCHITECTURE.md)。
 
